@@ -151,14 +151,31 @@ pub fn adopt(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.
     try {
         std.sys.Fs.rename(path, path_of(l.dir, id, "input"))?
         write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
-    } catch {
-        e => {
-            // Without this the folder would count against the limits until `tidy` finds it.
-            std.sys.Fs.remove_tree("${l.dir}/$id") catch { more => fail storage_fault(more) }
-            fail storage_fault(e)
-        }
-    }
+    } catch { e => fail undo(l, id, e) }
     id
+}
+
+/// Creates a job for the recording of the finished job `id`, with the settings of `o`, and puts it in the queue. The name
+/// and size in `o` don't count. Either job can be deleted without the other.
+pub fn again(l: Limits, id: str, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let (old, state) = find(l.dir, id)?
+    if !(state.phase is .Done) { fail refuse(409, "not_done", "the job is not finished") }
+    let new = create(l, Order { name: old.name.clone(), size: old.size, ..o.clone() })?
+    let from = path_of(l.dir, id, "input")
+    let to = path_of(l.dir, new, "input")
+    try {
+        std.sys.Fs.remove(to)?
+        // Nothing writes to a recording once it has arrived, so both can share it. Not every disk can do that.
+        std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to)) catch { _ => { let _ = std.sys.Fs.copy_file(from, to)? } }
+        write_state(l.dir, new, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+    } catch { e => fail undo(l, new, e) }
+    new
+}
+
+/// Removes a job that could not be set up. Its folder would count against the limits until `tidy` finds it.
+priv fn undo(l: Limits, id: str, e: std.sys.IoError) -> Refused needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree("${l.dir}/$id") catch { more => return storage_fault(more) }
+    storage_fault(e)
 }
 
 /// Adds the bytes at `offset` to the upload and returns how many bytes have arrived. The last part
@@ -317,7 +334,7 @@ pub fn find(dir: str, id: str) -> (Order, State) needs { std.sys.Fs } fails { Re
     fail refuse(404, "not_found", "there is no such job; it may have been deleted")
 }
 
-priv fn read_order(dir: str, id: str) -> Option<Order> needs { std.sys.Fs } {
+pub fn read_order(dir: str, id: str) -> Option<Order> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path_of(dir, id, "job.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
     (try std.json.decode<Order>(text)).ok()
 }

@@ -11,7 +11,10 @@ pub struct Page {
     keep_hours: u64
     /// The job on screen, or `""` for the form.
     id: str
+    /// Choosing other settings for that job's recording.
+    again: bool
     job: Option<Status>
+    order: Option<Order>
     outcome: Option<Outcome>
     /// Between the end of the upload and the answer of `Desk`.
     sending: bool
@@ -42,12 +45,13 @@ pub enum Msg {
     // For `Desk`.
     Hello
     Take { file: dreyri.File, order: Order }
+    Again { id: str, order: Order }
     Look { id: str }
     Erase { id: str }
     // Its answers.
     Welcome { max_mb: u64, keep_hours: u64 }
     Taken { id: str }
-    Seen { job: Status, outcome: Option<Outcome> }
+    Seen { job: Status, order: Order, outcome: Option<Outcome> }
     Gone { id: str }
     Refused { msg: str }
     /// It had no answer in time, or has too much to do.
@@ -72,9 +76,11 @@ impl dreyri.Live<Msg> for Page {
     fn start(mut _m: Page, mut fx: dreyri.Effects<Msg>) { fx.ask(Msg.Hello, Msg.Busy) }
 
     fn visit(mut m: Page, url: dreyri.Url, mut fx: dreyri.Effects<Msg>) -> bool {
-        let id = if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
+        let again = url.at("/jobs/{id}/again")
+        let id = if again is .Some(p) { p.get("id") } else if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
         if url.path != "/" && !is_id(id) { return false }
         open_job(mut m, id)
+        m.again = again is .Some(_)
         if id != "" { look(mut m, mut fx) }
         true
     }
@@ -82,30 +88,41 @@ impl dreyri.Live<Msg> for Page {
     fn update(mut m: Page, msg: Msg, input: dreyri.Input, mut fx: dreyri.Effects<Msg>) {
         match msg {
             .Send => {
-                if m.sending || m.id != "" { return }
+                if m.sending || (m.id != "" && !choosing(m)) { return }
                 m.problem = ""
                 m.choices = choices_of(input)
+                if choosing(m) && m.job is .Some(job) {
+                    let order = order_of(m.choices, job.name, job.size) catch { Refused { msg: why, .. } => { m.problem = sentence(why); return } }
+                    m.sending = true
+                    fx.ask(Msg.Again { id: m.id.clone(), order }, Msg.Busy)
+                    return
+                }
                 let .Some(file) = input.file("recording") else { m.problem = "Choose a recording first."; return }
                 if file.path == "" {
                     m.problem = if file.size > m.max_mb.saturating_mul(1_000_000) { "The file is larger than ${m.max_mb} MB, the most this server takes." } else { "The server is receiving too many recordings right now. Try again later." }
                     return
                 }
-                let order = order_of(m.choices, file) catch { Refused { msg: why, .. } => { m.problem = sentence(why); return } }
+                let order = order_of(m.choices, file.name, file.size) catch { Refused { msg: why, .. } => { m.problem = sentence(why); return } }
                 m.sending = true
                 fx.ask(Msg.Take { file, order }, Msg.Busy)
             }
             .Taken(id) => {
                 m.sending = false
                 // The tab may have gone to another job meanwhile. Otherwise `visit` opens this one.
-                if m.id == "" { fx.go("/jobs/$id") }
+                if m.id == "" || m.again { fx.go("/jobs/$id") }
             }
-            .Seen { job, outcome } => {
+            .Seen { job, order, outcome } => {
                 m.asking = false
-                if job.id == m.id { m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = "" }
+                if job.id == m.id {
+                    // Only once, so that nothing changes under the person's hands.
+                    if m.again && m.order is .None { m.choices = choices_from(order) }
+                    m.order = .Some(order.clone())
+                    m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = ""
+                }
             }
             .Gone(id) => {
                 m.asking = false
-                if id == m.id { m.job = .None; m.outcome = .None; m.sure = false; m.problem = "There is no such job. It may have been deleted." }
+                if id == m.id { m.sending = false; m.job = .None; m.outcome = .None; m.sure = false; m.problem = "There is no such job. It may have been deleted." }
             }
             .Refused(text) => { m.sending = false; m.asking = false; m.problem = sentence(text) }
             .Busy => {
@@ -118,13 +135,13 @@ impl dreyri.Live<Msg> for Page {
             .KeepIt => m.sure = false
             .Delete => if m.sure && m.id != "" { m.sure = false; fx.ask(Msg.Erase { id: m.id.clone() }, Msg.Busy) }
             // Only `fx.ask` gets these to `Desk`.
-            .Hello | .Take { .. } | .Look(_) | .Erase(_) => {}
+            .Hello | .Take { .. } | .Again { .. } | .Look(_) | .Erase(_) => {}
         }
     }
 
     fn tick(mut m: Page, mut fx: dreyri.Effects<Msg>) -> bool {
         if m.max_mb == 0 { fx.ask(Msg.Hello, Msg.Busy) }
-        if m.id == "" || m.asking { return false }
+        if m.id == "" || m.asking || choosing(m) { return false }
         m.quiet = m.quiet.saturating_add(1)
         // A finished job only changes when it is deleted.
         let moving = if m.job is .Some(job) { !(job.phase is .Done || job.phase is .Failed) } else { false }
@@ -138,10 +155,10 @@ impl dreyri.Live<Msg> for Page {
             if m.problem != "" { v.leaf("p", [("class", "problem"), ("role", "alert")], m.problem) }
             if m.sending {
                 deck(mut v, "turning") { mut v =>
-                    v.leaf("h1", [], "Uploaded")
+                    v.leaf("h1", [], if m.again { "Starting again" } else { "Uploaded" })
                     v.leaf("p", [("role", "status")], "Putting it in the queue")
                 }
-            } else if m.id == "" { form(mut v, m) }
+            } else if m.id == "" || choosing(m) { form(mut v, m) }
             else { job_view(mut v, m) }
         }
     }
@@ -155,9 +172,14 @@ priv fn deck(mut v: dreyri.View<Msg>, kind: str, body: (mut dreyri.View<Msg>) ->
     }
 }
 
+/// Whether the page shows the form for a finished job. Until the job is finished it shows the job itself.
+priv fn choosing(m: Page) -> bool { m.again && m.job is .Some(job) && job.phase is .Done }
+
 priv fn open_job(mut m: Page, id: str) {
     m.id = id.clone()
+    m.again = false
     m.job = .None
+    m.order = .None
     m.outcome = .None
     m.sure = false
     m.asking = false
@@ -182,10 +204,26 @@ priv fn choices_of(input: dreyri.Input) -> Choices {
     }
 }
 
-priv fn order_of(c: Choices, file: dreyri.File) -> Order fails { Refused } {
+/// The choices that led to an order.
+priv fn choices_from(o: Order) -> Choices {
+    Choices {
+        preset: o.preset.clone()
+        clicks: if o.clicks is .Some(name) { name.clone() } else { "normal" }
+        format: o.format.clone()
+        curve: if o.curve is .Some(name) { name.clone() } else { "" }
+        undo: o.undo_riaa
+        denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
+        reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
+    }
+}
+
+/// 6 and not 6.0, as in the form.
+priv fn plain(x: f64) -> str { if x == std.f64.floor(x) && x.abs() < 1.0e9 { "${x.to_i64()}" } else { "$x" } }
+
+priv fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
     let order = Order {
-        name: file.name[0..std.text.floor_char_boundary(file.name, std.num.min(file.name.len(), 200))].clone()
-        size: file.size
+        name: name[0..std.text.floor_char_boundary(name, std.num.min(name.len(), 200))].clone()
+        size
         preset: c.preset.clone()
         clicks: .Some(c.clicks.clone())
         format: c.format.clone()
@@ -225,12 +263,17 @@ priv fn mark(on: bool, name: str, move attrs: Vec<(str, str)>) -> Vec<(str, str)
 priv fn form(mut v: dreyri.View<Msg>, m: Page) {
     let c = m.choices
     v.form([("id", "order")], Msg.Send) { mut v =>
-        deck(mut v, "drop") { mut v =>
+        if m.job is .Some(job) {
+            deck(mut v, "") { mut v =>
+                v.leaf("h1", [], job.name)
+                v.leaf("p", [], "The recording is still here, so you can try other settings without another upload. The result you have stays.")
+            }
+        } else { deck(mut v, "drop") { mut v =>
             v.leaf("h1", [], "Restore a worn recording")
             v.leaf("label", [("for", "recording")], "Choose a WAV or FLAC file, or drop it here")
             v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", ".wav,.flac,audio/wav,audio/flac"), ("required", "")])
             v.leaf("small", [], if m.max_mb > 0 { "Up to ${m.max_mb} MB. Your file stays as it is." } else { "Your file stays as it is." })
-        }
+        } }
         v.el("fieldset", []) { mut v =>
             v.leaf("legend", [], "What is it a recording of?")
             for (value, name, about) in [
@@ -251,7 +294,10 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 pick(mut v, "clicks", c.clicks, [("off", "Leave them"), ("gentle", "Gentle"), ("normal", "Normal"), ("strong", "Strong")])
             }
             option(mut v, "denoise", "Hiss") { mut v =>
-                pick(mut v, "denoise", c.denoise, [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")])
+                let levels: Vec<(str, str)> = [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")]
+                // A script may have asked for another one.
+                if m.order is .Some(o) && o.denoise is .Some(db) && db != 6.0 && db != 12.0 && db != 20.0 { levels.push((plain(db), "Up to ${plain(db)} dB less")) }
+                pick(mut v, "denoise", c.denoise, levels)
             }
         }
         v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage.")
@@ -279,7 +325,10 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 }
             }
         }
-        v.leaf("button", [("class", "main")], "Restore")
+        v.el("div", [("class", "actions")]) { mut v =>
+            v.leaf("button", [("class", "main")], if m.again { "Restore again" } else { "Restore" })
+            if m.again { v.link([("class", "button plain")], "/jobs/${m.id}", "Back to the result") }
+        }
     }
 }
 
@@ -326,8 +375,11 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                         }
                     }
                     if job.removed { v.leaf("p", [("class", "hint")], "If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
-                    v.leaf("p", [("id", "summary")], sentence(o.summary))
-                    v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${megabytes(job.output_size)})")
+                    v.leaf("p", [("id", "summary")], "${asked(m.order)}${sentence(o.summary)}")
+                    v.el("div", [("class", "actions")]) { mut v =>
+                        v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${megabytes(job.output_size)})")
+                        v.link([("class", "button plain")], "/jobs/${job.id}/again", "Try other settings")
+                    }
                 }
             }
             if m.outcome is .Some(o) { measured(mut v, o, m.keep_hours) }
@@ -341,6 +393,13 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
             } else if m.job is .Some(_) { v.button([("class", "plain")], "Delete this job", Msg.AskDelete) }
         }
     }
+}
+
+/// What was chosen, to tell the results of one recording apart.
+priv fn asked(order: Option<Order>) -> str {
+    let .Some(o) = order else { return "" }
+    let hiss = if o.denoise is .Some(db) { ", hiss ${plain(db)} dB" } else { "" }
+    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss. "
 }
 
 /// The outline of the recording. What was removed sticks out behind the result.
@@ -429,10 +488,12 @@ priv fn attend(l: Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, st
     match msg {
         .Hello => Msg.Welcome { max_mb: l.max_upload / 1_000_000, keep_hours: l.keep_ms / 3_600_000 }
         .Take { file, order } => Msg.Taken { id: adopt(l, order, file.path)? }
+        .Again { id, order } => Msg.Taken { id: again(l, id, order) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e } }
         .Look(id) => {
             let job = status(l.dir, id) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
             let outcome: Option<Outcome> = if job.phase is .Done { read_outcome(l.dir, id) } else { .None }
-            Msg.Seen { job, outcome }
+            let order = read_order(l.dir, id) ?? { return Msg.Gone { id: id.clone() } }
+            Msg.Seen { job, order, outcome }
         }
         .Erase(id) => {
             remove(l.dir, id) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
@@ -470,7 +531,7 @@ header { display: flex; align-items: center; height: 4.5rem; }
 .deck > * { position: relative; z-index: 1; }
 h1 { max-width: 11em; margin: 0 0 .75rem; font-size: clamp(2rem, 5.5vw, 3.25rem); font-weight: 750; line-height: 1.05; letter-spacing: -.03em; overflow-wrap: anywhere; text-wrap: balance; }
 #job h1 { max-width: 16em; font-size: clamp(1.6rem, 4vw, 2.5rem); }
-.deck p { max-width: 34rem; margin: 0; }
+.deck p { max-width: 30rem; margin: 0; }
 .deck .failed { margin-top: .25rem; padding: .7rem 1.1rem; border-radius: .8rem; background: #fff; color: #b3261e; font-weight: 650; }
 .deck small { font-size: .875rem; color: #dbe1ff; }
 
@@ -513,10 +574,12 @@ select:hover, input[type=number]:hover { border-color: var(--mark); }
 button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.9rem; padding: 0 1.5rem; border: 0; border-radius: 99rem; background: var(--blue); color: #fff; font: inherit; font-weight: 650; text-decoration: none; cursor: pointer; }
 button:hover, .button:hover { filter: brightness(1.12); }
 button:disabled { opacity: .5; cursor: default; }
-.main { min-width: 14rem; min-height: 3.4rem; margin-top: 1.25rem; font-size: 1.125rem; }
-.deck .button { margin-top: 1.5rem; background: #fff; color: #12142b; }
+.main { min-width: 14rem; min-height: 3.4rem; font-size: 1.125rem; }
+.deck .button { background: #fff; color: #12142b; }
 .plain { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .plain:hover { filter: none; background: var(--tint); }
+.deck .plain { background: transparent; color: #fff; box-shadow: inset 0 0 0 1px #ffffff90; }
+.deck .plain:hover { background: #ffffff1f; }
 .danger { background: var(--bad); color: var(--page); }
 :focus-visible { outline: 3px solid var(--mark); outline-offset: 3px; }
 .deck :focus-visible { outline-color: #fff; }

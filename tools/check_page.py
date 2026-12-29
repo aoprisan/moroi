@@ -107,6 +107,35 @@ def has_an_address(page, tab, job):
     return other
 
 
+def tries_again(page, data, job):
+    """The same recording with other settings, without another upload. The first result stays."""
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if "upload" in request.url else None)
+    page.click("text=Try other settings")
+    expect(page).to_have_url(f"{URL}/jobs/{job}/again")
+    page.reload()
+    expect(page.locator("#clicks")).to_have_value("strong")
+    expect(page.locator("#format")).to_have_value("wav")
+    expect(page.locator("input[value=shellac]")).to_be_checked()
+    page.click("text=Back to the result")
+    expect(page.locator("#download")).to_be_visible()
+    page.go_back()
+    page.select_option("#clicks", "off")
+    page.wait_for_timeout(2500)  # The page asks about the job again and again. That must not undo the choice.
+    expect(page.locator("#clicks")).to_have_value("off")
+    page.get_by_role("button", name="Restore again").click()
+    page.wait_for_url(lambda url: "/again" not in url)
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#summary")).to_contain_text("Settings: shellac, clicks off. Left clicks alone")
+    new = page.url.split("/")[-1]
+    assert new != job and not sent, sent
+    assert (data / new / "input").read_bytes() == (data / job / "input").read_bytes()
+    assert (data / new / "output").read_bytes() != (data / job / "output").read_bytes()
+    page.goto(f"{URL}/jobs/{job}")
+    expect(page.locator("#download")).to_be_visible()
+    ok("a recording is restored again with other settings, without another upload")
+
+
 def deletes(page, data, job):
     page.click("text=Delete this job")
     page.get_by_role("button", name="No", exact=True).click()
@@ -178,6 +207,7 @@ def main():
             job = restores(page, data, fixtures)
             plays(page)
             other = has_an_address(page, tab, job)
+            tries_again(other, data, job)
             deletes(other, data, job)
             refuses(page)
             server = outlives_a_restart(page, data, fixtures, server)

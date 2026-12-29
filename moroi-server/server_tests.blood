@@ -258,7 +258,7 @@ test "the page takes a recording, follows it and shows the result" {
         fx_tell(mut m, Msg.Send, input)
         assert m.sending && m.problem == ""
         let file = input.file("recording") ?? { assert false; return }
-        let taken = fx_ask(l, Msg.Take { file, order: order_of(m.choices, file)? })
+        let taken = fx_ask(l, Msg.Take { file, order: order_of(m.choices, file.name, file.size)? })
         let id = if taken is .Taken(id) { id.clone() } else { "" }
         // dreyri takes the tab to the address, and so to `visit`.
         fx_tell(mut m, taken)
@@ -317,7 +317,7 @@ test "a client can only send what the page has buttons for" {
     let file = dreyri.File { field: "recording", name: "a", size: 1, path: "/etc/passwd" }
     let forged: Vec<Msg> = [
         Msg.Hello, Msg.Take { file, order: fx_order(1) }, Msg.Look { id: "x" }, Msg.Erase { id: "x" }, Msg.Welcome { max_mb: 1, keep_hours: 1 }
-        Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
+        Msg.Again { id: "x", order: fx_order(1) }, Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
     ]
     for msg in forged { assert !dreyri.Live.accepts(m, msg) }
     for msg in [Msg.Send, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
@@ -347,7 +347,7 @@ test "the strengths on the page reach the repair" {
     let m = Page { max_mb: 50, ..std.Default.default() }
     fx_tell(mut m, Msg.Send, sent)
     assert m.sending
-    let order = order_of(m.choices, sent.file("recording") ?? { assert false; return })?
+    let order = order_of(m.choices, "a.wav", 10)?
     let s = settings_for(order)?
     let hiss: f64 = s.denoise ?? { assert false; return }
     assert fx_from(s.declick, 9.0) && fx_from(s.decrackle, 5.25) && hiss == 20.0
@@ -359,4 +359,57 @@ test "the strengths on the page reach the repair" {
     // Orders from before there was a choice.
     let old = std.json.decode<Order>("{\"name\":\"a\",\"size\":1,\"preset\":\"vinyl\",\"format\":\"wav\",\"undo_riaa\":false}")?
     assert fx_from(settings_for(old)?.declick, 6.0)
+}
+
+test "a finished recording can be restored again with other settings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = fx_limits(tmp.path())
+        let wav = fx_wav()
+        let first = create(l, Order { preset: "tape", denoise: .Some(7.5), clicks: .Some("strong"), ..fx_order(wav.len()) })?
+        assert (try again(l, first, fx_order(1))) is .Err(e) && e.code == "not_done"
+        let _ = append(l, first, 0, wav)?
+
+        // Until the job is finished its page only shows how far it is, and takes no order.
+        let m = Page { max_mb: 50, ..std.Default.default() }
+        assert fx_go(mut m, "/jobs/$first/again") && !fx_go(mut m, "/jobs/x/again") && !fx_go(mut m, "/jobs/$first/more")
+        assert fx_go(mut m, "/jobs/$first/again")
+        fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
+        fx_tell(mut m, Msg.Send, fx_form("", 0, []))
+        assert !m.sending && !fx_html(m).contains("Restore again")
+        work(l.dir, first, l.max_upload)?
+        assert fx_go(mut m, "/jobs/$first/again")
+        fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
+        let html = fx_html(m)
+        assert html.contains("Restore again") && !html.contains("type=\"file\"") && html.contains("href=\"/jobs/$first\"")
+        assert html.contains("<option value=\"7.5\" selected") && html.contains("<option value=\"strong\" selected")
+
+        fx_tell(mut m, Msg.Send, fx_form("", 0, [("denoise", "41")]))
+        assert !m.sending && m.problem.contains("1 to 40")
+        fx_tell(mut m, Msg.Send, fx_form("", 0, [("clicks", "off")]))
+        assert m.sending && m.problem == ""
+        let taken = fx_ask(l, Msg.Again { id: first.clone(), order: order_of(m.choices, "another name", 1)? })
+        let id = if taken is .Taken(id) { id.clone() } else { "" }
+        assert is_id(id) && id != first && list(l.dir)?.len() == 2
+        fx_tell(mut m, taken)
+        assert fx_go(mut m, "/jobs/$id") && !m.again && !m.sending
+
+        // They share nothing but the bytes.
+        remove(l.dir, first)?
+        assert std.sys.Fs.read(path_of(l.dir, id, "input"))? == wav
+        work(l.dir, id, l.max_upload)?
+        fx_tell(mut m, fx_ask(l, Msg.Look { id: id.clone() }))
+        assert m.job is .Some(job) && job.phase is .Done && job.name == "Side \"A\".wav"
+        let shown = fx_html(m)
+        assert shown.contains("Settings: vinyl, clicks off. Left clicks alone") && shown.contains("href=\"/jobs/$id/again\"")
+        // Deleted in another tab while the form was open.
+        m.id = first.clone()
+        m.sending = true
+        fx_tell(mut m, fx_ask(l, Msg.Again { id: first.clone(), order: fx_order(1) }))
+        assert !m.sending && m.job is .None && m.problem != ""
+        let full = Limits { max_jobs: 1, ..l.clone() }
+        assert (try again(full, id, fx_order(1))) is .Err(e) && e.code == "busy"
+        assert list(l.dir)?.len() == 1
+    }
 }
