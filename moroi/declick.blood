@@ -33,7 +33,21 @@ pub fn repair_clicks(x: [f32], rate: SampleRate, clicks: [Click]) -> Vec<f32> {
             solve_gap(mut y, x, k, near.a, trust(x, y, k, near))
         }
     }
+    for k in gaps { cap_repair(mut y, x, k, g) }
     y
+}
+
+/// Keeps a repair from rising above everything within a hop of it. A gap across
+/// a steep wave front can overshoot, and one overshoot would turn the whole recording down.
+priv fn cap_repair(mut y: Vec<f32>, x: [f32], k: Click, g: Layout) {
+    let top: f32 = 0.0
+    for i in k.start - std.num.min(k.start, g.hop)..std.num.min(k.start + k.len + g.hop, g.n) {
+        if i < k.start || i >= k.start + k.len { top = std.f32.max(top, x[i].abs()) }
+    }
+    for i in k.start..k.start + k.len {
+        let limit = std.f32.max(top, x[i].abs())
+        y[i] = std.f32.clamp(y[i], -limit, limit)
+    }
 }
 
 /// Impulses down to this many deviations count as crackle. Hiss alone rarely gets there, because

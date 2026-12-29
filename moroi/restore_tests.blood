@@ -436,3 +436,41 @@ test "restore denoises and evens out speed in stereo" {
     s.noise_sample = .Some(Span { from: 9.0, to: 11.0 })
     assert (try restore(weave(l, r), s)).err() is .Some(.BadNoiseSample)
 }
+
+/// Loud horn notes: harmonics that line up into a steep front once a period.
+priv fn fx_brass(n: u64, seed: u64) -> Vec<f32> {
+    let out = fx_white(n, 0.0005, seed)
+    let st = seed
+    let note: u64 = 24_000
+    let at: u64 = 0
+    while at + note <= n {
+        let f0 = 116.5 * std.f64.exp2((audio.rng_u01(mut st).to_f64() * 20.0).to_u64().to_f64() / 12.0)
+        for i in 0..note {
+            let t = i.to_f64() / FS.to_f64()
+            let level = std.f64.min(t / 0.03, 1.0) * std.f64.min((note - i).to_f64() / 2400.0, 1.0)
+            // Harmonics falling as r^h / h sum to an arctangent, so no loop is needed.
+            let r = std.f64.exp(-f0 / (5000.0 * level + 200.0))
+            let (s, c) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(f0 * t))
+            out[at + i] = out[at + i] + (0.25 * level * std.f64.atan2(r * s, 1.0 - r * c)).to_f32()
+        }
+        at += note
+    }
+    out
+}
+
+test "brass keeps its own impulses" {
+    for seed in [7u64, 8] {
+        let clean = fx_brass(240_000, seed)
+        let (y, n) = decrackle(clean, FS_OK, DECRACKLE)
+        let _ = dbg("brass $seed: $n repairs, ${snr(clean, y)} dB")
+        assert snr(clean, y) > 45.0
+        // Real clicks among them are still found.
+        let x = clean.clone()
+        let truth = fx_clicks(mut x, 40, 0.1, 0.4, 9)
+        let found = detect_clicks(x, FS_OK, Threshold(6.0))
+        let score = fx_score(truth, found)
+        let _ = dbg("brass $seed: ${score.recall} found, ${score.precision} right, ${snr(clean, x)} -> ${snr(clean, repair_clicks(x, FS_OK, found))} dB")
+        assert score.recall > 0.9 && score.precision > 0.8
+        assert snr(clean, repair_clicks(x, FS_OK, found)) > snr(clean, x) + 5.0
+    }
+}
