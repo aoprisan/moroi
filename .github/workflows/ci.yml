@@ -22,6 +22,9 @@ jobs:
       - run: blood check --all-errors
       - run: blood lint
       - run: blood test
+        env:
+          # The slowest take 14 s on a fast machine, and Blood stops a test after 30 s.
+          BLOOD_TEST_TIMEOUT_MS: 120000
       - run: blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
       - run: blood build moroi_cli.main -o build/moroi
       - run: blood build moroi_server.main -o build/moroi-server
