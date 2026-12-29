@@ -7,15 +7,16 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
 | `moroi-cli` | The `moroi` command. Reads and writes mono or stereo WAV and FLAC. |
 
-`moroi` can grade a recording and repair clicks, hum, DC offset and rumble. Decrackle, broadband denoise
-and wow/flutter correction come next.
+`moroi` can grade a recording and repair clicks, crackle, hum, DC offset, rumble, hiss, and wow and flutter.
 
 ```console
 $ blood build moroi_cli.main -o build/moroi
-$ python3 tools/make_fixture.py build/fixture    # clean.wav, damaged.wav and the expected values
+$ python3 tools/make_fixture.py build/fixture    # clean and damaged WAV files and the expected values
 $ build/moroi analyze build/fixture/damaged.wav
 $ build/moroi analyze --json build/fixture/damaged.wav
 $ build/moroi restore build/fixture/damaged.wav build/restored.flac --preset vinyl
+$ build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac \
+    --denoise 12 --noise-sample 0.1-0.9 --reference 15000
 $ build/moroi curves                             # playback curves for --curve
 ```
 
@@ -27,9 +28,17 @@ In this order:
 2. **Declick** replaces each detected impulse by least-squares autoregressive interpolation. The
    damaged samples keep a say in proportion to how weak the click is. On the test signals this beats
    `audio.declick`, so `moroi` uses its own; the comparison is in `moroi/restore_tests.blood`.
-3. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
-4. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
-5. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+3. **Decrackle** (`shellac` preset) does the same for dense, weak impulses, in two rounds.
+4. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
+5. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
+6. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. Point `--noise-sample
+   FROM-TO` at a stretch without music if there is one: an estimate from the music itself runs high, and
+   on a recording with hardly any hiss it does more harm than good.
+7. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
+   made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
+   does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
+   pilot tone works far better than 50 Hz hum, which can only follow slow wow.
+8. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
 
 | Preset | Repairs impulses from |
 |---|---|
@@ -37,7 +46,7 @@ In this order:
 | `shellac` | 6 deviations, then crackle from 3.5 |
 | `tape` | 8 deviations |
 
-The presets differ only in that threshold so far. The level is lowered only when a repair would raise the
+Denoising and speed correction are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
 to write over its input.
 
@@ -70,4 +79,5 @@ blood build moroi_cli.main -o build/moroi
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
 
-The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998).
+The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
+Ephraim & Malah (1984) and Plapous et al. (2006).

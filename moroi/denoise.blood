@@ -1,0 +1,129 @@
+/// Broadband denoising by a Wiener gain in the short-time spectrum.
+///
+/// Every bin of every frame is turned down according to its signal-to-noise ratio, given the
+/// noise's spectrum. Taking that ratio from one frame alone leaves isolated random peaks, heard as
+/// "musical noise". So the ratio is smoothed over time with the decision-directed rule, and a
+/// second step then removes the one-frame lag which that rule puts on note onsets. The gain never
+/// goes below a floor: a little even hiss masks what is left.
+/// References: Godsill & Rayner, "Digital Audio Restoration", on hiss reduction; Ephraim & Malah
+/// (1984) for the decision-directed rule; Plapous et al. (2006) for the second step.
+namespace moroi
+
+/// The most any part of the spectrum is turned down, in dB.
+pub type Reduction = f64 where self >= 1.0 && self <= 40.0
+
+/// The steady noise of a recording: power per frequency bin.
+pub struct NoiseProfile {
+    priv size: u64
+    priv power: Vec<f64>
+}
+
+/// Weight of the previous frame in the smoothed signal-to-noise ratio.
+priv const DECISION_WEIGHT: f64 = 0.98
+
+/// Frame length: about 43 ms, a power of two.
+priv fn denoise_size(rate: SampleRate) -> u64 {
+    let r: u32 = rate
+    let n: u64 = 256
+    while n * 32 < r.to_u64() { n = n * 2 }
+    n
+}
+
+/// Measures the noise in a stretch that holds nothing else, such as a lead-in groove or the tape
+/// before the music. `.None` when it is shorter than one frame (up to 64 ms).
+pub fn noise_profile(quiet: [f32], rate: SampleRate) -> Option<NoiseProfile> {
+    let n = denoise_size(rate)
+    if quiet.len() < n { return .None }
+    let win = audio.hann_window(n)
+    let sum: Vec<f64> = Vec.filled(n / 2, 0.0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let frames = (quiet.len() - n) / (n / 2) + 1
+    for f in 0..frames {
+        for i in 0..n {
+            re[i] = quiet[f * (n / 2) + i] * win[i]
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for b in 0..n / 2 { sum[b] = sum[b] + bin_power(re, im, b) / frames.to_f64() }
+    }
+    // A short stretch gives a ragged spectrum. Noise is smooth, so average neighbours.
+    let power: Vec<f64> = Vec.with_capacity(n / 2 + 1)
+    for b in 0..n / 2 {
+        let spread = std.num.min(b / 8, 8)
+        let acc: f64 = 0.0
+        let hi = std.num.min(b + spread + 1, n / 2)
+        for k in b - spread..hi { acc += sum[k] }
+        power.push(acc / (hi + spread - b).to_f64())
+    }
+    power.push(power[n / 2 - 1])
+    .Some(NoiseProfile { size: n, power: move power })
+}
+
+/// Estimates the noise from the quietest moments of the recording itself. Music that never pauses
+/// makes the estimate too high, so a real sample is better. `.None` for silence and for input
+/// shorter than one frame.
+pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
+    let n = denoise_size(rate)
+    if x.len() < n { return .None }
+    let floor = quiet_bins(x, n)
+    if floor.len() == 0 { return .None }
+    let power: Vec<f64> = Vec.with_capacity(n / 2 + 1)
+    for b in 0..n / 2 { power.push(near_median(floor, b, std.num.min(b / 4, NOISE_SPREAD), 0)) }
+    power.push(power[n / 2 - 1])
+    .Some(NoiseProfile { size: n, power: move power })
+}
+
+/// Turns the noise in `noise` down by up to `most` dB.
+pub fn denoise(x: [f32], noise: NoiseProfile, most: Reduction) -> Vec<f32> {
+    let n = noise.size
+    let hop = n / 4
+    let bins = n / 2 + 1
+    let db: f64 = most
+    let floor = std.f64.pow(10.0, -db / 20.0)
+    let win = audio.hann_window(n)
+    // The first frame starts `n` before the signal and the last ends after it, so that every
+    // sample is covered by four frames.
+    let total = x.len() + 2 * n
+    let sum: Vec<f32> = Vec.filled(total + n, 0.0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let last: Vec<f64> = Vec.filled(bins, 0.0)
+    let at: u64 = 0
+    while at < x.len() + n {
+        for i in 0..n {
+            let k = at + i
+            re[i] = if k >= n && k - n < x.len() { x[k - n] * win[i] } else { 0.0 }
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for b in 0..bins {
+            let p = bin_power(re, im, b)
+            let g = 1.0
+            if noise.power[b] > 0.0 {
+                let post = p / noise.power[b]
+                let prior = DECISION_WEIGHT * last[b] / noise.power[b] + (1.0 - DECISION_WEIGHT) * std.f64.max(post - 1.0, 0.0)
+                let first = prior / (1.0 + prior)
+                last[b] = first * first * p
+                let refined = first * first * post
+                g = std.f64.max(refined / (1.0 + refined), floor)
+            }
+            let gf = g.to_f32()
+            re[b] = re[b] * gf
+            im[b] = im[b] * gf
+            if b > 0 && b < n / 2 {
+                re[n - b] = re[n - b] * gf
+                im[n - b] = im[n - b] * gf
+            }
+        }
+        audio.ifft_radix2_inplace(mut re, mut im, n)
+        // Squared Hann windows a quarter apart add up to 1.5.
+        for i in 0..n { sum[at + i] = sum[at + i] + re[i] * win[i] / 1.5 }
+        at += hop
+    }
+    sum.slice(n, n + x.len())
+}
+
+priv fn bin_power(re: [f32], im: [f32], b: u64) -> f64 {
+    re[b].to_f64() * re[b].to_f64() + im[b].to_f64() * im[b].to_f64()
+}

@@ -1,7 +1,9 @@
-/// The repair chain: undo a wrong curve, declick, decrackle, dehum, remove rumble, apply the right curve.
+/// The repair chain: undo a wrong curve, declick, decrackle, dehum, remove rumble, denoise,
+/// correct the speed, apply the right curve.
 ///
-/// Clicks go before the filters, which would smear them. The curve comes last so that its bass
-/// boost never sees DC or rumble.
+/// Clicks go before everything that would smear them. Hum and hiss go before the speed correction,
+/// which would make steady noise wobble. The curve comes last so that its bass boost never sees DC
+/// or rumble.
 namespace moroi
 
 /// What `restore` should do.
@@ -18,6 +20,20 @@ pub struct Settings {
     pub undo_riaa: bool = false
     /// Playback curve to apply. Most transfers already have theirs.
     pub curve: Option<Corners> = .None
+    /// Turn steady broadband noise down by up to this much. Off in every preset, because it is a
+    /// matter of taste and always costs some music.
+    pub denoise: Option<Reduction> = .None
+    /// Where the recording holds nothing but noise. Without it the noise is estimated.
+    pub noise_sample: Option<Span> = .None
+    /// Correct wow and flutter from a steady tone near this frequency.
+    pub reference: Option<ReferenceHz> = .None
+}
+
+/// A stretch of a recording, in seconds from its start.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: f64
+    pub to: f64
 }
 
 /// Vinyl: a moderate click threshold.
@@ -53,6 +69,11 @@ pub struct Restored {
     pub crackles: u64
     /// The hum that was removed.
     pub hum_hz: Option<u32>
+    /// Whether noise was turned down. There may be none to find.
+    pub denoised: bool
+    /// The largest speed error that was corrected, in percent. `.None` when it was not asked for or
+    /// the reference was of no use.
+    pub wow_percent: Option<f64>
     /// Level change applied to keep the true peak where it was, 0 or negative.
     pub gain_db: f64
 }
@@ -64,57 +85,101 @@ pub const PEAK_MARGIN_DB: f64 = 0.1
 pub fn restore(buf: audio.Buffer, s: Settings) -> Restored fails { Error } {
     let rate = check_samples(buf.samples, buf.sample_rate)?
     if buf.samples.len() % 2 != 0 { fail .OddLength }
-    let (l, clicks_l, crackles_l) = first_half(take_side(buf.samples, 0), rate, s)
-    let (r, clicks_r, crackles_r) = first_half(take_side(buf.samples, 1), rate, s)
-    // Both channels share one mains supply, so the channel with more hum decides for both.
-    let hum: Option<Hum> = if s.dehum is .Some(_) { louder_hum(detect_hum(l, rate), detect_hum(r, rate)) } else { .None }
-    let left = second_half(l, rate, s, hum)
-    let right = second_half(r, rate, s, hum)
-    let out: Vec<f32> = Vec.with_capacity(buf.samples.len())
-    for i in 0..left.len() {
-        out.push(left[i])
-        out.push(right[i])
-    }
-    let before = audio.measure_lufs(buf.samples, rate).true_peak_dbtp.to_f64()
-    let gain_db = hold_peak(mut out, before, audio.measure_lufs(out, rate).true_peak_dbtp.to_f64())
-    Restored { samples: move out, clicks: clicks_l + clicks_r, crackles: crackles_l + crackles_r, hum_hz: hum_number(hum), gain_db }
+    run_chain(buf.samples, [take_side(buf.samples, 0), take_side(buf.samples, 1)], rate, s)?
 }
 
 /// Restores a mono signal.
 pub fn restore_mono(x: [f32], sample_rate: u32, s: Settings) -> Restored fails { Error } {
     let rate = check_samples(x, sample_rate)?
-    let (y, clicks, crackles) = first_half(x.to_vec(), rate, s)
-    let hum: Option<Hum> = if s.dehum is .Some(_) { detect_hum(y, rate) } else { .None }
-    let out = second_half(y, rate, s, hum)
-    let before = audio.measure_lufs(with_silence(x), rate).true_peak_dbtp.to_f64()
-    let gain_db = hold_peak(mut out, before, audio.measure_lufs(with_silence(out), rate).true_peak_dbtp.to_f64())
-    Restored { samples: move out, clicks, crackles, hum_hz: hum_number(hum), gain_db }
+    run_chain(x, [x.to_vec()], rate, s)?
 }
 
-/// The repairs in the time domain, with the number of clicks and crackles.
-priv fn first_half(move x: Vec<f32>, rate: SampleRate, s: Settings) -> (Vec<f32>, u64, u64) {
-    let y = if s.undo_riaa { equalize(x, rate, RIAA, .Recording) } else { move x }
+/// `sides` holds the channels of `input`, one or two.
+priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: Settings) -> Restored fails { Error } {
     let clicks: u64 = 0
     let crackles: u64 = 0
-    if s.declick is .Some(k) {
-        let found = detect_clicks(y, rate, k)
-        clicks = found.len()
-        y = repair_clicks(y, rate, found)
+    for c in 0..sides.len() {
+        if s.undo_riaa { sides[c] = equalize(sides[c], rate, RIAA, .Recording) }
+        if s.declick is .Some(k) {
+            let found = detect_clicks(sides[c], rate, k)
+            clicks += found.len()
+            sides[c] = repair_clicks(sides[c], rate, found)
+        }
+        if s.decrackle is .Some(k) {
+            let (y, n) = decrackle(sides[c], rate, k)
+            sides[c] = move y
+            crackles += n
+        }
     }
-    if s.decrackle is .Some(k) {
-        let (z, n) = decrackle(y, rate, k)
-        y = move z
-        crackles = n
+
+    // The reference may be the very hum that goes next, so follow it now. Both channels were on
+    // one tape or disc and share a mains supply, so the better channel decides for both.
+    let map: Option<TimeMap> = .None
+    let hum: Option<Hum> = .None
+    for c in 0..sides.len() {
+        if s.reference is .Some(hz) { map = steadier(move map, track_reference(sides[c], rate, hz)) }
+        if s.dehum is .Some(_) { hum = louder_hum(move hum, detect_hum(sides[c], rate)) }
     }
-    (move y, clicks, crackles)
+
+    let denoised = false
+    for c in 0..sides.len() {
+        if s.dehum is .Some(q) && hum is .Some(h) { sides[c] = dehum(sides[c], rate, h, q) }
+        if s.rumble is .Some(hz) { sides[c] = remove_rumble(sides[c], rate, hz) }
+        if s.denoise is .Some(most) && noise_of(sides[c], rate, s.noise_sample)? is .Some(noise) {
+            sides[c] = denoise(sides[c], noise, most)
+            denoised = true
+        }
+    }
+    if map is .Some(m) {
+        let even = correct_speed(interleave(sides[0], sides[sides.len() - 1]), m)
+        for c in 0..sides.len() { sides[c] = take_side(even, c) }
+    }
+    if s.curve is .Some(curve) {
+        for c in 0..sides.len() { sides[c] = equalize(sides[c], rate, curve, .Playback) }
+    }
+
+    let mono = sides.len() == 1
+    let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[1]) }
+    let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))
+    let wow_percent: Option<f64> = if map is .Some(m) { .Some(m.peak_percent) } else { .None }
+    Restored { samples: move out, clicks, crackles, hum_hz: hum_number(hum), denoised, wow_percent, gain_db }
 }
 
-priv fn second_half(x: Vec<f32>, rate: SampleRate, s: Settings, hum: Option<Hum>) -> Vec<f32> {
-    let y = x.clone()
-    if s.dehum is .Some(q) && hum is .Some(h) { y = dehum(y, rate, h, q) }
-    if s.rumble is .Some(hz) { y = remove_rumble(y, rate, hz) }
-    if s.curve is .Some(c) { y = equalize(y, rate, c, .Playback) }
-    y
+priv fn noise_of(x: [f32], rate: SampleRate, span: Option<Span>) -> Option<NoiseProfile> fails { Error } {
+    if span is .Some(p) {
+        let r: u32 = rate
+        let end = x.len().to_f64() / r.to_f64()
+        if !(p.from >= 0.0 && p.from < p.to && p.to <= end + 0.001) { fail .BadNoiseSample }
+        let from = (p.from * r.to_f64()).to_u64()
+        let to = std.num.min((p.to * r.to_f64()).to_u64(), x.len())
+        if from >= to { fail .BadNoiseSample }
+        let noise = noise_profile(x[from..to], rate)
+        if noise is .None { fail .BadNoiseSample }
+        return move noise
+    }
+    estimate_noise(x, rate)
+}
+
+priv fn steadier(move a: Option<TimeMap>, move b: Option<TimeMap>) -> Option<TimeMap> {
+    if a is .Some(x) {
+        if b is .Some(y) && y.noise < x.noise { return move b }
+        return move a
+    }
+    move b
+}
+
+priv fn interleave(l: [f32], r: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(2 * l.len())
+    for i in 0..l.len() {
+        out.push(l[i])
+        out.push(r[i])
+    }
+    out
+}
+
+priv fn true_peak(x: [f32], mono: bool, rate: SampleRate) -> f64 {
+    let loudness = if mono { audio.measure_lufs(with_silence(x), rate) } else { audio.measure_lufs(x, rate) }
+    loudness.true_peak_dbtp.to_f64()
 }
 
 priv fn hum_number(h: Option<Hum>) -> Option<u32> {

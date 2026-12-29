@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Write a clean stereo recording and a damaged copy with known faults.
+"""Write clean stereo recordings and damaged copies with known faults.
+
+damaged.wav has clicks, hum, hiss and an offset. worn.wav has crackle, hiss and wow, starts with
+a second of noise alone, and carries a pilot tone to correct the wow by.
 
 usage: make_fixture.py OUTDIR
 
@@ -21,6 +24,12 @@ HUM = 0.01           # 50 Hz amplitude; 100 Hz at half and 150 Hz at a third of 
 HISS = 0.003         # RMS
 DC = 0.01
 
+LEAD_IN = 1.0        # seconds before the music of the worn recording
+PILOT = (15000, 0.01)  # Hz, amplitude
+WOW = (0.55, 0.003)  # Hz, peak speed error: a 33 rpm disc with its hole off centre
+CRACKLE = 100        # impulses a second
+WORN_HISS = 0.005    # RMS
+
 
 def attack(i):
     """A smooth 2 ms onset. A linear ramp ends in a corner, which is itself a small impulse."""
@@ -39,6 +48,36 @@ def music(rng):
                 out[start + i] += attack(i) * amp * math.sin(w * i)
                 amp *= decay
     return out
+
+
+def worn_music(rng, when):
+    """Music and pilot tone, where sample i holds the original instant when(i), in samples."""
+    n = RATE * SECONDS
+    times = [when(i) for i in range(n)]
+    out = [PILOT[1] * math.sin(2 * math.pi * PILOT[0] * t / RATE) for t in times]
+    gap = RATE // 4
+    for start in range(int(LEAD_IN * RATE), n, gap):
+        f0 = 110 * 2 ** (rng.randrange(36) / 12)
+        for h in range(1, 7):
+            w = 2 * math.pi * f0 * h / RATE
+            for i in range(max(start - 100, 0), min(start + 3 * gap + 100, n)):
+                t = times[i] - start
+                if 0 <= t < 3 * gap:
+                    out[i] += attack(t) * 0.15 / h * math.exp(-(3 + h) * t / RATE) * math.sin(w * t)
+    return out
+
+
+def write_worn(out):
+    w = 2 * math.pi * WOW[0] / RATE
+    clean = worn_music(random.Random(2), lambda i: i)
+    bad = worn_music(random.Random(2), lambda i: i + WOW[1] / w * math.sin(w * i))
+    rng = random.Random(3)
+    write(out / "worn_clean.wav", clean, clean)
+    sides = [[v + rng.gauss(0, WORN_HISS) for v in bad] for _ in range(2)]
+    for side in sides:
+        for _ in range(CRACKLE * SECONDS):
+            side[rng.randrange(len(side))] += rng.uniform(0.02, 0.08) * rng.choice((-1, 1))
+    write(out / "worn.wav", *sides)
 
 
 def write(path, left, right):
@@ -79,6 +118,7 @@ def main():
             bad[1][at + i] += 0.8 * size * shape
     write(out / "damaged.wav", *bad)
 
+    write_worn(out)
     hum_power = HUM ** 2 / 2 * (1 + 1 / 4 + 1 / 9)
     print(json.dumps({
         "clicks_per_minute": CLICKS * 60 / SECONDS,

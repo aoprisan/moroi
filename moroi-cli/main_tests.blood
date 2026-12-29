@@ -111,6 +111,18 @@ test "restore writes a file, never over the original" {
         assert (try run(cli.parse<Command>(["restore", file.clone(), out.clone(), "--preset", "wax"])?)).is_err()
         assert (try run(cli.parse<Command>(["restore", file.clone(), out.clone(), "--curve", "none"])?)).is_err()
         assert std.slice.eq(std.sys.Fs.read_regular_bounded(file, MAX_BYTES)?, original)
+
+        std.sys.Stdio.Capture.clear_stdout()
+        run(cli.parse<Command>(["restore", file.clone(), out.clone(), "--denoise", "12", "--noise-sample", "0.1-0.9", "--reference", "3000"])?)?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("turned down the hiss") && text.contains("left the speed alone")
+        for bad in [["--denoise", "99"], ["--noise-sample", "0.1-0.9"], ["--reference", "5"]] {
+            assert (try run(cli.parse<Command>(["restore", file.clone(), out.clone(), bad[0].clone(), bad[1].clone()])?)).is_err()
+        }
+        for span in ["1", "a-b", "0.5-0.4", "0.5-9", "0.5-0.501"] {
+            assert (try run(cli.parse<Command>(["restore", file.clone(), out.clone(), "--denoise", "12", "--noise-sample", span.clone()])?)).is_err()
+        }
+
         std.sys.Stdio.Capture.clear_stdout()
         run(cli.parse<Command>(["curves"])?)?
         assert std.sys.Stdio.Capture.stdout_text()?.contains("columbia-1938")

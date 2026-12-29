@@ -274,6 +274,8 @@ test "restore keeps length, finiteness and true peak" {
         let s = Settings.preset(names[t.pick(3)]) ?? Settings.vinyl()
         s.undo_riaa = t.bool()
         if t.bool() { s.curve = .Some(RIAA) }
+        if t.bool() { s.denoise = Reduction.check(1.0 + t.pick(40).to_f64()) }
+        if t.bool() { s.reference = ReferenceHz.check((20 + t.pick(19_000)).to_f64()) }
         let r = (try restore(audio.Buffer { sample_rate: rate, samples: x.clone() }, s)).ok() ?? { return false }
         if r.samples.len() != x.len() { return false }
         for v in r.samples { if !std.f32.is_finite(v) { return false } }
@@ -288,4 +290,149 @@ test "restore refuses what analyze refuses" {
     assert (try restore_mono([0.0], 100, Settings.vinyl())).is_err()
     assert (try restore(audio.Buffer { sample_rate: FS, samples: [0.0] }, Settings.vinyl())).is_err()
     assert restore_mono([0.5], FS, Settings.vinyl())?.samples.len() == 1
+}
+
+/// Power of the fourth moment over the squared second: 3 for Gaussian noise, and far more for the
+/// isolated chirps of musical noise.
+priv fn kurtosis(x: [f32]) -> f64 {
+    let two: f64 = 0.0
+    let four: f64 = 0.0
+    for v in x {
+        let p = v.to_f64() * v.to_f64()
+        two += p
+        four += p * p
+    }
+    four * x.len().to_f64() / (two * two)
+}
+
+test "denoise improves music and a sweep" {
+    let noise = noise_profile(fx_white(24_000, 0.01, 5), FS_OK)
+    assert noise is .Some(_)
+    let known = noise ?? { return }
+    for (name, clean) in [("music", fx_music(240_000, 3)), ("sweep", fx_sweep(240_000, 0.3))] {
+        let x = clean.clone()
+        fx_add(mut x, fx_white(240_000, 0.01, 99))
+        let y = denoise(x, known, Reduction(12.0))
+        let guess = estimate_noise(x, FS_OK) ?? { assert false; return }
+        let z = denoise(x, guess, Reduction(12.0))
+        let _ = dbg("denoise $name: ${snr(clean, x)} -> sample ${snr(clean, y)}, estimate ${snr(clean, z)} dB")
+        assert snr(clean, y) > snr(clean, x) + 7.0
+        assert snr(clean, z) > snr(clean, x) + 6.0
+    }
+}
+
+test "denoised hiss drops as asked and has no musical noise" {
+    let hiss = fx_white(240_000, 0.01, 99)
+    let known = noise_profile(fx_white(48_000, 0.01, 5), FS_OK) ?? { assert false; return }
+    for db in [6.0f64, 12.0, 24.0] {
+        let y = denoise(hiss, known, Reduction.check(db) ?? { assert false; return })
+        let drop = power_db(mean_square(hiss)) - power_db(mean_square(y))
+        let _ = dbg("hiss asked $db got $drop dB, kurtosis ${kurtosis(y)}")
+        assert (drop - db).abs() < 1.0
+        assert kurtosis(y) < 3.5
+    }
+}
+
+test "denoise keeps note onsets" {
+    // The 5 ms after each onset, where a lagging gain would do its harm.
+    let clean = fx_music(240_000, 3)
+    let hiss = fx_white(240_000, 0.003, 99)
+    let x = clean.clone()
+    fx_add(mut x, hiss)
+    let known = noise_profile(fx_white(48_000, 0.003, 5), FS_OK) ?? { assert false; return }
+    let y = denoise(x, known, Reduction(20.0))
+    let want: Vec<f32> = []
+    let got: Vec<f32> = []
+    for k in 1..20 {
+        for i in k * 12_000..k * 12_000 + 240 {
+            want.push(clean[i])
+            got.push(y[i])
+        }
+    }
+    let _ = dbg("onsets ${snr(want, got)} dB")
+    assert snr(want, got) > 25.0
+}
+
+test "no noise profile from silence or scraps" {
+    assert noise_profile(fx_white(100, 0.1, 1), FS_OK) is .None
+    assert estimate_noise(fx_white(100, 0.1, 1), FS_OK) is .None
+    assert estimate_noise(Vec.filled(48_000, 0.0f32), FS_OK) is .None
+    let quiet = noise_profile(Vec.filled(48_000, 0.0f32), FS_OK) ?? { assert false; return }
+    let x = fx_music(9000, 3)
+    assert snr(x, denoise(x, quiet, Reduction(12.0))) > 90.0
+}
+
+/// Plays `x` at a speed that swings by `percent`, `hz` times a second.
+priv fn fx_wow(x: [f32], hz: f64, percent: f64) -> Vec<f32> {
+    let two = interleave(x, x)
+    let w = std.f64.TAU * hz / FS.to_f64()
+    let depth = percent / 100.0 / w
+    let out: Vec<f32> = Vec.with_capacity(x.len())
+    for i in 0..x.len() {
+        let at = i.to_f64() + depth * std.f64.sin(w * i.to_f64())
+        let (l, _) = audio.sinc_stereo_bandlimited(two, x.len(), std.f64.clamp(at, 0.0, (x.len() - 1).to_f64()), 1.0)
+        out.push(l)
+    }
+    out
+}
+
+/// Speed error in percent, as a second tone at 12 kHz shows it that the correction never used.
+priv fn witness(x: [f32]) -> f64 {
+    if track_reference(x, FS_OK, ReferenceHz(12000.0)) is .Some(m) { m.peak_percent } else { -1.0 }
+}
+
+/// Corrects a wobbling recording and answers the speed error left.
+priv fn check_wow(hz: f64, amp: f64, wow: f64, percent: f64) -> f64 {
+    let clean = fx_music(480_000, 3)
+    fx_add(mut clean, tone(480_000, hz, amp))
+    fx_add(mut clean, tone(480_000, 12000.0, 0.03))
+    let x = fx_wow(clean, wow, percent)
+    fx_add(mut x, fx_white(480_000, 0.001, 8))
+    let before = witness(x)
+    assert (before - percent).abs() < 0.02
+    // Ask for a frequency that is slightly off, as a user would.
+    let map = track_reference(x, FS_OK, ReferenceHz.check(hz * 1.004) ?? ReferenceHz(20.0))
+    assert map is .Some(_)
+    let m = map ?? { return 100.0 }
+    let y = take_side(correct_speed(interleave(x, x), m), 0)
+    assert y.len() == x.len()
+    let _ = dbg("wow $percent% at $wow Hz, reference $hz: seen $before -> left ${witness(y)}%, ${snr(clean, x)} -> ${snr(clean, y)} dB")
+    witness(y)
+}
+
+test "wow goes with a pilot tone" { assert check_wow(15000.0, 0.01, 0.5, 0.3) < 0.02 }
+test "flutter goes with a pilot tone" { assert check_wow(15000.0, 0.01, 8.0, 0.2) < 0.02 }
+test "wow shrinks with recorded hum as the reference" { assert check_wow(50.0, 0.03, 0.5, 0.3) < 0.2 }
+
+test "speed is left alone without a usable reference" {
+    let x = fx_wow(fx_music(480_000, 3), 0.5, 0.3)
+    fx_add(mut x, fx_white(480_000, 0.001, 8))
+    for hz in [50.0f64, 700.0, 3150.0, 15_000.0] { assert track_reference(x, FS_OK, ReferenceHz.check(hz) ?? { assert false; return }) is .None }
+    // A steady recording has nothing to correct, and hum in it must not make any.
+    let steady = fx_music(480_000, 3)
+    fx_add(mut steady, tone(480_000, 50.0, 0.03))
+    assert track_reference(steady, FS_OK, ReferenceHz(50.0)) is .None
+    assert track_reference(fx_white(2000, 0.1, 1), FS_OK, ReferenceHz(1000.0)) is .None
+}
+
+test "restore denoises and evens out speed in stereo" {
+    let clean = fx_music(480_000, 3)
+    fx_add(mut clean, tone(480_000, 15000.0, 0.01))
+    // A lead-in with nothing but the pilot tone and, below, the hiss.
+    let pilot = tone(48_000, 15000.0, 0.01)
+    for i in 0..48_000 { clean[i] = pilot[i] }
+    let l = fx_wow(clean, 0.5, 0.3)
+    let r = l.clone()
+    fx_add(mut l, fx_white(480_000, 0.005, 1))
+    fx_add(mut r, fx_white(480_000, 0.005, 2))
+    let s = Settings.tape()
+    s.denoise = .Some(Reduction(12.0))
+    s.noise_sample = .Some(Span { from: 0.1, to: 0.9 })
+    s.reference = .Some(ReferenceHz(15000.0))
+    let out = restore(weave(l, r), s)?
+    assert out.denoised && out.samples.len() == 960_000
+    let wow = out.wow_percent ?? 0.0
+    assert (wow - 0.3).abs() < 0.03
+    s.noise_sample = .Some(Span { from: 9.0, to: 11.0 })
+    assert (try restore(weave(l, r), s)).err() is .Some(.BadNoiseSample)
 }

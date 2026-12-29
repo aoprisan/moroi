@@ -16,6 +16,8 @@ pub enum Error {
     /// A sample is NaN, infinite, or beyond a million times full scale. Nothing recorded looks like
     /// that, and `f32` spectra would overflow.
     NonFinite
+    /// The noise sample lies outside the recording, or is too short to measure.
+    BadNoiseSample
 }
 
 pub fn Error.message(e: Error) -> str {
@@ -24,6 +26,7 @@ pub fn Error.message(e: Error) -> str {
         .OddLength => "stereo buffer has an odd number of samples"
         .UnsupportedRate => "sample rate must be between 8000 and 192000 Hz"
         .NonFinite => "audio contains NaN, infinite or absurdly large samples"
+        .BadNoiseSample => "the noise sample must lie inside the recording and last at least 0.1 s"
     }
 }
 

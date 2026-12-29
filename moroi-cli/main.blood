@@ -23,6 +23,12 @@ pub enum Command {
         curve: Option<str>,
         @cli.Command(help: "First undo an RIAA curve that should not have been used")
         undo_riaa: bool,
+        @cli.Command(help: "Turn steady hiss down by up to this many dB (1 to 40; 12 is a good start)", value_name: "DB")
+        denoise: Option<f64>,
+        @cli.Command(help: "Seconds that hold only noise, such as 0.2-1.5. Otherwise the noise is estimated", value_name: "FROM-TO")
+        noise_sample: Option<str>,
+        @cli.Command(help: "Correct wow and flutter from a steady tone recorded near this frequency", value_name: "HZ")
+        reference: Option<f64>,
     }
     /// List the playback curves
     Curves
@@ -75,8 +81,11 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, undo_riaa } => {
+        .Restore { input, output, preset, curve, undo_riaa, denoise, noise_sample, reference } => {
             let settings = settings_of(preset, curve, undo_riaa)?
+            settings.denoise = reduction_of(denoise, noise_sample.is_some())?
+            settings.noise_sample = span_of(noise_sample)?
+            settings.reference = reference_of(reference)?
             let container = container_of(output)?
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
             let before = read_track(input)?
@@ -115,6 +124,33 @@ priv fn settings_of(preset: str, curve: Option<str>, undo_riaa: bool) -> moroi.S
     s
 }
 
+priv fn reduction_of(db: Option<f64>, sampled: bool) -> Option<moroi.Reduction> fails { Fault } {
+    if db is .Some(v) {
+        return .Some(moroi.Reduction.check(v) ?? { fail Fault { msg: "--denoise takes 1 to 40 dB" } })
+    }
+    if sampled { fail Fault { msg: "--noise-sample needs --denoise" } }
+    .None
+}
+
+priv fn reference_of(hz: Option<f64>) -> Option<moroi.ReferenceHz> fails { Fault } {
+    if hz is .Some(v) {
+        return .Some(moroi.ReferenceHz.check(v) ?? { fail Fault { msg: "--reference takes 20 to 20000 Hz" } })
+    }
+    .None
+}
+
+/// Reads `FROM-TO` in seconds.
+priv fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
+    if text is .Some(t) {
+        let bad = Fault { msg: "--noise-sample takes seconds as FROM-TO, such as 0.2-1.5" }
+        let dash = t.find("-") ?? { fail bad }
+        let from = std.num.parse_f64(t[0..dash]) ?? { fail bad }
+        let to = std.num.parse_f64(t[dash + 1..t.len()]) ?? { fail bad }
+        return .Some(moroi.Span { from, to })
+    }
+    .None
+}
+
 /// The repaired track, scaled to fit the output format, and a line on what was done.
 priv fn restore_track(path: str, t: Track, s: moroi.Settings) -> (Track, str) fails { Fault } {
     let result = if t.stereo {
@@ -127,7 +163,13 @@ priv fn restore_track(path: str, t: Track, s: moroi.Settings) -> (Track, str) fa
             let samples = r.samples.clone()
             let gain = r.gain_db + fit_scale(mut samples)
             let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
-            let line = "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum, changed the level by ${fixed(gain, 1)} dB\n"
+            let hiss = if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
+            let speed = if r.wow_percent is .Some(p) {
+                ", evened out speed errors of up to ${fixed(p, 2)}%"
+            } else if s.reference is .Some(_) {
+                ", left the speed alone (no usable reference tone, or no wobble)"
+            } else { "" }
+            let line = "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum$hiss$speed, changed the level by ${fixed(gain, 1)} dB\n"
             (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, line)
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
