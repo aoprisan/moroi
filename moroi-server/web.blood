@@ -1,10 +1,11 @@
-/// A small JSON interface to the jobs, for scripts. The page only uses it for the download.
+/// A small JSON interface to the jobs, for scripts. The page only uses it for the players and the download.
 ///
 ///     POST   /api/jobs                     an Order; answers with the new job's Status
 ///     PUT    /api/jobs/{id}/input?offset=N one part of the upload, at most PART_BYTES
 ///     GET    /api/jobs/{id}                Status
 ///     GET    /api/jobs/{id}/report         the grades before and after
 ///     GET    /api/jobs/{id}/output         the restored recording
+///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done
 ///     DELETE /api/jobs/{id}
 ///     GET    /api/info                     limits and curves
 ///
@@ -21,6 +22,7 @@ priv const DELETE: u32 = 7
 priv const INPUT: u32 = 8
 priv const REPORT: u32 = 9
 priv const OUTPUT: u32 = 10
+priv const ORIGINAL: u32 = 11
 
 @derive(std.Json)
 pub struct CurveName { pub name: str, pub label: str }
@@ -45,6 +47,7 @@ pub layer Api(limits: Limits): http.App needs { std.sys.Stdio, std.sys.Fs, std.s
         b.add(.Put, "/api/jobs/{id}/input", INPUT)?
         b.add(.Get, "/api/jobs/{id}/report", REPORT)?
         b.add(.Get, "/api/jobs/{id}/output", OUTPUT)?
+        b.add(.Get, "/api/jobs/{id}/input", ORIGINAL)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -84,11 +87,27 @@ priv fn answer(l: Limits, req: http.Request) -> http.Response needs { std.sys.St
         }
         OUTPUT => {
             let (order, _) = result_of(l.dir, id)?
-            let kind = if order.format == "wav" { "audio/wav" } else { "audio/flac" }
-            dreyri.send_file(path_of(l.dir, id, "output"), result_name(order), kind) catch { e => fail storage_fault(e) }
+            dreyri.send_file(path_of(l.dir, id, "output"), result_name(order), audio_type(order.format)) catch { e => fail storage_fault(e) }
+        }
+        ORIGINAL => {
+            let (order, _) = result_of(l.dir, id)?
+            let path = path_of(l.dir, id, "input")
+            let format = original_format(path) catch { e => fail storage_fault(e) }
+            dreyri.send_file(path, order.name, audio_type(format)) catch { e => fail storage_fault(e) }
         }
         _ => http.Response.status(404)
     }
+}
+
+priv fn audio_type(format: str) -> str { if format == "wav" { "audio/wav" } else { "audio/flac" } }
+
+/// From how the file begins, because its name can say anything. The job is done, so it is one of the two.
+priv fn original_format(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 4, mut start)?
+    if std.slice.eq(start.view_of(), b"RIFF") { "wav" } else { "flac" }
 }
 
 priv fn offset_of(req: http.Request) -> u64 fails { Refused } {
