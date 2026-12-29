@@ -34,7 +34,7 @@ In this order:
 | Preset | Repairs impulses from |
 |---|---|
 | `vinyl` | 6 deviations |
-| `shellac` | 4.5 deviations |
+| `shellac` | 6 deviations, then crackle from 3.5 |
 | `tape` | 8 deviations |
 
 The presets differ only in that threshold so far. The level is lowered only when a repair would raise the

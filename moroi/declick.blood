@@ -25,15 +25,29 @@ pub fn repair_clicks(x: [f32], rate: SampleRate, clicks: [Click]) -> Vec<f32> {
     // A straight line keeps the click itself out of the first model.
     for k in gaps { draw_line(mut y, k) }
     for _ in 0..REPAIR_SWEEPS {
+        let near = Local { block: std.u64.MAX, from: 0, a: [], energy: [] }
         for k in gaps {
-            let from = k.start - std.num.min(k.start, g.hop)
-            let to = std.num.min(k.start + k.len + g.hop, g.n)
-            let a = ar_fit(y, from, to, g.order)
-            let weight = trust(x, y, from, to, k, a)
-            solve_gap(mut y, x, k, a, weight)
+            // Dense crackle has many gaps per block, and one model serves them all.
+            let block = (k.start + k.len / 2) / (g.hop / 2)
+            if block != near.block { near = local_model(y, block, g) }
+            solve_gap(mut y, x, k, near.a, trust(x, y, k, near))
         }
     }
     y
+}
+
+/// Impulses down to this many deviations count as crackle. Hiss alone rarely gets there, because
+/// both prediction directions have to agree.
+pub const DECRACKLE: Threshold = Threshold(3.5)
+
+/// Repairs dense, weak impulses, and returns how many. Run it after `repair_clicks`, since loud
+/// clicks hide the crackle around them; the second look here is for the same reason. The weighted
+/// repair is what makes such a low threshold safe: a false detection barely changes the sound.
+pub fn decrackle(x: [f32], rate: SampleRate, threshold: Threshold) -> (Vec<f32>, u64) {
+    let first = detect_clicks(x, rate, threshold)
+    let y = repair_clicks(x, rate, first)
+    let second = detect_clicks(y, rate, threshold)
+    (repair_clicks(y, rate, second), first.len() + second.len())
 }
 
 /// Widens each click a little, since its edges sink into the music, and joins those that touch.
@@ -65,22 +79,49 @@ priv fn draw_line(mut y: Vec<f32>, k: Click) {
     }
 }
 
+/// The model for one block of half a hop, fitted on that block and a hop either side.
+priv struct Local {
+    block: u64
+    from: u64
+    a: Vec<f64>
+    /// Running sum of the squared prediction error, `energy[i]` covering `y[from, from + i)`. The
+    /// first `a.len()` samples have no prediction and add nothing.
+    energy: Vec<f64>
+}
+
+priv fn local_model(y: [f32], block: u64, g: Layout) -> Local {
+    let at = block * (g.hop / 2)
+    let from = at - std.num.min(at, g.hop)
+    let to = std.num.min(at + g.hop / 2 + g.hop, g.n)
+    let a = ar_fit(y, from, to, g.order)
+    let energy: Vec<f64> = Vec.with_capacity(to - from + 1)
+    let sum: f64 = 0.0
+    energy.push(sum)
+    for i in from..to {
+        if i >= from + g.order {
+            let e = y[i].to_f64() - predict_forward(y, i, a)
+            sum += e * e
+        }
+        energy.push(sum)
+    }
+    Local { block, from, a: move a, energy: move energy }
+}
+
 /// How far to believe the damaged samples of `k`: the variance of the prediction error around the
 /// click over the variance of the click itself, as the last repair `y` has it.
-priv fn trust(x: [f32], y: [f32], from: u64, to: u64, k: Click, a: [f64]) -> f64 {
+priv fn trust(x: [f32], y: [f32], k: Click, near: Local) -> f64 {
     let click: f64 = 0.0
     for i in k.start..k.start + k.len {
         let d = x[i].to_f64() - y[i].to_f64()
         click += d * d
     }
-    let error: f64 = 0.0
-    let count: u64 = 0
-    for i in (from + a.len())..to {
-        if i >= k.start && i < k.start + k.len + a.len() { continue }
-        let e = y[i].to_f64() - predict_forward(y, i, a)
-        error += e * e
-        count += 1
-    }
+    // Errors in the gap, and for one model order after it, involve the repair itself.
+    let p = near.a.len()
+    let n = near.energy.len() - 1
+    let lo = std.num.clamp(k.start - std.num.min(k.start, near.from), p, n)
+    let hi = std.num.clamp(k.start + k.len + p - near.from, lo, n)
+    let count = (lo - p) + (n - hi)
+    let error = near.energy[lo] + near.energy[n] - near.energy[hi]
     if count == 0 || !(click > 0.0) { return 0.0 }
     (error / count.to_f64()) / (click / k.len.to_f64())
 }

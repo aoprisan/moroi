@@ -127,7 +127,7 @@ priv fn restore_track(path: str, t: Track, s: moroi.Settings) -> (Track, str) fa
             let samples = r.samples.clone()
             let gain = r.gain_db + fit_scale(mut samples)
             let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
-            let line = "repaired ${r.clicks} impulses, $hum, changed the level by ${fixed(gain, 1)} dB\n"
+            let line = "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum, changed the level by ${fixed(gain, 1)} dB\n"
             (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, line)
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }

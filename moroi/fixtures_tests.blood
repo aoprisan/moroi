@@ -144,3 +144,24 @@ priv fn fx_score(truth: [Click], found: [Click]) -> Score {
         covered: covered.to_f64() / bad_samples.to_f64()
     }
 }
+
+/// `per_s` weak impulses a second of 1 to 3 samples, `lo..hi` peak, random sign.
+priv fn fx_crackle(mut x: Vec<f32>, per_s: f64, lo: f64, hi: f64, seed: u64) -> Vec<Click> {
+    let st = seed
+    let out: Vec<Click> = []
+    let at = 200.0
+    while true {
+        at += -std.f64.ln(audio.rng_u01(mut st).to_f64() + 1.0e-9) * FS.to_f64() / per_s
+        let s = at.to_u64()
+        if s + 200 >= x.len() { break }
+        let len = 1 + (audio.rng_u01(mut st).to_f64() * 3.0).to_u64()
+        let amp = lo + (hi - lo) * audio.rng_u01(mut st).to_f64()
+        if audio.rng_bipolar(mut st) < 0.0 { amp = -amp }
+        for i in 0..len {
+            let shape = if i == 0 { 1.0 } else { 0.6 * audio.rng_bipolar(mut st).to_f64() }
+            x[s + i] = x[s + i] + (amp * shape).to_f32()
+        }
+        out.push(Click { start: s, len, strength: amp })
+    }
+    out
+}

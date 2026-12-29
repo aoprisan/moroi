@@ -47,6 +47,55 @@ test "repair beats audio.declick in noise and in a sweep" {
     check_repair("sweep", fx_sweep(480_000, 0.3), 0.02, 0.5, 9)
 }
 
+/// Decrackle against `audio.declick` at its best strength. `gain` is the improvement asked for.
+priv fn check_decrackle(name: str, clean: [f32], per_second: f64, lo: f64, hi: f64, gain: f64) {
+    let x = clean.to_vec()
+    let truth = fx_crackle(mut x, per_second, lo, hi, 5)
+    let (y, _) = decrackle(x, FS_OK, DECRACKLE)
+    let theirs: f64 = -200.0
+    for strength in [audio.DeclickStrength.Gentle, audio.DeclickStrength.Balanced, audio.DeclickStrength.Strong] {
+        let z = x.clone()
+        let _ = audio.declick(mut z, FS, strength)
+        theirs = std.f64.max(theirs, snr(clean, z))
+    }
+    let before = snr(clean, x)
+    let ours = snr(clean, y)
+    let left = fx_score(truth, detect_clicks(y, FS_OK, CRACKLE_SIGMAS)).recall
+    let _ = dbg("$name $per_second/s: $before -> $ours, audio.declick $theirs, known positions ${snr(clean, repair_clicks(x, FS_OK, truth))} dB, still found $left")
+    assert ours > before + gain
+    assert ours > theirs + 1.0
+    assert left < 0.02
+}
+
+priv fn hissy_music(seed: u64, hiss: f64) -> Vec<f32> {
+    let x = fx_music(240_000, seed)
+    fx_add(mut x, fx_white(240_000, hiss, seed))
+    x
+}
+
+test "decrackle in music" {
+    check_decrackle("sparse", hissy_music(3, 0.001), 50.0, 0.01, 0.05, 12.0)
+    check_decrackle("dense", hissy_music(3, 0.001), 300.0, 0.01, 0.05, 12.0)
+}
+
+test "decrackle at a thousand impulses a second" {
+    check_decrackle("very dense", hissy_music(11, 0.001), 1000.0, 0.01, 0.05, 10.0)
+}
+
+test "decrackle under hiss and in pink noise" {
+    check_decrackle("hiss", hissy_music(12, 0.003), 300.0, 0.01, 0.05, 6.0)
+    check_decrackle("pink", fx_pink(240_000, 0.05, 4), 300.0, 0.03, 0.2, 5.0)
+}
+
+test "decrackle leaves music without crackle alone" {
+    for seed in [3u64, 11, 12] {
+        let x = hissy_music(seed, 0.001)
+        let (y, n) = decrackle(x, FS_OK, DECRACKLE)
+        let _ = dbg("no crackle, seed $seed: $n repairs, ${snr(x, y)} dB")
+        assert snr(x, y) > 60.0
+    }
+}
+
 test "repair changes nothing outside the clicks" {
     let x = fx_music(48_000, 5)
     let truth = fx_clicks(mut x, 5, 0.2, 0.5, 6)

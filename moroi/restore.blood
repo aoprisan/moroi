@@ -1,4 +1,4 @@
-/// The repair chain: undo a wrong curve, declick, dehum, remove rumble, apply the right curve.
+/// The repair chain: undo a wrong curve, declick, decrackle, dehum, remove rumble, apply the right curve.
 ///
 /// Clicks go before the filters, which would smear them. The curve comes last so that its bass
 /// boost never sees DC or rumble.
@@ -8,6 +8,8 @@ namespace moroi
 pub struct Settings {
     /// Repair impulses of at least this many deviations.
     pub declick: Option<Threshold>
+    /// Then repair the weaker impulses, down to this many deviations.
+    pub decrackle: Option<Threshold> = .None
     /// Notch out mains hum, when some is found.
     pub dehum: Option<NotchQ>
     /// Remove DC and everything below this corner.
@@ -23,9 +25,9 @@ pub fn Settings.vinyl() -> Settings {
     Settings { declick: .Some(Threshold(6.0)), dehum: .Some(NOTCH_Q), rumble: .Some(RUMBLE_HZ) }
 }
 
-/// Shellac: also repairs the weaker impulses that make up crackle.
+/// Shellac: also repairs the dense, weak impulses that make up crackle.
 pub fn Settings.shellac() -> Settings {
-    Settings { declick: .Some(CRACKLE_SIGMAS), ..Settings.vinyl() }
+    Settings { decrackle: .Some(DECRACKLE), ..Settings.vinyl() }
 }
 
 /// Tape: only clear faults, since tape hardly clicks.
@@ -47,6 +49,8 @@ pub struct Restored {
     pub samples: Vec<f32>
     /// Repaired impulses, over all channels.
     pub clicks: u64
+    /// Repaired crackle impulses, over all channels.
+    pub crackles: u64
     /// The hum that was removed.
     pub hum_hz: Option<u32>
     /// Level change applied to keep the true peak where it was, 0 or negative.
@@ -60,8 +64,8 @@ pub const PEAK_MARGIN_DB: f64 = 0.1
 pub fn restore(buf: audio.Buffer, s: Settings) -> Restored fails { Error } {
     let rate = check_samples(buf.samples, buf.sample_rate)?
     if buf.samples.len() % 2 != 0 { fail .OddLength }
-    let (l, clicks_l) = first_half(take_side(buf.samples, 0), rate, s)
-    let (r, clicks_r) = first_half(take_side(buf.samples, 1), rate, s)
+    let (l, clicks_l, crackles_l) = first_half(take_side(buf.samples, 0), rate, s)
+    let (r, clicks_r, crackles_r) = first_half(take_side(buf.samples, 1), rate, s)
     // Both channels share one mains supply, so the channel with more hum decides for both.
     let hum: Option<Hum> = if s.dehum is .Some(_) { louder_hum(detect_hum(l, rate), detect_hum(r, rate)) } else { .None }
     let left = second_half(l, rate, s, hum)
@@ -73,27 +77,36 @@ pub fn restore(buf: audio.Buffer, s: Settings) -> Restored fails { Error } {
     }
     let before = audio.measure_lufs(buf.samples, rate).true_peak_dbtp.to_f64()
     let gain_db = hold_peak(mut out, before, audio.measure_lufs(out, rate).true_peak_dbtp.to_f64())
-    Restored { samples: move out, clicks: clicks_l + clicks_r, hum_hz: hum_number(hum), gain_db }
+    Restored { samples: move out, clicks: clicks_l + clicks_r, crackles: crackles_l + crackles_r, hum_hz: hum_number(hum), gain_db }
 }
 
 /// Restores a mono signal.
 pub fn restore_mono(x: [f32], sample_rate: u32, s: Settings) -> Restored fails { Error } {
     let rate = check_samples(x, sample_rate)?
-    let (y, clicks) = first_half(x.to_vec(), rate, s)
+    let (y, clicks, crackles) = first_half(x.to_vec(), rate, s)
     let hum: Option<Hum> = if s.dehum is .Some(_) { detect_hum(y, rate) } else { .None }
     let out = second_half(y, rate, s, hum)
     let before = audio.measure_lufs(with_silence(x), rate).true_peak_dbtp.to_f64()
     let gain_db = hold_peak(mut out, before, audio.measure_lufs(with_silence(out), rate).true_peak_dbtp.to_f64())
-    Restored { samples: move out, clicks, hum_hz: hum_number(hum), gain_db }
+    Restored { samples: move out, clicks, crackles, hum_hz: hum_number(hum), gain_db }
 }
 
-priv fn first_half(move x: Vec<f32>, rate: SampleRate, s: Settings) -> (Vec<f32>, u64) {
+/// The repairs in the time domain, with the number of clicks and crackles.
+priv fn first_half(move x: Vec<f32>, rate: SampleRate, s: Settings) -> (Vec<f32>, u64, u64) {
     let y = if s.undo_riaa { equalize(x, rate, RIAA, .Recording) } else { move x }
+    let clicks: u64 = 0
+    let crackles: u64 = 0
     if s.declick is .Some(k) {
-        let clicks = detect_clicks(y, rate, k)
-        return (repair_clicks(y, rate, clicks), clicks.len())
+        let found = detect_clicks(y, rate, k)
+        clicks = found.len()
+        y = repair_clicks(y, rate, found)
     }
-    (move y, 0)
+    if s.decrackle is .Some(k) {
+        let (z, n) = decrackle(y, rate, k)
+        y = move z
+        crackles = n
+    }
+    (move y, clicks, crackles)
 }
 
 priv fn second_half(x: Vec<f32>, rate: SampleRate, s: Settings, hum: Option<Hum>) -> Vec<f32> {
