@@ -1,11 +1,11 @@
 namespace moroi_server
 
-priv fn fx_limits(dir: str) -> Limits {
-    Limits { dir: dir.clone(), max_upload: 100_000, max_stored: 1_000_000, max_jobs: 3, keep_ms: 60_000, stall_ms: 30_000 }
+priv fn fx_limits(dir: str) -> moroi_jobs.Limits {
+    moroi_jobs.Limits { dir: dir.clone(), max_upload: 100_000, max_stored: 1_000_000, max_jobs: 3, keep_ms: 60_000, stall_ms: 30_000 }
 }
 
-priv fn fx_order(size: u64) -> Order {
-    Order { name: "Side \"A\".wav", size, preset: "vinyl", format: "wav", clicks: .None, curve: .None, undo_riaa: false, denoise: .None, reference: .None }
+priv fn fx_order(size: u64) -> moroi_jobs.Order {
+    moroi_jobs.Order { name: "Side \"A\".wav", size, preset: "vinyl", format: "wav", clicks: .None, curve: .None, undo_riaa: false, denoise: .None, reference: .None }
 }
 
 /// Half a second of a mono 16-bit tone with one click.
@@ -39,7 +39,7 @@ priv fn fx_code(r: http.TestRes) -> str {
     if body.message.len() > 0 { body.code.clone() } else { "none" }
 }
 
-priv fn fx_post(o: Order) -> http.TestReq { http.TestReq.post("/api/jobs").json(o) }
+priv fn fx_post(o: moroi_jobs.Order) -> http.TestReq { http.TestReq.post("/api/jobs").json(o) }
 
 test "a recording goes through upload, restoration and download" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
@@ -50,8 +50,8 @@ test "a recording goes through upload, restoration and download" {
             let wav = fx_wav()
             let made = http.call_exchange(fx_post(fx_order(wav.len())))
             assert made.status == 201
-            let id = made.json<Status>()?.id
-            assert is_id(id)
+            let id = made.json<moroi_jobs.Status>()?.id
+            assert moroi_jobs.is_id(id)
 
             let half = wav.len() / 2
             let first = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes(wav[0..half]))
@@ -59,19 +59,19 @@ test "a recording goes through upload, restoration and download" {
             // The same part again, and a part from the wrong place, change nothing.
             let twice = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes(wav[0..half]))
             assert twice.status == 409 && fx_code(twice) == "offset"
-            assert next_queued(l.dir) is .None
+            assert moroi_jobs.next_queued(l.dir) is .None
             assert http.call_exchange(http.TestReq.get("/api/jobs/$id/output")).status == 409
             assert http.call_exchange(http.TestReq.get("/api/jobs/$id/input")).status == 409
             let rest = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=$half").body_bytes(wav[half..wav.len()]))
             assert rest.status == 200
-            assert next_queued(l.dir) == .Some(id.clone())
+            assert moroi_jobs.next_queued(l.dir) == .Some(id.clone())
             let late = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=${wav.len()}").body_bytes([0u8]))
             assert late.status == 409 && fx_code(late) == "complete"
 
-            work(l.dir, id, l.max_upload)?
-            let s = http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<Status>()?
+            moroi_jobs.work(l.dir, id, l.max_upload)?
+            let s = http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<moroi_jobs.Status>()?
             assert s.phase is .Done && s.percent == 100
-            let report = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<Outcome>()?
+            let report = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<moroi_jobs.Outcome>()?
             let shape = report.shape ?? { assert false; return }
             // One click in quiet music: a peak that is there before and not after.
             assert shape.before.len() == 120 && shape.after.len() == 120 && shape.seconds == 0.5
@@ -88,17 +88,17 @@ test "a recording goes through upload, restoration and download" {
             let gone = http.call_exchange(http.TestReq.get("/api/jobs/$id/removed"))
             assert s.removed && gone.content_type() == .Some("audio/flac")
             assert (gone.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ removed.flac\"")
-            assert moroi_cli.decode(std.sys.Fs.read(path_of(l.dir, id, "removed"))?)?.samples.len() == 22_050
+            assert moroi_cli.decode(std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "removed"))?)?.samples.len() == 22_050
             // Nothing to hear when the speed was corrected, and in jobs of older versions.
-            std.sys.Fs.remove(path_of(l.dir, id, "removed"))?
+            std.sys.Fs.remove(moroi_jobs.path_of(l.dir, id, "removed"))?
             assert http.call_exchange(http.TestReq.get("/api/jobs/$id/removed")).status == 404
-            assert !http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<Status>()?.removed
-            let made = std.sys.Fs.read(path_of(l.dir, id, "output"))?
+            assert !http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<moroi_jobs.Status>()?.removed
+            let made = std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "output"))?
             assert made.len() == s.output_size && moroi_cli.decode(made)?.samples.len() == 22_050
 
             assert http.call_exchange(http.TestReq.delete("/api/jobs/$id")).status == 204
             assert http.call_exchange(http.TestReq.get("/api/jobs/$id")).status == 404
-            assert list(l.dir)?.len() == 0
+            assert moroi_jobs.list(l.dir)?.len() == 0
         }
     }
 }
@@ -109,14 +109,14 @@ test "bad requests are refused and leave nothing behind" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
         provide { Api(l.clone()), http.Exchange.FromApp } {
-            let cases: Vec<(Order, u16, str)> = [
-                (Order { preset: "wax", ..fx_order(10) }, 422, "preset")
-                (Order { clicks: .Some("wild"), ..fx_order(10) }, 422, "clicks")
-                (Order { format: "mp3", ..fx_order(10) }, 422, "format")
-                (Order { curve: .Some("no-such"), ..fx_order(10) }, 422, "curve")
-                (Order { denoise: .Some(41.0), ..fx_order(10) }, 422, "denoise")
-                (Order { reference: .Some(1.0), ..fx_order(10) }, 422, "reference")
-                (Order { name: std.text.repeat("x", 300), ..fx_order(10) }, 422, "name")
+            let cases: Vec<(moroi_jobs.Order, u16, str)> = [
+                (moroi_jobs.Order { preset: "wax", ..fx_order(10) }, 422, "preset")
+                (moroi_jobs.Order { clicks: .Some("wild"), ..fx_order(10) }, 422, "clicks")
+                (moroi_jobs.Order { format: "mp3", ..fx_order(10) }, 422, "format")
+                (moroi_jobs.Order { curve: .Some("no-such"), ..fx_order(10) }, 422, "curve")
+                (moroi_jobs.Order { denoise: .Some(41.0), ..fx_order(10) }, 422, "denoise")
+                (moroi_jobs.Order { reference: .Some(1.0), ..fx_order(10) }, 422, "reference")
+                (moroi_jobs.Order { name: std.text.repeat("x", 300), ..fx_order(10) }, 422, "name")
                 (fx_order(0), 422, "empty")
                 (fx_order(100_001), 413, "too_large")
                 (fx_order(std.u64.MAX), 413, "too_large")
@@ -135,15 +135,15 @@ test "bad requests are refused and leave nothing behind" {
                 assert http.call_exchange(http.TestReq.delete("/api/jobs/$id")).status >= 400
                 assert http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes([1u8])).status >= 400
             }
-            assert list(l.dir)?.len() == 0
+            assert moroi_jobs.list(l.dir)?.len() == 0
 
-            let id = create(l, fx_order(4))?
+            let id = moroi_jobs.create(l, fx_order(4))?
             for q in ["", "?offset=", "?offset=-1", "?offset=x", "?offset=99999999999999999999999", "?other=1", "?offset=%zz"] {
                 assert http.call_exchange(http.TestReq.put("/api/jobs/$id/input$q").body_bytes([1u8])).status == 400
             }
             let more = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes([1u8, 2, 3, 4, 5]))
             assert more.status == 413
-            assert status(l.dir, id)?.received == 0
+            assert moroi_jobs.status(l.dir, id)?.received == 0
         }
     }
 }
@@ -152,12 +152,12 @@ test "the server holds only so many jobs and bytes" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let l = Limits { max_stored: 3_000, ..fx_limits(tmp.path()) }
-        let _ = create(l, fx_order(600))?
-        assert (try create(l, fx_order(151))) is .Err(e) && e.code == "full"
-        let _ = create(l, fx_order(1))?
-        let _ = create(l, fx_order(1))?
-        assert (try create(l, fx_order(1))) is .Err(e) && e.code == "busy"
+        let l = moroi_jobs.Limits { max_stored: 3_000, ..fx_limits(tmp.path()) }
+        let _ = moroi_jobs.create(l, fx_order(600))?
+        assert (try moroi_jobs.create(l, fx_order(151))) is .Err(e) && e.code == "full"
+        let _ = moroi_jobs.create(l, fx_order(1))?
+        let _ = moroi_jobs.create(l, fx_order(1))?
+        assert (try moroi_jobs.create(l, fx_order(1))) is .Err(e) && e.code == "busy"
     }
 }
 
@@ -166,30 +166,30 @@ test "jobs run in order, survive a restart, and go when their time is up" {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
-        let a = create(l, fx_order(1))?
-        let b = create(l, fx_order(1))?
-        let c = create(l, fx_order(1))?
-        let now = now_ms()
-        write_state(l.dir, b, State { phase: .Queued, note: "", percent: 0, since_ms: now - 200_000 })?
-        write_state(l.dir, a, State { phase: .Queued, note: "", percent: 0, since_ms: now - 100_000 })?
-        assert next_queued(l.dir) == .Some(b.clone())
-        assert status(l.dir, a)?.ahead == 1 && status(l.dir, b)?.ahead == 0
+        let a = moroi_jobs.create(l, fx_order(1))?
+        let b = moroi_jobs.create(l, fx_order(1))?
+        let c = moroi_jobs.create(l, fx_order(1))?
+        let now = moroi_jobs.now_ms()
+        moroi_jobs.write_state(l.dir, b, moroi_jobs.State { phase: .Queued, note: "", percent: 0, since_ms: now - 200_000 })?
+        moroi_jobs.write_state(l.dir, a, moroi_jobs.State { phase: .Queued, note: "", percent: 0, since_ms: now - 100_000 })?
+        assert moroi_jobs.next_queued(l.dir) == .Some(b.clone())
+        assert moroi_jobs.status(l.dir, a)?.ahead == 1 && moroi_jobs.status(l.dir, b)?.ahead == 0
 
         // The server stopped while it worked on b, which goes first again.
-        write_state(l.dir, b, State { phase: .Working, note: "", percent: 50, since_ms: now - 200_000 })?
-        assert next_queued(l.dir) == .Some(a.clone())
-        requeue_interrupted(l.dir)
-        assert next_queued(l.dir) == .Some(b.clone())
+        moroi_jobs.write_state(l.dir, b, moroi_jobs.State { phase: .Working, note: "", percent: 50, since_ms: now - 200_000 })?
+        assert moroi_jobs.next_queued(l.dir) == .Some(a.clone())
+        moroi_jobs.requeue_interrupted(l.dir)
+        assert moroi_jobs.next_queued(l.dir) == .Some(b.clone())
 
         // Waiting jobs never expire, nor does an upload that just began.
-        assert tidy(l) == 0
-        write_state(l.dir, a, State { phase: .Done, note: "", percent: 100, since_ms: now - 61_000 })?
-        write_state(l.dir, b, State { phase: .Failed, note: "", percent: 0, since_ms: now - 59_000 })?
+        assert moroi_jobs.tidy(l) == 0
+        moroi_jobs.write_state(l.dir, a, moroi_jobs.State { phase: .Done, note: "", percent: 100, since_ms: now - 61_000 })?
+        moroi_jobs.write_state(l.dir, b, moroi_jobs.State { phase: .Failed, note: "", percent: 0, since_ms: now - 59_000 })?
         std.sys.Fs.create_dir("${l.dir}/keep me")?
-        assert tidy(l) == 1
-        assert list(l.dir)?.len() == 2 && std.sys.Fs.exists("${l.dir}/keep me")?
-        assert tidy(Limits { stall_ms: 0, ..l.clone() }) <= 1
-        assert read_state(l.dir, b) is .Some(_)
+        assert moroi_jobs.tidy(l) == 1
+        assert moroi_jobs.list(l.dir)?.len() == 2 && std.sys.Fs.exists("${l.dir}/keep me")?
+        assert moroi_jobs.tidy(moroi_jobs.Limits { stall_ms: 0, ..l.clone() }) <= 1
+        assert moroi_jobs.read_state(l.dir, b) is .Some(_)
         let _ = c
     }
 }
@@ -201,17 +201,17 @@ test "files that are not audio fail with a reason" {
         let l = fx_limits(tmp.path())
         let wav = fx_wav()
         for bytes in [std.bytes.of_str("hello").clone(), wav[0..30].to_vec(), wav[0..44].to_vec()] {
-            let id = create(l, fx_order(bytes.len()))?
-            let _ = append(l, id, 0, bytes)?
-            work(l.dir, id, l.max_upload)?
-            let s = status(l.dir, id)?
+            let id = moroi_jobs.create(l, fx_order(bytes.len()))?
+            let _ = moroi_jobs.append(l, id, 0, bytes)?
+            moroi_jobs.work(l.dir, id, l.max_upload)?
+            let s = moroi_jobs.status(l.dir, id)?
             assert s.phase is .Failed && s.note.len() > 0
         }
     }
 }
 
 /// What `Desk` answers to a message of the page.
-priv fn fx_ask(l: Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+priv fn fx_ask(l: moroi_jobs.Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     provide { Desk(l.clone()) } {
         std.json.decode<Msg>(dreyri.Work.work(std.json.encode<Msg>(msg)) ?? "") catch { std.json.Bad { .. } => Msg.Busy }
     }
@@ -258,16 +258,16 @@ test "the page takes a recording, follows it and shows the result" {
         fx_tell(mut m, Msg.Send, input)
         assert m.sending && m.problem == ""
         let file = input.file("recording") ?? { assert false; return }
-        let taken = fx_ask(l, Msg.Take { file, order: order_of(m.choices, file.name, file.size)? })
+        let taken = fx_ask(l, Msg.Take { file, order: moroi_jobs.order_of(m.choices, file.name, file.size)? })
         let id = if taken is .Taken(id) { id.clone() } else { "" }
         // dreyri takes the tab to the address, and so to `visit`.
         fx_tell(mut m, taken)
         assert fx_go(mut m, "/jobs/$id")
-        assert is_id(m.id) && !m.sending && !std.sys.Fs.exists(path)?
+        assert moroi_jobs.is_id(m.id) && !m.sending && !std.sys.Fs.exists(path)?
 
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         assert m.job is .Some(job) && job.phase is .Queued
-        work(l.dir, m.id, l.max_upload)?
+        moroi_jobs.work(l.dir, m.id, l.max_upload)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         let html = fx_html(m)
         assert html.contains("href=\"/api/jobs/${m.id}/output\"") && html.contains("src=\"/api/jobs/${m.id}/input\"") && html.contains("src=\"/api/jobs/${m.id}/removed\"") && html.contains("Clicks per minute") && html.contains("<path class=\"after\"")
@@ -283,7 +283,7 @@ test "the page takes a recording, follows it and shows the result" {
         fx_tell(mut m, Msg.AskDelete)
         assert fx_html(m).contains("Yes, delete")
         fx_tell(mut m, fx_ask(l, Msg.Erase { id: m.id.clone() }))
-        assert m.job is .None && list(l.dir)?.len() == 0
+        assert m.job is .None && moroi_jobs.list(l.dir)?.len() == 0
         fx_tell(mut other, fx_ask(l, Msg.Look { id: other.id.clone() }))
         assert other.job is .None && other.problem != ""
         assert fx_go(mut m, "/") && m.problem == ""
@@ -327,10 +327,10 @@ priv fn fx_track(x: [f32]) -> moroi_cli.Track { moroi_cli.Track { sample_rate: 4
 
 test "the outline of any recording can be drawn" {
     // Shorter than the picture, silent, and empty.
-    let short = shape_of(fx_track([0.5, -1.0, 0.0, 0.25]), fx_track([0.5, -0.5, 0.0, 0.25]))
+    let short = moroi_jobs.shape_of(fx_track([0.5, -1.0, 0.0, 0.25]), fx_track([0.5, -0.5, 0.0, 0.25]))
     assert short.before == [50, 100, 0, 25] && short.after == [50, 50, 0, 25]
-    assert shape_of(fx_track([0.0, 0.0]), fx_track([0.0, 0.0])).before == [0, 0]
-    assert shape_of(fx_track([]), fx_track([])).before.len() == 0
+    assert moroi_jobs.shape_of(fx_track([0.0, 0.0]), fx_track([0.0, 0.0])).before == [0, 0]
+    assert moroi_jobs.shape_of(fx_track([]), fx_track([])).before.len() == 0
     assert bars([0, 100], []) == "M0 49h2v2h-2zM3 0h2v100h-2z"
     // Only what sticks out, and nothing where the result is as loud.
     assert bars([50, 100, 10], [50, 40, 90]) == "M3 0h2v30h-2zM3 100h2v-30h-2z"
@@ -347,8 +347,8 @@ test "the strengths on the page reach the repair" {
     let m = Page { max_mb: 50, ..std.Default.default() }
     fx_tell(mut m, Msg.Send, sent)
     assert m.sending
-    let order = order_of(m.choices, "a.wav", 10)?
-    let s = settings_for(order)?
+    let order = moroi_jobs.order_of(m.choices, "a.wav", 10)?
+    let s = moroi_jobs.settings_for(order)?
     let hiss: f64 = s.denoise ?? { assert false; return }
     assert fx_from(s.declick, 9.0) && fx_from(s.decrackle, 5.25) && hiss == 20.0
     // They stay for the next recording.
@@ -357,8 +357,8 @@ test "the strengths on the page reach the repair" {
     let html = fx_html(m)
     assert html.contains("<option value=\"gentle\" selected") && html.contains("<option value=\"20\" selected")
     // Orders from before there was a choice.
-    let old = std.json.decode<Order>("{\"name\":\"a\",\"size\":1,\"preset\":\"vinyl\",\"format\":\"wav\",\"undo_riaa\":false}")?
-    assert fx_from(settings_for(old)?.declick, 6.0)
+    let old = std.json.decode<moroi_jobs.Order>("{\"name\":\"a\",\"size\":1,\"preset\":\"vinyl\",\"format\":\"wav\",\"undo_riaa\":false}")?
+    assert fx_from(moroi_jobs.settings_for(old)?.declick, 6.0)
 }
 
 test "a finished recording can be restored again with other settings" {
@@ -367,9 +367,9 @@ test "a finished recording can be restored again with other settings" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
         let wav = fx_wav()
-        let first = create(l, Order { preset: "tape", denoise: .Some(7.5), clicks: .Some("strong"), ..fx_order(wav.len()) })?
-        assert (try again(l, first, fx_order(1))) is .Err(e) && e.code == "not_done"
-        let _ = append(l, first, 0, wav)?
+        let first = moroi_jobs.create(l, moroi_jobs.Order { preset: "tape", denoise: .Some(7.5), clicks: .Some("strong"), ..fx_order(wav.len()) })?
+        assert (try moroi_jobs.again(l, first, fx_order(1))) is .Err(e) && e.code == "not_done"
+        let _ = moroi_jobs.append(l, first, 0, wav)?
 
         // Until the job is finished its page only shows how far it is, and takes no order.
         let m = Page { max_mb: 50, ..std.Default.default() }
@@ -378,7 +378,7 @@ test "a finished recording can be restored again with other settings" {
         fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
         fx_tell(mut m, Msg.Send, fx_form("", 0, []))
         assert !m.sending && !fx_html(m).contains("Restore again")
-        work(l.dir, first, l.max_upload)?
+        moroi_jobs.work(l.dir, first, l.max_upload)?
         assert fx_go(mut m, "/jobs/$first/again")
         fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
         let html = fx_html(m)
@@ -389,16 +389,16 @@ test "a finished recording can be restored again with other settings" {
         assert !m.sending && m.problem.contains("1 to 40")
         fx_tell(mut m, Msg.Send, fx_form("", 0, [("clicks", "off")]))
         assert m.sending && m.problem == ""
-        let taken = fx_ask(l, Msg.Again { id: first.clone(), order: order_of(m.choices, "another name", 1)? })
+        let taken = fx_ask(l, Msg.Again { id: first.clone(), order: moroi_jobs.order_of(m.choices, "another name", 1)? })
         let id = if taken is .Taken(id) { id.clone() } else { "" }
-        assert is_id(id) && id != first && list(l.dir)?.len() == 2
+        assert moroi_jobs.is_id(id) && id != first && moroi_jobs.list(l.dir)?.len() == 2
         fx_tell(mut m, taken)
         assert fx_go(mut m, "/jobs/$id") && !m.again && !m.sending
 
         // They share nothing but the bytes.
-        remove(l.dir, first)?
-        assert std.sys.Fs.read(path_of(l.dir, id, "input"))? == wav
-        work(l.dir, id, l.max_upload)?
+        moroi_jobs.remove(l.dir, first)?
+        assert std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "input"))? == wav
+        moroi_jobs.work(l.dir, id, l.max_upload)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: id.clone() }))
         assert m.job is .Some(job) && job.phase is .Done && job.name == "Side \"A\".wav"
         let shown = fx_html(m)
@@ -408,9 +408,9 @@ test "a finished recording can be restored again with other settings" {
         m.sending = true
         fx_tell(mut m, fx_ask(l, Msg.Again { id: first.clone(), order: fx_order(1) }))
         assert !m.sending && m.job is .None && m.problem != ""
-        let full = Limits { max_jobs: 1, ..l.clone() }
-        assert (try again(full, id, fx_order(1))) is .Err(e) && e.code == "busy"
-        assert list(l.dir)?.len() == 1
+        let full = moroi_jobs.Limits { max_jobs: 1, ..l.clone() }
+        assert (try moroi_jobs.again(full, id, fx_order(1))) is .Err(e) && e.code == "busy"
+        assert moroi_jobs.list(l.dir)?.len() == 1
     }
 }
 
@@ -427,18 +427,18 @@ test "the tracks of a side can be downloaded" {
             x.push((loud * std.f64.sin(0.3 * i.to_f64()) + 0.0003 * std.f64.sin(0.001 * (i % 9_973).to_f64() * i.to_f64())).to_f32())
         }
         let wav = moroi_cli.encode(moroi_cli.Track { sample_rate: 8000, stereo: false, samples: move x }, .Wav)?
-        let l = Limits { max_upload: 1_000_000, max_stored: 20_000_000, ..fx_limits(tmp.path()) }
+        let l = moroi_jobs.Limits { max_upload: 1_000_000, max_stored: 20_000_000, ..fx_limits(tmp.path()) }
         provide { Api(l.clone()), http.Exchange.FromApp } {
             for (asked_for, count) in [(2u64, 2u64), (0, 0), (3, 2)] {
-                let id = create(l, Order { tracks: .Some(asked_for), ..fx_order(wav.len()) })?
-                let _ = append(l, id, 0, wav)?
-                work(l.dir, id, l.max_upload)?
-                let tracks = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<Outcome>()?.tracks ?? { assert false; return }
+                let id = moroi_jobs.create(l, moroi_jobs.Order { tracks: .Some(asked_for), ..fx_order(wav.len()) })?
+                let _ = moroi_jobs.append(l, id, 0, wav)?
+                moroi_jobs.work(l.dir, id, l.max_upload)?
+                let tracks = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<moroi_jobs.Outcome>()?.tracks ?? { assert false; return }
                 assert tracks.len() == count
                 for n in 1..=count {
                     let file = http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks/$n"))
                     assert file.status == 200 && (file.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ 0$n.wav\"")
-                    let made = std.sys.Fs.read(path_of(l.dir, id, "track-$n"))?
+                    let made = std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "track-$n"))?
                     let seconds = moroi_cli.decode(made)?.samples.len().to_f64() / 8000.0
                     assert made.len() == tracks[n - 1].size && seconds == tracks[n - 1].seconds && seconds >= 6.0 && seconds <= 7.5
                 }
@@ -452,9 +452,9 @@ test "the tracks of a side can be downloaded" {
                 assert html.contains("/api/jobs/$id/tracks/2") == (count == 2)
                 assert html.contains("no silences to split it at") == (count == 0)
                 assert html.contains("only 2 of 3 tracks") == (asked_for == 3)
-                remove(l.dir, id)?
+                moroi_jobs.remove(l.dir, id)?
             }
-            let many = http.call_exchange(fx_post(Order { tracks: .Some(41), ..fx_order(10) }))
+            let many = http.call_exchange(fx_post(moroi_jobs.Order { tracks: .Some(41), ..fx_order(10) }))
             assert many.status == 422 && fx_code(many) == "tracks"
         }
     }

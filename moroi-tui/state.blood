@@ -1,0 +1,577 @@
+/// What is on the screen, and what keys and answers do to it. Nothing here touches the disk: `State.asks` collects what
+/// the desk should do.
+namespace moroi_tui
+
+/// From the screen or from the desk.
+pub enum Msg {
+    /// A click on a label that names a key does what the key does.
+    Press { code: u32 }
+    Row { n: u64 }
+    Hear { version: Version }
+    Panel { n: u64 }
+    // From the desk.
+    Listing { dir: str, entries: Vec<Entry> }
+    Chosen { path: str }
+    Taken { id: str, from: str }
+    Seen { job: moroi_jobs.Status, order: moroi_jobs.Order, outcome: Option<moroi_jobs.Outcome> }
+    Gone { id: str }
+    /// How far the sound that was asked for with the number `take` is. `Ended` and `Mute` close it.
+    Heard { take: u64, at: f64 }
+    Ended { take: u64 }
+    /// No player worked.
+    Mute { take: u64, text: str }
+    Named { path: str }
+    Saved { id: str, text: str }
+    Trouble { text: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Form, Files, Job }
+
+@derive(Copy, Eq, Show)
+pub enum Sure { No, Delete, Quit }
+
+/// A job of this session.
+pub struct Kept {
+    pub id: str
+    /// Where its recording came from.
+    pub from: str
+    pub done: bool
+    pub saved: bool
+}
+
+pub struct State {
+    pub screen: Screen = .Form
+    /// The size of the screen when it was last drawn.
+    pub cols: u64 = 80
+    pub rows: u64 = 24
+    /// The current line of the form.
+    pub line: u64 = 0
+    pub path: str = ""
+    pub choices: moroi_jobs.Choices
+    pub tone: tui.TextInputState
+    /// The finished job to try other settings for, or `""`.
+    pub again: str = ""
+    pub sending: bool = false
+
+    pub dir: str = ""
+    pub entries: Vec<Entry>
+    /// What was typed to find a file, or a path.
+    pub find: tui.TextInputState
+    pub pick: u64 = 0
+
+    pub jobs: Vec<Kept>
+    /// Which of them is on the screen.
+    pub shown: u64 = 0
+    pub job: Option<moroi_jobs.Status> = .None
+    pub order: Option<moroi_jobs.Order> = .None
+    pub outcome: Option<moroi_jobs.Outcome> = .None
+    pub panel: u64 = 0
+    /// The first line of the panel, or the current track.
+    pub top: u64 = 0
+    pub version: Version = .After
+    pub playing: bool = false
+    /// Between asking for sound and hearing it.
+    pub starting: bool = false
+    /// Counts every start and stop, so that late news about an earlier sound can be told apart.
+    pub take: u64 = 0
+    pub spot: f64 = 0.0
+    pub over_wave: bool = false
+
+    pub saving: bool = false
+    pub save_line: u64 = 1
+    pub what: What = .Result
+    pub name: tui.TextInputState
+
+    pub sure: Sure = .No
+    pub problem: str = ""
+    pub note: str = ""
+    pub asks: Vec<Ask>
+}
+
+pub fn State.new(path: str) -> State {
+    let s = State {
+        choices: std.Default.default()
+        tone: tui.TextInputState.single_line()
+        entries: []
+        find: tui.TextInputState.single_line()
+        jobs: []
+        name: tui.TextInputState.single_line()
+        asks: []
+    }
+    s.asks.push(Ask.Open { path: path.clone() })
+    s
+}
+
+// The lines of the form.
+pub const RECORDING: u64 = 0
+pub const PRESET: u64 = 1
+pub const CLICKS: u64 = 2
+pub const HISS: u64 = 3
+pub const DECLIP: u64 = 4
+pub const TRACKS: u64 = 5
+pub const FORMAT: u64 = 6
+pub const CURVE: u64 = 7
+pub const TONE: u64 = 8
+pub const UNDO: u64 = 9
+pub const GO: u64 = 10
+
+priv const KEY_SPACE: u32 = 32
+
+pub fn update(mut s: State, msg: Msg) -> tui.Action {
+    match msg {
+        .Press(code) => return key(mut s, code, 0)
+        .Row(n) => {
+            if s.saving || !(s.sure is .No) { return .None }
+            match s.screen {
+                .Form => { s.line = n; if n != TONE { return key(mut s, terminal.KEY_ENTER, 0) } }
+                .Files => { s.pick = n; return key(mut s, terminal.KEY_ENTER, 0) }
+                .Job => { s.top = n; return key(mut s, terminal.KEY_ENTER, 0) }
+            }
+        }
+        .Hear(version) => hear(mut s, version)
+        .Panel(n) => { s.panel = n; s.top = 0 }
+        .Listing { dir, entries } => {
+            s.dir = dir.clone()
+            s.entries = entries.clone()
+            s.find.clear()
+            s.pick = 0
+            s.problem = ""
+        }
+        .Chosen(path) => {
+            s.path = path.clone()
+            s.again = ""
+            s.problem = ""
+            if !(s.screen is .Job) { s.screen = .Form; s.line = GO }
+        }
+        .Taken { id, from } => {
+            s.sending = false
+            let source = if from == "" { source_of(s, s.again) } else { from.clone() }
+            s.again = ""
+            s.jobs.push(Kept { id: id.clone(), from: source, done: false, saved: false })
+            show(mut s, s.jobs.len() - 1)
+        }
+        .Seen { job, order, outcome } => {
+            if job.phase is .Done { for i in 0..s.jobs.len() { if s.jobs[i].id == job.id { s.jobs[i].done = true } } }
+            if current(s) == job.id {
+                s.job = .Some(job.clone())
+                s.order = .Some(order.clone())
+                s.outcome = outcome.clone()
+            }
+        }
+        .Gone(id) => {
+            let left: Vec<Kept> = []
+            for k in s.jobs { if k.id != id { left.push(Kept { id: k.id.clone(), from: k.from.clone(), done: k.done, saved: k.saved }) } }
+            let was = current(s) == id
+            s.jobs = move left
+            if was {
+                s.playing = false
+                s.starting = false
+                if s.jobs.len() == 0 { s.job = .None; s.screen = .Form; s.line = RECORDING } else { show(mut s, s.jobs.len() - 1) }
+                s.note = "Deleted"
+            } else if s.shown >= s.jobs.len() && s.jobs.len() > 0 { s.shown = s.jobs.len() - 1 }
+        }
+        .Heard { take, at } => if take == s.take { s.starting = false; s.playing = true; s.spot = std.f64.min(at, whole(s)) }
+        .Ended(take) => if take == s.take { s.starting = false; s.playing = false; s.spot = 0.0 }
+        .Mute { take, text } => if take == s.take { s.starting = false; s.playing = false; s.problem = text.clone() }
+        .Named(path) => { s.name.clear(); let _ = s.name.insert(path) }
+        .Saved { id, text } => {
+            for i in 0..s.jobs.len() { if s.jobs[i].id == id { s.jobs[i].saved = true } }
+            s.saving = false
+            s.problem = ""
+            s.note = text.clone()
+        }
+        .Trouble(text) => { s.sending = false; s.problem = text.clone() }
+    }
+    .Redraw
+}
+
+priv fn source_of(s: State, id: str) -> str {
+    for k in s.jobs { if k.id == id { return k.from.clone() } }
+    ""
+}
+
+/// The id of the job on the screen, or `""`.
+pub fn current(s: State) -> str { if s.shown < s.jobs.len() { s.jobs[s.shown].id.clone() } else { "" } }
+
+priv fn show(mut s: State, n: u64) {
+    if n >= s.jobs.len() { return }
+    stop(mut s)
+    s.shown = n
+    s.screen = .Job
+    s.job = .None
+    s.order = .None
+    s.outcome = .None
+    s.panel = 0
+    s.top = 0
+    s.spot = 0.0
+    s.version = .After
+    s.problem = ""
+    s.note = ""
+    s.asks.push(Ask.Watch { id: s.jobs[n].id.clone() })
+}
+
+/// What a key does. Every key that isn't used returns `.None`, so that Ctrl-C ends the program.
+pub fn key(mut s: State, code: u32, mods: u8) -> tui.Action {
+    if (mods & terminal.MOD_CTRL) != 0 && (code == 99 || code == 3) { return leave(mut s) }
+    if !(s.sure is .No) { return answer(mut s, code) }
+    s.note = ""
+    if s.saving { return key_save(mut s, code, mods) }
+    match s.screen {
+        .Form => key_form(mut s, code, mods)
+        .Files => key_files(mut s, code, mods)
+        .Job => key_job(mut s, code)
+    }
+}
+
+/// Ends the program, after a question if a result would be lost.
+priv fn leave(mut s: State) -> tui.Action {
+    if s.sure is .Quit || !unsaved(s) { return .Quit }
+    s.sure = .Quit
+    .Redraw
+}
+
+pub fn unsaved(s: State) -> bool {
+    for k in s.jobs { if !k.saved { return true } }
+    false
+}
+
+priv fn answer(mut s: State, code: u32) -> tui.Action {
+    let sure = s.sure
+    if code == 121 || code == 89 {
+        s.sure = .No
+        if sure is .Quit { return .Quit }
+        s.asks.push(Ask.Erase { id: current(s) })
+    } else if code == 110 || code == 78 || code == terminal.KEY_ESCAPE { s.sure = .No }
+    .Redraw
+}
+
+priv fn step(at: u64, code: u32, count: u64, page: u64) -> u64 {
+    if count == 0 { return 0 }
+    let last = count - 1
+    match code {
+        c if c == terminal.KEY_UP => at.saturating_sub(1)
+        c if c == terminal.KEY_DOWN => std.num.min(at + 1, last)
+        c if c == terminal.KEY_PAGE_UP => at.saturating_sub(page)
+        c if c == terminal.KEY_PAGE_DOWN => std.num.min(at + page, last)
+        c if c == terminal.KEY_HOME => 0
+        c if c == terminal.KEY_END => last
+        _ => std.num.min(at, last)
+    }
+}
+
+priv fn key_form(mut s: State, code: u32, mods: u8) -> tui.Action {
+    if s.sending { return .None }
+    if code == terminal.KEY_TAB {
+        s.line = if (mods & terminal.MOD_SHIFT) != 0 { (s.line + GO) % (GO + 1) } else { (s.line + 1) % (GO + 1) }
+        return .Redraw
+    }
+    if code == terminal.KEY_UP || code == terminal.KEY_DOWN { s.line = step(s.line, code, GO + 1, 1); return .Redraw }
+    if code == terminal.KEY_ESCAPE {
+        s.problem = ""
+        if s.jobs.len() > 0 { let n = s.shown; s.again = ""; show(mut s, n) }
+        return .Redraw
+    }
+    if s.line == TONE && ((code >= 48 && code <= 57) || code == 46 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE || code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT) {
+        let _ = s.tone.handle_key(tui.KeyEvent { code, mods })
+        return .Redraw
+    }
+    if code == 113 { return leave(mut s) }
+    let forward = code == terminal.KEY_RIGHT || code == terminal.KEY_ENTER || code == KEY_SPACE
+    if !forward && code != terminal.KEY_LEFT { return .None }
+    match s.line {
+        n if n == RECORDING => if forward && s.again == "" { s.screen = .Files; s.pick = 0; s.asks.push(Ask.Open { path: s.dir.clone() }) }
+        n if n == GO => if forward { go(mut s) }
+        n if n == DECLIP => s.choices.declip = !s.choices.declip
+        n if n == UNDO => s.choices.undo = !s.choices.undo
+        n if n == TONE => s.line = UNDO
+        n => {
+            let all = choices_at(s, n)
+            let now = value_at(s, n)
+            let i: u64 = 0
+            for k in 0..all.len() { if all[k].0 == now { i = k } }
+            i = if forward { (i + 1) % all.len() } else { (i + all.len() - 1) % all.len() }
+            set_at(mut s, n, all[i].0)
+        }
+    }
+    .Redraw
+}
+
+/// The choices of a line and what to call them.
+pub fn choices_at(s: State, line: u64) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    match line {
+        n if n == PRESET => for (value, name, _) in moroi_jobs.presets() { all.push((value.clone(), name.clone())) }
+        n if n == CLICKS => all = moroi_jobs.strengths()
+        n if n == HISS => all = moroi_jobs.hiss_levels()
+        n if n == TRACKS => all = moroi_jobs.splits()
+        n if n == FORMAT => all = moroi_jobs.formats()
+        _ => for c in moroi_jobs.curve_names() { all.push((c.name.clone(), c.label.clone())) }
+    }
+    // A result may have been made with another value than these.
+    let now = value_at(s, line)
+    for (value, _) in all { if value == now { return all } }
+    all.push((now.clone(), now))
+    all
+}
+
+pub fn value_at(s: State, line: u64) -> str {
+    match line {
+        n if n == PRESET => s.choices.preset.clone()
+        n if n == CLICKS => s.choices.clicks.clone()
+        n if n == HISS => s.choices.denoise.clone()
+        n if n == TRACKS => s.choices.tracks.clone()
+        n if n == FORMAT => s.choices.format.clone()
+        _ => s.choices.curve.clone()
+    }
+}
+
+priv fn set_at(mut s: State, line: u64, value: str) {
+    match line {
+        n if n == PRESET => s.choices.preset = value.clone()
+        n if n == CLICKS => s.choices.clicks = value.clone()
+        n if n == HISS => s.choices.denoise = value.clone()
+        n if n == TRACKS => s.choices.tracks = value.clone()
+        n if n == FORMAT => s.choices.format = value.clone()
+        _ => s.choices.curve = value.clone()
+    }
+}
+
+priv fn go(mut s: State) {
+    s.problem = ""
+    s.choices.reference = s.tone.text().trim().clone()
+    let c = s.choices.clone()
+    if s.again != "" { s.asks.push(Ask.Again { id: s.again.clone(), choices: c }) }
+    else if s.path != "" { s.asks.push(Ask.Take { path: s.path.clone(), choices: c }) }
+    else { s.problem = "Choose a recording first."; s.line = RECORDING; return }
+    s.sending = true
+}
+
+/// The files that fit what was typed.
+pub fn found(s: State) -> Vec<Entry> {
+    let want = std.text.ascii_lower_str(s.find.text())
+    let out: Vec<Entry> = []
+    for e in s.entries { if want == "" || std.text.ascii_lower_str(e.name).contains(want) { out.push(e.clone()) } }
+    out
+}
+
+priv fn key_files(mut s: State, code: u32, mods: u8) -> tui.Action {
+    if code == terminal.KEY_ESCAPE {
+        if s.find.is_empty() { s.screen = .Form; s.problem = "" } else { s.find.clear(); s.pick = 0 }
+        return .Redraw
+    }
+    let all = found(s)
+    if code == terminal.KEY_ENTER {
+        let typed = s.find.text().trim().clone()
+        if typed.contains("/") { open_typed(mut s, typed) }
+        else if s.pick < all.len() { s.asks.push(Ask.Open { path: std.path.join(s.dir, all[s.pick].name) }) }
+        return .Redraw
+    }
+    if code == terminal.KEY_BACKSPACE && s.find.is_empty() {
+        s.asks.push(Ask.Open { path: std.path.join(s.dir, "..") })
+        return .Redraw
+    }
+    if code == terminal.KEY_UP || code == terminal.KEY_DOWN || code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN {
+        s.pick = step(s.pick, code, all.len(), s.rows.saturating_sub(8))
+        return .Redraw
+    }
+    if s.find.handle_key(tui.KeyEvent { code, mods }) is .Changed { s.pick = 0 }
+    .Redraw
+}
+
+/// A path as people type or drop it: perhaps in quotes, or with `\ ` for a space.
+pub fn plain_path(text: str) -> str {
+    let t = text.trim()
+    let n = t.len()
+    if n >= 2 && ((t.starts_with("'") && t.ends_with("'")) || (t.starts_with("\"") && t.ends_with("\""))) { return t[1..n - 1].clone() }
+    std.text.replace(t, "\\ ", " ")
+}
+
+priv fn open_typed(mut s: State, typed: str) {
+    let p = plain_path(typed)
+    s.asks.push(Ask.Open { path: if std.path.is_abs(p) || p.starts_with("~") { p } else { std.path.join(s.dir, p) } })
+}
+
+/// Text that was pasted. Terminals paste the path of a file that is dropped on them.
+pub fn paste(mut s: State, text: str) -> tui.Action {
+    if s.saving { let _ = s.name.paste(text) }
+    else if s.screen is .Form && s.line == TONE { let _ = s.tone.paste(text) }
+    else if s.screen is .Files || s.screen is .Form && s.again == "" { open_typed(mut s, text) }
+    .Redraw
+}
+
+pub fn ready(s: State) -> bool { s.outcome is .Some(_) }
+
+pub fn versions(s: State) -> Vec<(Version, str)> {
+    let all: Vec<(Version, str)> = [(.Before, "Before"), (.After, "After")]
+    if s.job is .Some(j) && j.removed { all.push((.Removed, "Removed")) }
+    all
+}
+
+pub fn panels(s: State) -> Vec<str> {
+    let all: Vec<str> = ["Summary", "Measured"]
+    if tracks(s) is .Some(_) { all.push("Tracks") }
+    all
+}
+
+pub fn tracks(s: State) -> Option<Vec<moroi_jobs.Cut>> { if s.outcome is .Some(o) { o.tracks.clone() } else { .None } }
+
+/// Seconds in the recording on the screen.
+pub fn whole(s: State) -> f64 { if s.outcome is .Some(o) && o.shape is .Some(shape) { shape.seconds } else { 0.0 } }
+
+priv fn play(mut s: State) {
+    if !ready(s) { return }
+    if s.spot >= whole(s) - 0.1 { s.spot = 0.0 }
+    s.problem = ""
+    s.starting = true
+    s.take += 1
+    s.asks.push(Ask.Play { take: s.take, id: current(s), version: s.version, at: s.spot })
+}
+
+priv fn stop(mut s: State) {
+    if s.playing || s.starting { s.asks.push(Ask.Stop); s.take += 1 }
+    s.playing = false
+    s.starting = false
+}
+
+/// Changes the version. While it plays, the new one goes on at the same moment.
+priv fn hear(mut s: State, version: Version) {
+    let on = s.playing || s.starting
+    if version == s.version && on { return }
+    s.version = version
+    if on { s.playing = false; play(mut s) }
+}
+
+pub fn seek(mut s: State, to: f64) {
+    if !ready(s) { return }
+    s.spot = std.f64.clamp(to, 0.0, whole(s))
+    if s.playing || s.starting { s.playing = false; play(mut s) }
+}
+
+priv fn key_job(mut s: State, code: u32) -> tui.Action {
+    let done = ready(s)
+    let count = panels(s).len()
+    let on_tracks = s.panel == 2
+    match code {
+        c if c == 113 => return leave(mut s)
+        // n
+        c if c == 110 => { stop(mut s); s.screen = .Form; s.line = RECORDING; s.path = ""; s.again = ""; s.problem = "" }
+        // d
+        c if c == 100 => if s.job is .Some(_) { s.sure = .Delete }
+        // [ and ]
+        c if c == 91 && s.shown > 0 => { let n = s.shown - 1; show(mut s, n) }
+        c if c == 93 && s.shown + 1 < s.jobs.len() => { let n = s.shown + 1; show(mut s, n) }
+        _ if !done => return .None
+        c if c == KEY_SPACE => if s.playing || s.starting { stop(mut s) } else { play(mut s) }
+        c if c == 49 => hear(mut s, .Before)
+        c if c == 50 => hear(mut s, .After)
+        c if c == 51 && versions(s).len() == 3 => hear(mut s, .Removed)
+        c if c == terminal.KEY_LEFT => { let to = s.spot - 5.0; seek(mut s, to) }
+        c if c == terminal.KEY_RIGHT => { let to = s.spot + 5.0; seek(mut s, to) }
+        c if c == terminal.KEY_TAB => { s.panel = (s.panel + 1) % count; s.top = 0 }
+        c if c == terminal.KEY_ENTER => if on_tracks && tracks(s) is .Some(all) && s.top < all.len() {
+            let from = all[s.top].from_s
+            s.version = .After
+            s.spot = from
+            play(mut s)
+        }
+        // s
+        c if c == 115 => {
+            s.saving = true
+            s.save_line = 1
+            s.what = if tracks(s) is .Some(all) && all.len() > 0 { .Both } else { .Result }
+            s.problem = ""
+            ask_name(mut s)
+        }
+        // o
+        c if c == 111 => {
+            stop(mut s)
+            if s.order is .Some(o) { s.choices = moroi_jobs.choices_from(o) }
+            let tone = s.choices.reference.clone()
+            s.tone.set_text(move tone)
+            s.again = current(s)
+            s.screen = .Form
+            s.line = PRESET
+            s.problem = ""
+        }
+        c if c == terminal.KEY_UP || c == terminal.KEY_DOWN || c == terminal.KEY_PAGE_UP || c == terminal.KEY_PAGE_DOWN || c == terminal.KEY_HOME || c == terminal.KEY_END => {
+            s.top = step(s.top, c, panel_lines(s), 5)
+        }
+        _ => return .None
+    }
+    .Redraw
+}
+
+pub fn wave_height(rows: u64) -> u64 { std.num.clamp(rows.saturating_sub(18), 3, 14) }
+
+/// Lines that fit under the tabs.
+pub fn panel_room(s: State) -> u64 { std.num.max(s.rows.saturating_sub(wave_height(s.rows) + 11), 1) }
+
+/// How many lines the panel can move through.
+pub fn panel_lines(s: State) -> u64 {
+    let .Some(o) = s.outcome else { return 0 }
+    match s.panel {
+        1 => (moroi_cli.comparison(o.before, o.after).len() + 1).saturating_sub(panel_room(s))
+        2 => if o.tracks is .Some(all) { all.len() } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn ask_name(mut s: State) {
+    s.name.clear()
+    let from = if s.shown < s.jobs.len() { s.jobs[s.shown].from.clone() } else { "" }
+    s.asks.push(Ask.NameFor { id: current(s), from, what: s.what })
+}
+
+/// What there is to save, and what to call it.
+pub fn savable(s: State) -> Vec<(What, str)> {
+    let all: Vec<(What, str)> = [(.Result, "The result")]
+    if tracks(s) is .Some(t) && t.len() > 0 {
+        all.push((.Both, "The result and its ${t.len()} tracks"))
+        all.push((.Tracks, "Only the ${t.len()} tracks"))
+    }
+    if s.job is .Some(j) && j.removed { all.push((.Removed, "What was removed")) }
+    all
+}
+
+priv fn key_save(mut s: State, code: u32, mods: u8) -> tui.Action {
+    if code == terminal.KEY_ESCAPE { s.saving = false; s.problem = ""; return .Redraw }
+    if code == terminal.KEY_ENTER { s.problem = ""; s.asks.push(Ask.Save { id: current(s), what: s.what, path: plain_path(s.name.text()) }); return .Redraw }
+    if code == terminal.KEY_UP || code == terminal.KEY_DOWN || code == terminal.KEY_TAB { s.save_line = 1 - s.save_line; return .Redraw }
+    if s.save_line == 1 { let _ = s.name.handle_key(tui.KeyEvent { code, mods }); return .Redraw }
+    if code != terminal.KEY_LEFT && code != terminal.KEY_RIGHT && code != KEY_SPACE { return .None }
+    let all = savable(s)
+    let i: u64 = 0
+    for k in 0..all.len() { if all[k].0 == s.what { i = k } }
+    i = if code == terminal.KEY_LEFT { (i + all.len() - 1) % all.len() } else { (i + 1) % all.len() }
+    s.what = all[i].0
+    ask_name(mut s)
+    .Redraw
+}
+
+/// Any event that no part of the screen took.
+pub fn on_event(mut s: State, ev: terminal.Event, raw: [u8]) -> tui.Action {
+    match ev {
+        .Key { code, mods, kind, key: _, us_key: _ } => if kind == terminal.KEY_RELEASE { .None } else { key(mut s, code, mods) }
+        .Paste(span) => {
+            let text = std.sys.decode_utf8_lossy(raw[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()].to_vec())
+            paste(mut s, text)
+        }
+        .Mouse { kind, button, col, row: _, mods: _, sub_x: _, sub_y: _ } => {
+            if kind == terminal.MOUSE_SCROLL_UP { return key(mut s, terminal.KEY_UP, 0) }
+            if kind == terminal.MOUSE_SCROLL_DOWN { return key(mut s, terminal.KEY_DOWN, 0) }
+            if kind == terminal.MOUSE_PRESS && button == 0 && s.over_wave && !s.saving && s.sure is .No {
+                let wide = wave_width(s)
+                seek(mut s, whole(s) * (col.to_u64().saturating_sub(EDGE)).to_f64() / wide.to_f64())
+                return .Redraw
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Empty columns at either side of the screen.
+pub const EDGE: u64 = 2
+
+pub fn wave_width(s: State) -> u64 { std.num.max(s.cols.saturating_sub(2 * EDGE), 10) }

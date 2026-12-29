@@ -5,7 +5,7 @@ namespace moroi_server
 @derive(Default, std.Json)
 pub struct Page {
     /// The choices in the form. They stay for the next recording.
-    choices: Choices
+    choices: moroi_jobs.Choices
     /// What the server takes. Empty until `Desk` has said so.
     max_mb: u64
     keep_hours: u64
@@ -13,9 +13,9 @@ pub struct Page {
     id: str
     /// Choosing other settings for that job's recording.
     again: bool
-    job: Option<Status>
-    order: Option<Order>
-    outcome: Option<Outcome>
+    job: Option<moroi_jobs.Status>
+    order: Option<moroi_jobs.Order>
+    outcome: Option<moroi_jobs.Outcome>
     /// Between the end of the upload and the answer of `Desk`.
     sending: bool
     /// A question to `Desk` about the job is still open.
@@ -27,14 +27,6 @@ pub struct Page {
     problem: str
 }
 
-/// The fields of the form, as typed, so that a refused form can show them again.
-@derive(std.Json)
-pub struct Choices { preset: str, clicks: str, format: str, curve: str, undo: bool, declip: bool, denoise: str, reference: str, tracks: str }
-
-impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "", tracks: "" } }
-}
-
 @derive(std.Json)
 pub enum Msg {
     // From the page.
@@ -44,14 +36,14 @@ pub enum Msg {
     Delete
     // For `Desk`.
     Hello
-    Take { file: dreyri.File, order: Order }
-    Again { id: str, order: Order }
+    Take { file: dreyri.File, order: moroi_jobs.Order }
+    Again { id: str, order: moroi_jobs.Order }
     Look { id: str }
     Erase { id: str }
     // Its answers.
     Welcome { max_mb: u64, keep_hours: u64 }
     Taken { id: str }
-    Seen { job: Status, order: Order, outcome: Option<Outcome> }
+    Seen { job: moroi_jobs.Status, order: moroi_jobs.Order, outcome: Option<moroi_jobs.Outcome> }
     Gone { id: str }
     Refused { msg: str }
     /// It had no answer in time, or has too much to do.
@@ -78,7 +70,7 @@ impl dreyri.Live<Msg> for Page {
     fn visit(mut m: Page, url: dreyri.Url, mut fx: dreyri.Effects<Msg>) -> bool {
         let again = url.at("/jobs/{id}/again")
         let id = if again is .Some(p) { p.get("id") } else if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
-        if url.path != "/" && !is_id(id) { return false }
+        if url.path != "/" && !moroi_jobs.is_id(id) { return false }
         open_job(mut m, id)
         m.again = again is .Some(_)
         if id != "" { look(mut m, mut fx) }
@@ -92,7 +84,7 @@ impl dreyri.Live<Msg> for Page {
                 m.problem = ""
                 m.choices = choices_of(input)
                 if choosing(m) && m.job is .Some(job) {
-                    let order = order_of(m.choices, job.name, job.size) catch { Refused { msg: why, .. } => { m.problem = sentence(why); return } }
+                    let order = moroi_jobs.order_of(m.choices, job.name, job.size) catch { moroi_jobs.Refused { msg: why, .. } => { m.problem = moroi_jobs.sentence(why); return } }
                     m.sending = true
                     fx.ask(Msg.Again { id: m.id.clone(), order }, Msg.Busy)
                     return
@@ -102,7 +94,7 @@ impl dreyri.Live<Msg> for Page {
                     m.problem = if file.size > m.max_mb.saturating_mul(1_000_000) { "The file is larger than ${m.max_mb} MB, the most this server takes." } else { "The server is receiving too many recordings right now. Try again later." }
                     return
                 }
-                let order = order_of(m.choices, file.name, file.size) catch { Refused { msg: why, .. } => { m.problem = sentence(why); return } }
+                let order = moroi_jobs.order_of(m.choices, file.name, file.size) catch { moroi_jobs.Refused { msg: why, .. } => { m.problem = moroi_jobs.sentence(why); return } }
                 m.sending = true
                 fx.ask(Msg.Take { file, order }, Msg.Busy)
             }
@@ -115,7 +107,7 @@ impl dreyri.Live<Msg> for Page {
                 m.asking = false
                 if job.id == m.id {
                     // Only once, so that nothing changes under the person's hands.
-                    if m.again && m.order is .None { m.choices = choices_from(order) }
+                    if m.again && m.order is .None { m.choices = moroi_jobs.choices_from(order) }
                     m.order = .Some(order.clone())
                     m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = ""
                 }
@@ -124,7 +116,7 @@ impl dreyri.Live<Msg> for Page {
                 m.asking = false
                 if id == m.id { m.sending = false; m.job = .None; m.outcome = .None; m.sure = false; m.problem = "There is no such job. It may have been deleted." }
             }
-            .Refused(text) => { m.sending = false; m.asking = false; m.problem = sentence(text) }
+            .Refused(text) => { m.sending = false; m.asking = false; m.problem = moroi_jobs.sentence(text) }
             .Busy => {
                 // `tick` asks about a job again. Only a recording that was not taken is lost.
                 m.asking = false
@@ -192,8 +184,8 @@ priv fn look(mut m: Page, mut fx: dreyri.Effects<Msg>) {
     fx.ask(Msg.Look { id: m.id.clone() }, Msg.Busy)
 }
 
-priv fn choices_of(input: dreyri.Input) -> Choices {
-    Choices {
+priv fn choices_of(input: dreyri.Input) -> moroi_jobs.Choices {
+    moroi_jobs.Choices {
         preset: input.get("preset")
         clicks: input.get("clicks")
         format: input.get("format")
@@ -204,61 +196,6 @@ priv fn choices_of(input: dreyri.Input) -> Choices {
         reference: input.get("reference").trim().clone()
         tracks: input.get("tracks")
     }
-}
-
-/// The choices that led to an order.
-priv fn choices_from(o: Order) -> Choices {
-    Choices {
-        preset: o.preset.clone()
-        clicks: if o.clicks is .Some(name) { name.clone() } else { "normal" }
-        format: o.format.clone()
-        curve: if o.curve is .Some(name) { name.clone() } else { "" }
-        undo: o.undo_riaa
-        declip: o.declip
-        denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
-        reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
-        tracks: if o.tracks is .Some(n) { "$n" } else { "" }
-    }
-}
-
-/// 6 and not 6.0, as in the form.
-priv fn plain(x: f64) -> str { if x == std.f64.floor(x) && x.abs() < 1.0e9 { "${x.to_i64()}" } else { "$x" } }
-
-priv fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
-    let order = Order {
-        name: name[0..std.text.floor_char_boundary(name, std.num.min(name.len(), 200))].clone()
-        size
-        preset: c.preset.clone()
-        clicks: .Some(c.clicks.clone())
-        format: c.format.clone()
-        curve: if c.curve == "" { .None } else { .Some(c.curve.clone()) }
-        undo_riaa: c.undo
-        declip: c.declip
-        denoise: number("the hiss reduction", c.denoise)?
-        reference: number("the steady tone", c.reference)?
-        tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
-    }
-    let _ = settings_for(order)?
-    order
-}
-
-priv fn number(what: str, text: str) -> Option<f64> fails { Refused } {
-    if text == "" { return .None }
-    .Some(std.num.parse_f64(text) catch { std.Malformed { .. } => fail refuse(422, "number", "$what must be a number") })
-}
-
-priv fn sentence(text: str) -> str {
-    if text == "" { return "" }
-    let end = if text.ends_with(".") { "" } else { "." }
-    "${capital(text)}$end"
-}
-
-priv fn capital(text: str) -> str {
-    let cut = std.text.floor_char_boundary(text, std.num.min(1, text.len()))
-    let first = text[0..cut].clone()
-    let out = std.text.ascii_upper_str(first)
-    out.push(text[cut..text.len()])
-    out
 }
 
 priv fn mark(on: bool, name: str, move attrs: Vec<(str, str)>) -> Vec<(str, str)> {
@@ -282,11 +219,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
         } }
         v.el("fieldset", []) { mut v =>
             v.leaf("legend", [], "What is it a recording of?")
-            for (value, name, about) in [
-                ("vinyl", "Vinyl", "Clicks, hum and rumble")
-                ("shellac", "Shellac", "The same, and dense crackle")
-                ("tape", "Tape", "Hum, rumble and only the clearest clicks")
-            ] {
+            for (value, name, about) in moroi_jobs.presets() {
                 v.el("label", []) { mut v =>
                     v.void("input", mark(c.preset == value, "checked", [("type", "radio"), ("name", "preset"), ("value", value.clone())]))
                     v.leaf("b", [], name)
@@ -297,12 +230,12 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
         v.leaf("h2", [], "How strong should the repair be?")
         v.el("div", [("class", "options")]) { mut v =>
             option(mut v, "clicks", "Clicks and crackle") { mut v =>
-                pick(mut v, "clicks", c.clicks, [("off", "Leave them"), ("gentle", "Gentle"), ("normal", "Normal"), ("strong", "Strong")])
+                pick(mut v, "clicks", c.clicks, moroi_jobs.strengths())
             }
             option(mut v, "denoise", "Hiss") { mut v =>
-                let levels: Vec<(str, str)> = [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")]
+                let levels = moroi_jobs.hiss_levels()
                 // A script may have asked for another one.
-                if m.order is .Some(o) && o.denoise is .Some(db) && db != 6.0 && db != 12.0 && db != 20.0 { levels.push((plain(db), "Up to ${plain(db)} dB less")) }
+                if m.order is .Some(o) && o.denoise is .Some(db) && db != 6.0 && db != 12.0 && db != 20.0 { levels.push((moroi_jobs.plain(db), "Up to ${moroi_jobs.plain(db)} dB less")) }
                 pick(mut v, "denoise", c.denoise, levels)
             }
         }
@@ -314,8 +247,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
         v.leaf("h2", [], "Is it a whole side of a record?")
         v.el("div", [("class", "options")]) { mut v =>
             option(mut v, "tracks", "Tracks") { mut v =>
-                let ways: Vec<(str, str)> = [("", "Leave it in one piece"), ("0", "Split it at the silences")]
-                for n in 2..=12u64 { ways.push(("$n", "Split it into $n tracks")) }
+                let ways = moroi_jobs.splits()
                 // A script may have asked for another number.
                 if m.order is .Some(o) && o.tracks is .Some(n) && (n == 1 || n > 12) { ways.push(("$n", "Split it into $n tracks")) }
                 pick(mut v, "tracks", c.tracks, ways)
@@ -328,11 +260,11 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             v.leaf("summary", [], "More options")
             v.el("div", [("class", "options")]) { mut v =>
                 option(mut v, "format", "Save as") { mut v =>
-                    pick(mut v, "format", c.format, [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")])
+                    pick(mut v, "format", c.format, moroi_jobs.formats())
                 }
                 option(mut v, "curve", "Playback curve") { mut v =>
                     v.el("select", [("id", "curve"), ("name", "curve")]) { mut v =>
-                        for one in curve_names() {
+                        for one in moroi_jobs.curve_names() {
                             v.leaf("option", mark(c.curve == one.name, "selected", [("value", one.name.clone())]), one.label)
                         }
                     }
@@ -367,19 +299,13 @@ priv fn pick(mut v: dreyri.View<Msg>, id: str, now: str, all: Vec<(str, str)>) {
     }
 }
 
-priv fn curve_names() -> Vec<CurveName> {
-    let all: Vec<CurveName> = [CurveName { name: "", label: "Already applied" }]
-    all.append_move(curves())
-    all
-}
-
 priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
     v.el("section", [("id", "job")]) { mut v =>
         if m.job is .Some(job) {
-            let shape: Option<Shape> = if m.outcome is .Some(o) { o.shape.clone() } else { .None }
+            let shape: Option<moroi_jobs.Shape> = if m.outcome is .Some(o) { o.shape.clone() } else { .None }
             deck(mut v, match job.phase { .Working => "turning", .Done => if shape is .Some(_) { "drawn" } else { "" }, _ => "" }) { mut v =>
                 v.leaf("h1", [], job.name)
-                v.leaf("p", [("id", "note"), ("role", "status"), ("class", if job.phase is .Failed { "failed" } else { "" })], note_of(job))
+                v.leaf("p", [("id", "note"), ("role", "status"), ("class", if job.phase is .Failed { "failed" } else { "" })], moroi_jobs.note_of(job))
                 if job.phase is .Working || job.phase is .Queued {
                     v.leaf("progress", [("max", "100"), ("value", "${job.percent}"), ("aria-labelledby", "note")], "")
                 }
@@ -403,13 +329,12 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                         }
                     }
                     if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
-                    v.leaf("p", [("id", "summary")], "${asked(m.order)}${sentence(o.summary)}")
-                    // A few are the peaks of clicks, or music that just reaches the top.
-                    if o.before.clipped_samples >= 100 && m.order is .Some(asked_for) && !asked_for.declip {
+                    v.leaf("p", [("id", "summary")], "${moroi_jobs.asked(m.order)}${moroi_jobs.sentence(o.summary)}")
+                    if m.order is .Some(asked_for) && moroi_jobs.was_too_loud(o, asked_for) {
                         v.leaf("p", [("id", "clipped")], "This was recorded too loud: ${o.before.clipped_samples} samples are cut off. “Try other settings” can rebuild the peaks.")
                     }
                     v.el("div", [("class", "actions")]) { mut v =>
-                        v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${megabytes(job.output_size)})")
+                        v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${moroi_jobs.megabytes(job.output_size)})")
                         v.link([("class", "button plain")], "/jobs/${job.id}/again", "Try other settings")
                     }
                 }
@@ -428,15 +353,8 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
     }
 }
 
-/// What was chosen, to tell the results of one recording apart.
-priv fn asked(order: Option<Order>) -> str {
-    let .Some(o) = order else { return "" }
-    let hiss = if o.denoise is .Some(db) { ", hiss ${plain(db)} dB" } else { "" }
-    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss. "
-}
-
 /// The outline of the recording. What was removed sticks out behind the result.
-priv fn waves(mut v: dreyri.View<Msg>, s: Shape) {
+priv fn waves(mut v: dreyri.View<Msg>, s: moroi_jobs.Shape) {
     v.el("figure", []) { mut v =>
         v.el("svg", [("viewBox", "0 0 ${s.before.len() * 3} 100"), ("preserveAspectRatio", "none"), ("role", "img"), ("aria-label", "The recording before and after")]) { mut v =>
             v.leaf("path", [("class", "before"), ("d", bars(s.before, s.after))], "")
@@ -470,14 +388,11 @@ priv fn bars(levels: Vec<u32>, front: Vec<u32>) -> str {
 /// Silence is a thin line.
 priv fn half_bar(level: u32) -> u64 { std.num.clamp(level.to_u64(), 2, 100) / 2 }
 
-priv fn track_list(mut v: dreyri.View<Msg>, job: Status, all: Vec<Cut>, order: Option<Order>) {
+priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<moroi_jobs.Cut>, order: Option<moroi_jobs.Order>) {
     v.leaf("h2", [], "Tracks")
     let wanted: u64 = if order is .Some(o) && o.tracks is .Some(n) { n } else { 0 }
-    if all.len() == 0 || all.len() < wanted {
-        let found = if all.len() == 0 { "There are no silences to split it at." } else { "There are silences for only ${all.len()} of $wanted tracks." }
-        let more = if wanted == 0 { " “Try other settings” takes the number of tracks, which finds shorter ones." } else { "" }
-        v.leaf("p", [("id", "few"), ("class", "soft")], "$found$more")
-    }
+    let few = moroi_jobs.few_tracks(all.len(), wanted)
+    if few != "" { v.leaf("p", [("id", "few"), ("class", "soft")], few) }
     if all.len() == 0 { return }
     v.el("table", [("id", "tracks")]) { mut v =>
         v.el("thead", []) { mut v => v.el("tr", []) { mut v => for name in ["Track", "Start", "Length", "Download"] { v.leaf("th", [("scope", "col")], name) } } }
@@ -487,37 +402,21 @@ priv fn track_list(mut v: dreyri.View<Msg>, job: Status, all: Vec<Cut>, order: O
                     v.leaf("th", [("scope", "row")], "${i + 1}")
                     v.leaf("td", [], moroi_cli.duration(all[i].from_s))
                     v.leaf("td", [], moroi_cli.duration(all[i].seconds))
-                    v.el("td", []) { mut v => v.leaf("a", [("href", "/api/jobs/${job.id}/tracks/${i + 1}"), ("download", ""), ("aria-label", "Download track ${i + 1}, ${megabytes(all[i].size)}")], megabytes(all[i].size)) }
+                    v.el("td", []) { mut v => v.leaf("a", [("href", "/api/jobs/${job.id}/tracks/${i + 1}"), ("download", ""), ("aria-label", "Download track ${i + 1}, ${moroi_jobs.megabytes(all[i].size)}")], moroi_jobs.megabytes(all[i].size)) }
                 }
             }
         }
     }
 }
 
-priv fn note_of(job: Status) -> str {
-    match job.phase {
-        .Uploading => "The recording is still being uploaded."
-        .Queued => if job.ahead == 0 { "Starting" } else if job.ahead == 1 { "Waiting: 1 job before this one" } else { "Waiting: ${job.ahead} jobs before this one" }
-        .Working => {
-            let s = job.busy_s
-            if s < 10 { job.note.clone() } else if s < 60 { "${job.note} ($s s so far)" } else { "${job.note} (${s / 60} min ${s % 60} s so far)" }
-        }
-        .Done => "Finished"
-        .Failed => sentence(job.note)
-    }
-}
-
-/// Decimal megabytes, as in `--max-upload`.
-priv fn megabytes(bytes: u64) -> str { "${moroi_cli.fixed(bytes.to_f64() / 1_000_000.0, if bytes < 10_000_000 { 1 } else { 0 })} MB" }
-
-priv fn measured(mut v: dreyri.View<Msg>, o: Outcome, keep_hours: u64) {
+priv fn measured(mut v: dreyri.View<Msg>, o: moroi_jobs.Outcome, keep_hours: u64) {
     v.leaf("h2", [], "Measured before and after")
     v.el("table", []) { mut v =>
         v.el("thead", []) { mut v => v.el("tr", []) { mut v => for name in ["Measured", "Before", "After"] { v.leaf("th", [("scope", "col")], name) } } }
         v.el("tbody", []) { mut v =>
             for row in moroi_cli.comparison(o.before, o.after) {
                 v.el("tr", [("class", if row.1 == row.2 { "same" } else { "" })]) { mut v =>
-                    v.leaf("th", [("scope", "row")], capital(row.0))
+                    v.leaf("th", [("scope", "row")], moroi_jobs.capital(row.0))
                     v.leaf("td", [], row.1)
                     v.leaf("td", [], row.2)
                 }
@@ -528,36 +427,31 @@ priv fn measured(mut v: dreyri.View<Msg>, o: Outcome, keep_hours: u64) {
 }
 
 /// Does what the page asks for. The messages came through `Page.update`, never straight from a client.
-pub layer Desk(limits: Limits): dreyri.Work needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+pub layer Desk(limits: moroi_jobs.Limits): dreyri.Work needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     fn work(job: str) -> Option<str> {
         let msg = std.json.decode<Msg>(job) catch { std.json.Bad { .. } => return .None }
-        let answer = attend(limits, msg) catch { Refused { msg, .. } => Msg.Refused { msg: msg.clone() } }
+        let answer = attend(limits, msg) catch { moroi_jobs.Refused { msg, .. } => Msg.Refused { msg: msg.clone() } }
         .Some(std.json.encode<Msg>(answer))
     }
 }
 
-priv fn attend(l: Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+priv fn attend(l: moroi_jobs.Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { moroi_jobs.Refused } {
     match msg {
         .Hello => Msg.Welcome { max_mb: l.max_upload / 1_000_000, keep_hours: l.keep_ms / 3_600_000 }
-        .Take { file, order } => Msg.Taken { id: adopt(l, order, file.path)? }
-        .Again { id, order } => Msg.Taken { id: again(l, id, order) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e } }
+        .Take { file, order } => Msg.Taken { id: moroi_jobs.adopt(l, order, file.path)? }
+        .Again { id, order } => Msg.Taken { id: moroi_jobs.again(l, id, order) catch { moroi_jobs.Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e } }
         .Look(id) => {
-            let job = status(l.dir, id) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
-            let outcome: Option<Outcome> = if job.phase is .Done { read_outcome(l.dir, id) } else { .None }
-            let order = read_order(l.dir, id) ?? { return Msg.Gone { id: id.clone() } }
+            let job = moroi_jobs.status(l.dir, id) catch { moroi_jobs.Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
+            let outcome: Option<moroi_jobs.Outcome> = if job.phase is .Done { moroi_jobs.read_outcome(l.dir, id) } else { .None }
+            let order = moroi_jobs.read_order(l.dir, id) ?? { return Msg.Gone { id: id.clone() } }
             Msg.Seen { job, order, outcome }
         }
         .Erase(id) => {
-            remove(l.dir, id) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
+            moroi_jobs.remove(l.dir, id) catch { moroi_jobs.Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
             Msg.Gone { id: id.clone() }
         }
         _ => Msg.Busy
     }
-}
-
-priv fn read_outcome(dir: str, id: str) -> Option<Outcome> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path_of(dir, id, "report.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
-    (try std.json.decode<Outcome>(text)).ok()
 }
 
 priv const PAGE_CSS: str = r#":root {

@@ -47,12 +47,12 @@ priv fn why(e: std.sys.IoError) -> str { if e.path.len() > 0 { "${e.path}: ${e.k
 
 priv fn run(command: Command) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     match command {
-        .Work { data, id, max_pcm } => work(data, id, max_pcm) catch { Refused { msg, .. } => fail Stop { msg: msg.clone() } }
+        .Work { data, id, max_pcm } => moroi_jobs.work(data, id, max_pcm) catch { moroi_jobs.Refused { msg, .. } => fail Stop { msg: msg.clone() } }
         .Serve { data, port, max_upload, max_stored, max_jobs, keep, time_limit, address_header } => {
             std.sys.Fs.make_dir_all(data) catch { e => fail Stop { msg: why(e) } }
             // The worker processes must find it whatever their folder is.
             let dir = std.sys.Fs.resolve(data) catch { e => fail Stop { msg: why(e) } }
-            let limits = Limits {
+            let limits = moroi_jobs.Limits {
                 dir
                 max_upload: scaled("max-upload", max_upload, 1_000_000, 2_000)?
                 max_stored: scaled("max-stored", max_stored, 1_000_000, 1_000_000_000)?
@@ -70,7 +70,7 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
 priv struct App { model: Page, msg: Msg }
 
 /// What one page may do. The rest are dreyri's defaults.
-priv fn page_limits(l: Limits) -> dreyri.Limits {
+priv fn page_limits(l: moroi_jobs.Limits) -> dreyri.Limits {
     dreyri.Limits {
         max_upload: l.max_upload
         max_uploads: 1
@@ -81,11 +81,11 @@ priv fn page_limits(l: Limits) -> dreyri.Limits {
     }
 }
 
-priv fn serve(limits: Limits, port: u16, budget_ns: u64, address_header: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+priv fn serve(limits: moroi_jobs.Limits, port: u16, budget_ns: u64, address_header: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     let lock = (std.sys.Fs.try_lock_path("${limits.dir}/server") catch { e => fail Stop { msg: why(e) } })
         ?? { fail Stop { msg: "${limits.dir} is in use by another moroi-server" } }
     defer std.sys.Fs.Lock.release(move lock)
-    requeue_interrupted(limits.dir)
+    moroi_jobs.requeue_interrupted(limits.dir)
     // From here on SIGTERM and Ctrl-C end `serve_with`, not the process.
     let lane = dreyri.Lane.new()
     defer lane.release()
@@ -97,7 +97,7 @@ priv fn serve(limits: Limits, port: u16, budget_ns: u64, address_header: str) ne
         address_header: address_header.clone()
     }
     let ended = scope {
-        let worker = fork { work_through(limits, budget_ns) }
+        let worker = fork { moroi_jobs.work_through(limits, budget_ns) }
         let tidier = fork { keep_tidy(limits) }
         let desk = fork {
             defer lane.abandon()
@@ -118,28 +118,28 @@ priv fn serve(limits: Limits, port: u16, budget_ns: u64, address_header: str) ne
         std.tasks.Task.cancel(move tidier)
         std.tasks.Task.cancel(move worker)
         // The scope waits for the worker task, which waits for its process.
-        for id in list(limits.dir) ?? [] {
-            if read_state(limits.dir, id) is .Some(s) && s.phase is .Working { stop_worker(limits.dir, id) }
+        for id in moroi_jobs.list(limits.dir) ?? [] {
+            if moroi_jobs.read_state(limits.dir, id) is .Some(s) && s.phase is .Working { moroi_jobs.stop_worker(limits.dir, id) }
         }
         ended
     }
     if ended.len() > 0 { fail Stop { msg: ended } }
 }
 
-priv fn run_desk(lane: dreyri.Lane, l: Limits) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+priv fn run_desk(lane: dreyri.Lane, l: moroi_jobs.Limits) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     provide { Desk(l.clone()) } { lane.run() }
 }
 
-priv fn run_api(lane: dreyri.Lane, l: Limits) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+priv fn run_api(lane: dreyri.Lane, l: moroi_jobs.Limits) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     provide { Api(l.clone()) } {
         lane.run_api() catch { e => std.sys.Stdio.eprintln("moroi-server: the API does not run: $e") }
     }
 }
 
 /// Clears old jobs until the task is cancelled.
-priv fn keep_tidy(l: Limits) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn keep_tidy(l: moroi_jobs.Limits) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     loop {
-        let _ = tidy(l)
+        let _ = moroi_jobs.tidy(l)
         std.tasks.sleep(std.time.seconds(10)) catch { std.tasks.Cancelled { .. } => return }
     }
 }

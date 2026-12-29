@@ -1,6 +1,6 @@
 /// Running jobs. Each one gets a process of its own, so that a file which makes the restoration
-/// trap or run out of memory ends that process and not the server.
-namespace moroi_server
+/// trap or run out of memory ends that process and nothing else.
+namespace moroi_jobs
 
 /// What `report.json` holds.
 @derive(std.Json)
@@ -27,7 +27,7 @@ pub struct Shape { pub before: Vec<u32>, pub after: Vec<u32>, pub seconds: f64 }
 
 priv const SLICES: u64 = 120
 
-priv fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
+pub fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
     let a = loudest(before.samples)
     let b = loudest(after.samples)
     let top = 0.0
@@ -55,36 +55,37 @@ priv fn percent_of(levels: Vec<f64>, top: f64) -> Vec<u32> {
     out
 }
 
-/// Restores one job after another until the task is cancelled.
-pub fn work_through(l: Limits, budget_ns: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+/// Restores one job after another until the task is cancelled. With `quiet`, what a worker process
+/// complains about is lost.
+pub fn work_through(l: Limits, budget_ns: u64, quiet: bool = false) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     loop {
         if next_queued(l.dir) is .Some(id) {
-            if !run_worker(l, id, budget_ns) { return }
+            if !run_worker(l, id, budget_ns, quiet) { return }
         } else {
             std.tasks.sleep(std.time.millis(300)) catch { std.tasks.Cancelled { .. } => return }
         }
     }
 }
 
-/// Runs one job in its own process. Returns false when the server is stopping.
-priv fn run_worker(l: Limits, id: str, budget_ns: u64) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+/// Runs one job in its own process. Returns false when the program is stopping.
+priv fn run_worker(l: Limits, id: str, budget_ns: u64, quiet: bool) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let result = try {
         std.sys.Process.run_status(std.sys.Command {
             program: std.sys.Process.self_path()?
             args: ["work", l.dir.clone(), id.clone(), "--max-pcm", "${l.max_upload}"]
             cwd: ""
             stdout: .Null
-            stderr: .Inherit
+            stderr: if quiet { .Null } else { .Inherit }
             timeout_ns: budget_ns
         })?
     }
     std.sys.Fs.remove(path_of(l.dir, id, "pid")) catch { e => report("removing a process id", e) }
     if read_state(l.dir, id) is .Some(s) && (s.phase is .Done || s.phase is .Failed) { return true }
-    // Ctrl-C reaches the worker first. If the server is stopping too, leave the job as it is, and
-    // the next start takes it up again.
+    // Ctrl-C reaches the worker first. If the program is stopping too, leave the job as it is, and
+    // the next start of the server takes it up again.
     std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return false }
     let note = match result {
-        .Ok(_) => "The restoration stopped unexpectedly. The file may be damaged or too long for this server."
+        .Ok(_) => "The restoration stopped unexpectedly. The file may be damaged or too long."
         .Err(e) if e.kind is .TimedOut => "The restoration took too long and was stopped."
         .Err(_) => "The restoration could not be started."
     }
