@@ -133,6 +133,8 @@ blood build moroi_cli.main -o build/moroi
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
 
+`tools/check_page.py build/fixture` tries the server's page in a browser. CI runs all of this on Linux for every push.
+
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).
 
