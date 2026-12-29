@@ -1,0 +1,409 @@
+/// The screens. Every line says which key does what, and can be clicked too.
+namespace moroi_tui
+
+/// The colours of the page: blue, and coral for what was removed.
+priv const BLUE: u32 = 0x2340d9
+priv fn coral(v: tui.View<Msg>) -> ui.tokens.PackedColor { .hex(if v.theme().mode is .Light { 0xc8482a } else { 0xff9478 }) }
+priv fn bright(v: tui.View<Msg>) -> ui.tokens.PackedColor { .hex(if v.theme().mode is .Light { 0x2340d9 } else { 0x9fb0ff }) }
+
+pub fn draw(mut s: State, mut v: tui.View<Msg>) {
+    s.cols = v.width().to_u64()
+    s.rows = v.height().to_u64()
+    s.over_wave = false
+    let th = v.theme()
+    v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
+        v.row(width: .Fill, height: .fixed(1), background: .hex(BLUE), padding: .x(2), gap: 2) { mut v =>
+            v.text("moroi", foreground: .hex(0xffffff), bold: true)
+            v.text_untrusted(title(s), foreground: .hex(0xffffff), width: .Fill)
+        }
+        v.col(width: .Fill, height: .Fill, padding: .x(2)) { mut v =>
+            match s.screen {
+                .Form => form(mut v, mut s)
+                .Files => files(mut v, mut s)
+                .Job => job(mut v, mut s)
+            }
+        }
+        foot(mut v, mut s)
+    }
+}
+
+priv fn title(s: State) -> str {
+    match s.screen {
+        .Form => if s.again == "" { "Restore a worn recording" } else { "Try other settings" }
+        .Files => "Choose a WAV or FLAC file"
+        .Job => {
+            let many = if s.jobs.len() > 1 { "   ${s.shown + 1} of ${s.jobs.len()}" } else { "" }
+            let .Some(j) = s.job else { return "Loading" }
+            let what = match j.phase { .Done => "Restored", .Failed => "Failed", .Working => "Restoring", .Queued | .Uploading => "Waiting" }
+            "$what: ${j.name}$many"
+        }
+    }
+}
+
+priv fn quiet(mut v: tui.View<Msg>, text: str) { v.text(text, foreground: v.theme().quiet.foreground, attributes: v.theme().quiet.attributes) }
+
+priv fn gap(mut v: tui.View<Msg>) { v.spacer(.Fill, .fixed(1)) }
+
+/// Problems, questions and the keys, at the bottom.
+priv fn foot(mut v: tui.View<Msg>, mut s: State) {
+    let th = v.theme()
+    if s.saving { save_box(mut v, mut s) }
+    let (text, color) = match s.sure {
+        .Delete => (if s.job is .Some(j) && !(j.phase is .Done || j.phase is .Failed) { "Stop and delete this restoration?" } else { "Delete this result here? Files you saved stay." }, th.warn.foreground)
+        .Quit => ("Not everything is saved. Quit all the same?", th.warn.foreground)
+        .No => if s.problem != "" { (s.problem.clone(), th.danger.foreground) } else { (s.note.clone(), th.ok.foreground) }
+    }
+    if text != "" {
+        // It says how high it is, or a full screen would leave no room for it.
+        let high = std.num.min(std.text.str_width(text) / std.num.max(s.cols.saturating_sub(12), 1) + 1, 3)
+        v.col(width: .Fill, height: .fixed(high.to_u16()), padding: .x(2)) { mut v => v.text_untrusted(text, foreground: color, bold: true, wrap: true, width: .Fill) }
+    }
+    keys(mut v, hints(s))
+}
+
+/// The keys that do something now, as code, key and what it does. Code 0 can't be clicked.
+priv fn hints(s: State) -> Vec<(u32, str, str)> {
+    if !(s.sure is .No) { return [(121, "y", if s.sure is .Quit { "Quit" } else { "Delete" }), (110, "n", "Go back")] }
+    if s.saving { return [(terminal.KEY_ENTER, "Enter", "Save"), (0, "↑↓", "Move"), (0, "←→", "Change"), (terminal.KEY_ESCAPE, "Esc", "Don’t save")] }
+    match s.screen {
+        .Form => {
+            let all: Vec<(u32, str, str)> = [(0, "↑↓", "Move"), (0, "←→", "Change"), (terminal.KEY_ENTER, "Enter", if s.line == GO { "Restore" } else if s.line == RECORDING { "Choose" } else { "Next" })]
+            if s.jobs.len() > 0 { all.push((terminal.KEY_ESCAPE, "Esc", "Back to the result")) }
+            all.push((113, "q", "Quit"))
+            all
+        }
+        .Files => [(0, "↑↓", "Move"), (terminal.KEY_ENTER, "Enter", "Open"), (0, "Backspace", "Folder above"), (terminal.KEY_ESCAPE, "Esc", "Back")]
+        .Job => {
+            let all: Vec<(u32, str, str)> = []
+            if ready(s) {
+                all.push((32, "Space", if s.playing || s.starting { "Stop" } else { "Play" }))
+                all.push((0, "←→", "5 s"))
+                all.push((115, "s", "Save"))
+                all.push((111, "o", "Try other settings"))
+            }
+            all.push((110, "n", "Restore another"))
+            all.push((100, "d", if ready(s) { "Delete" } else { "Stop and delete" }))
+            if s.jobs.len() > 1 { all.push((0, "[ ]", "Other results")) }
+            all.push((113, "q", "Quit"))
+            all
+        }
+    }
+}
+
+priv fn keys(mut v: tui.View<Msg>, all: Vec<(u32, str, str)>) {
+    let th = v.theme()
+    // In as many lines as it takes.
+    let room = v.width().to_u64().saturating_sub(4)
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: u64 = 0
+    for i in 0..all.len() {
+        let wide = std.text.str_width(all[i].1) + std.text.str_width(all[i].2) + 3
+        if used > 0 && used + wide > room { lines.push([]); used = 0 }
+        used += wide
+        let last = lines.len() - 1
+        lines[last].push(i)
+    }
+    v.col_keyed("keys", width: .Fill, background: th.raised, padding: .x(2)) { mut v =>
+        for line in lines {
+            v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+                for i in line {
+                    let (code, name, label) = all[i]
+                    v.row_keyed("key$i") { mut v =>
+                        v.rich { mut v =>
+                            v.span(name, tui.Style { foreground: bright(v), bold: true })
+                            v.span(" $label", tui.Style { foreground: th.text.foreground })
+                        }
+                    }
+                    if code != 0 { v.on_click(Msg.Press { code }) }
+                }
+            }
+        }
+    }
+}
+
+priv const LABELS: [str; 11] = ["Recording", "It is", "Clicks", "Hiss", "Loud peaks", "Tracks", "Save as", "Playback curve", "Steady tone", "RIAA", ""]
+
+/// What the current line is about.
+priv fn about(s: State) -> str {
+    match s.line {
+        n if n == RECORDING => if s.again == "" { "A WAV or FLAC file. It stays as it is. You can also drop it on this window." } else { "The same recording again. The result you have stays." }
+        n if n == PRESET => {
+            for (value, _, text) in moroi_jobs.presets() { if value == s.choices.preset { return "$text." } }
+            ""
+        }
+        n if n == CLICKS => "Clicks and crackle. Gentle keeps more of the music, strong takes out more of the damage."
+        n if n == HISS => "Steady noise behind the music. Gentle keeps more of the music."
+        n if n == DECLIP => "Rebuild peaks that were recorded too loud. The result gets quieter."
+        n if n == TRACKS => "For a whole side of a record. You get the whole side too. The number from the sleeve helps when the silences are short."
+        n if n == FORMAT => "Both keep everything. FLAC files are smaller."
+        n if n == CURVE => "Only for transfers made without one, such as with a flat preamplifier."
+        n if n == TONE => "In Hz. A tone that should be steady, such as mains hum, corrects wow and flutter. Leave it empty if there is none."
+        n if n == UNDO => "First undo a RIAA curve that should not have been used."
+        _ => if s.again == "" && s.path == "" { "Choose a recording first." } else { "" }
+    }
+}
+
+priv fn form(mut v: tui.View<Msg>, mut s: State) {
+    let th = v.theme()
+    gap(mut v)
+    if s.sending {
+        v.text(if s.again == "" { "Copying the recording" } else { "Starting again" }, bold: true)
+        return
+    }
+    // Small screens show the lines around the current one.
+    let room = s.rows.saturating_sub(9)
+    let count = GO + 1
+    let first = if room >= count { 0 } else { std.num.min(s.line.saturating_sub(room / 2), count - std.num.max(room, 1)) }
+    for n in first..std.num.min(count, first + std.num.max(room, 1)) {
+        let on = n == s.line
+        v.row_keyed("line$n", width: .Fill, height: .fixed(1), background: if on { th.selected } else { th.base }) { mut v =>
+            v.text(if on { "▸ " } else { "  " }, foreground: bright(v), bold: true)
+            if n == GO {
+                v.text(if s.again == "" { " Restore " } else { " Restore again " }, foreground: .hex(0xffffff), background: .hex(BLUE), bold: true)
+            } else {
+                v.text(LABELS[n], width: .fixed(if n == RECORDING || n == DECLIP || n == TONE || n == UNDO { 18 } else { 16 }), foreground: if on { th.text.foreground } else { th.quiet.foreground })
+                match n {
+                    k if k == RECORDING => v.text_untrusted(recording(s), bold: true, cut: .Left, width: .Fill)
+                    k if k == DECLIP => tick(mut v, s.choices.declip, "Rebuild them", on)
+                    k if k == UNDO => tick(mut v, s.choices.undo, "Undo a wrong RIAA curve first", on)
+                    k if k == TONE => if on { tui.text_input(mut v, "tone", mut s.tone, "None", tui.TextInputOptions { width: .fixed(12), placeholder_color: th.quiet.foreground }) } else {
+                        let t = s.tone.text()
+                        v.text(if t == "" { "None" } else { "$t Hz" }, bold: t != "")
+                    }
+                    k => {
+                        let now = value_at(s, k)
+                        for (value, name) in choices_at(s, k) { if value == now { v.text(if on { "‹ $name ›" } else { "  $name" }, bold: true) } }
+                    }
+                }
+            }
+        }
+        v.on_click(Msg.Row { n })
+    }
+    gap(mut v)
+    v.text(about(s), wrap: true, width: .Fill, foreground: th.quiet.foreground)
+}
+
+priv fn recording(s: State) -> str {
+    if s.again != "" && s.job is .Some(j) { return j.name.clone() }
+    if s.path == "" { "Choose a file" } else { s.path.clone() }
+}
+
+priv fn tick(mut v: tui.View<Msg>, yes: bool, label: str, _on: bool) { v.text("${if yes { "[x]" } else { "[ ]" }} $label", bold: yes) }
+
+priv fn files(mut v: tui.View<Msg>, mut s: State) {
+    let th = v.theme()
+    gap(mut v)
+    v.text_untrusted(s.dir, bold: true, cut: .Left, width: .Fill)
+    v.row(width: .Fill, height: .fixed(1)) { mut v =>
+        quiet(mut v, "Find  ")
+        tui.text_input(mut v, "find", mut s.find, "type part of a name, or a path", tui.TextInputOptions { width: .Fill, placeholder_color: th.quiet.foreground })
+    }
+    gap(mut v)
+    let all = found(s)
+    if all.len() == 0 { quiet(mut v, "Nothing here has that name.") }
+    else if all.len() == 1 && all[0].name == ".." && s.find.is_empty() { quiet(mut v, "There are no folders or recordings here.") }
+    let room = std.num.max(s.rows.saturating_sub(8), 1)
+    let first = window(s.pick, all.len(), room)
+    for i in first..std.num.min(all.len(), first + room) {
+        let on = i == s.pick
+        v.row_keyed("file$i", width: .Fill, height: .fixed(1), background: if on { th.selected } else { th.base }) { mut v =>
+            v.text(if on { "▸ " } else { "  " }, foreground: bright(v), bold: true)
+            if all[i].dir { v.text_untrusted("${all[i].name}/", foreground: bright(v), bold: on, width: .Fill) } else { v.text_untrusted(all[i].name, bold: on, width: .Fill) }
+        }
+        v.on_click(Msg.Row { n: i })
+    }
+}
+
+/// The first line to show so that line `at` is in the middle, where possible.
+priv fn window(at: u64, count: u64, room: u64) -> u64 { if count <= room { 0 } else { std.num.min(at.saturating_sub(room / 2), count - room) } }
+
+priv fn job(mut v: tui.View<Msg>, mut s: State) {
+    gap(mut v)
+    let .Some(j) = s.job else { return }
+    if !ready(s) {
+        v.text_untrusted(moroi_jobs.note_of(j), bold: true, wrap: true, width: .Fill, foreground: if j.phase is .Failed { v.theme().danger.foreground } else { v.theme().text.foreground })
+        gap(mut v)
+        if j.phase is .Working || j.phase is .Queued {
+            v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+                v.progress(permille: (std.num.min(j.percent, 100) * 10).to_u16(), foreground: bright(v), track_color: v.theme().raised)
+                v.text("${j.percent}%")
+            }
+            gap(mut v)
+            quiet(mut v, "You can restore another one meanwhile. They run one after the other.")
+        }
+        return
+    }
+    let .Some(o) = s.outcome else { return }
+    waves(mut v, mut s, o)
+    player(mut v, s)
+    gap(mut v)
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        let all = panels(s)
+        for i in 0..all.len() {
+            v.row_keyed("panel$i") { mut v => v.text(" ${all[i]} ", bold: i == s.panel, underline: i == s.panel, foreground: if i == s.panel { bright(v) } else { v.theme().quiet.foreground }) }
+            v.on_click(Msg.Panel { n: i })
+        }
+        quiet(mut v, if panel_lines(s) > 1 { "  Tab for the next, ↑↓ for more" } else { "  Tab for the next" })
+    }
+    gap(mut v)
+    match s.panel {
+        1 => measured(mut v, s, o)
+        2 => track_list(mut v, s)
+        _ => summary(mut v, s, o)
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Paint { Empty, After, Before, Edge }
+
+/// One line of the outline as runs of one colour. The result stands in front of the recording, so what was removed
+/// sticks out above it.
+priv fn wave_line(shape: moroi_jobs.Shape, wide: u64, high: u64, row: u64) -> Vec<(str, Paint)> {
+    let eighths: [str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let out: Vec<(str, Paint)> = []
+    let base = (high - 1 - row) * 8
+    let run = ""
+    let last: Paint = .Empty
+    for x in 0..wide {
+        let a = std.num.clamp(std.num.max(loudest_at(shape.after, x, wide) * high * 8 / 100, 1).saturating_sub(base), 0, 8)
+        let b = std.num.clamp((loudest_at(shape.before, x, wide) * high * 8 / 100).saturating_sub(base), 0, 8)
+        let (glyph, paint): (str, Paint) = if a == 8 || (a > 0 && b < 8) { (eighths[a - 1].clone(), .After) } else if a > 0 { (eighths[a - 1].clone(), .Edge) } else if b > 0 { (eighths[b - 1].clone(), .Before) } else { (" ", .Empty) }
+        if paint != last && run != "" { out.push((run.clone(), last)); run.clear() }
+        last = paint
+        run.push(glyph)
+    }
+    out.push((run.clone(), last))
+    out
+}
+
+/// The most of the parts that column `x` covers, in percent.
+priv fn loudest_at(levels: Vec<u32>, x: u64, wide: u64) -> u64 {
+    let n = levels.len()
+    let from = x * n / wide
+    let to = std.num.min(std.num.max((x + 1) * n / wide, from + 1), n)
+    let most: u64 = 0
+    for i in from..to { most = std.num.max(most, std.num.min(levels[i].to_u64(), 100)) }
+    most
+}
+
+priv fn waves(mut v: tui.View<Msg>, mut s: State, o: moroi_jobs.Outcome) {
+    let .Some(shape) = o.shape else { return }
+    let th = v.theme()
+    let wide = wave_width(s)
+    let high = wave_height(s.rows)
+    // Without colours, dots tell what was removed from the result.
+    let mono = v.color_depth() is .Mono
+    let gone = coral(v)
+    let place = v.child_id("wave")
+    v.col_keyed("wave", width: .Fill) { mut v =>
+        for row in 0..high {
+            v.rich(height: .fixed(1)) { mut v =>
+                for (text, paint) in wave_line(shape, wide, high, row) {
+                    match paint {
+                        .Empty => v.span(text)
+                        .After => v.span(text, tui.Style { foreground: th.text.foreground })
+                        .Before => if mono { v.span(std.text.repeat("░", std.text.str_width(text))) } else { v.span(text, tui.Style { foreground: gone }) }
+                        .Edge => if mono { v.span(text) } else { v.span(text, tui.Style { foreground: th.text.foreground, background: gone }) }
+                    }
+                }
+            }
+        }
+        let at = if whole(s) > 0.0 { std.num.min((s.spot / whole(s) * wide.to_f64()).to_u64(), wide - 1) } else { 0 }
+        v.text("${std.text.repeat("─", at)}▲${std.text.repeat("─", wide - 1 - at)}", foreground: if s.playing { bright(v) } else { th.quiet.foreground })
+    }
+    s.over_wave = v.is_hovered(place)
+}
+
+priv fn player(mut v: tui.View<Msg>, s: State) {
+    let th = v.theme()
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+        let n: u64 = 0
+        for (version, name) in versions(s) {
+            n += 1
+            let on = version == s.version
+            v.row_keyed("version$n") { mut v => v.text(" $n $name ", bold: on, reverse: on) }
+            v.on_click(Msg.Hear { version })
+        }
+        v.text(" ${if s.playing { "▶" } else if s.starting { "…" } else { "■" }} ${moroi_cli.duration(s.spot)} / ${moroi_cli.duration(whole(s))}", foreground: if s.playing { bright(v) } else { th.text.foreground })
+        v.spacer(.Fill, .fixed(1))
+        if s.cols >= 72 {
+            let mono = v.color_depth() is .Mono
+            v.text("█ Result", foreground: th.text.foreground)
+            v.text(if mono { "░ Peaks removed" } else { "█ Peaks removed" }, foreground: coral(v))
+        }
+    }
+}
+
+priv fn summary(mut v: tui.View<Msg>, s: State, o: moroi_jobs.Outcome) {
+    v.text("${moroi_jobs.asked(s.order)}${moroi_jobs.sentence(o.summary)}", wrap: true, width: .Fill)
+    if s.order is .Some(asked_for) && moroi_jobs.was_too_loud(o, asked_for) {
+        v.text("This was recorded too loud: ${o.before.clipped_samples} samples are cut off. “Try other settings” can rebuild the peaks.", wrap: true, width: .Fill, foreground: v.theme().warn.foreground)
+    }
+    if s.order is .Some(asked_for) && asked_for.tracks is .Some(wanted) && o.tracks is .Some(all) {
+        let few = moroi_jobs.few_tracks(all.len(), wanted)
+        if few != "" { v.text(few, wrap: true, width: .Fill, foreground: v.theme().warn.foreground) }
+    }
+    if s.job is .Some(j) && j.removed { v.text("Change between 1, 2 and 3 while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.", wrap: true, width: .Fill, foreground: v.theme().quiet.foreground) }
+}
+
+priv fn measured(mut v: tui.View<Msg>, s: State, o: moroi_jobs.Outcome) {
+    let th = v.theme()
+    let all = moroi_cli.comparison(o.before, o.after)
+    let room = panel_room(s)
+    let first = std.num.min(s.top, all.len().saturating_sub(room))
+    columns(mut v, "Measured", "Before", "After", th.quiet.foreground, false)
+    for i in first..std.num.min(all.len(), first + room) {
+        let (name, a, b) = all[i]
+        columns(mut v, moroi_jobs.capital(name), a, b, if a == b { th.quiet.foreground } else { th.text.foreground }, a != b)
+    }
+}
+
+priv fn columns(mut v: tui.View<Msg>, name: str, a: str, b: str, color: ui.tokens.PackedColor, changed: bool) {
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        v.text(name, width: .fixed(26), foreground: color)
+        v.text(a, width: .fixed(16), align: .End, foreground: color)
+        v.text(b, width: .fixed(16), align: .End, foreground: color, bold: changed)
+    }
+}
+
+priv fn track_list(mut v: tui.View<Msg>, s: State) {
+    let th = v.theme()
+    let .Some(all) = tracks(s) else { return }
+    if all.len() == 0 { quiet(mut v, "There are none."); return }
+    let room = panel_room(s)
+    let first = window(s.top, all.len(), room)
+    v.text("  Track   Start  Length      Size   Enter plays it", foreground: th.quiet.foreground)
+    for i in first..std.num.min(all.len(), first + room) {
+        let on = i == s.top
+        let c = all[i]
+        v.row_keyed("track$i", width: .Fill, height: .fixed(1), background: if on { th.selected } else { th.base }) { mut v =>
+            v.text("${if on { "▸" } else { " " }} ${right("${i + 1}", 5)}${right(moroi_cli.duration(c.from_s), 8)}${right(moroi_cli.duration(c.seconds), 8)}${right(moroi_jobs.megabytes(c.size), 10)}", bold: on)
+        }
+        v.on_click(Msg.Row { n: i })
+    }
+}
+
+priv fn right(text: str, wide: u64) -> str { "${std.text.repeat(" ", wide.saturating_sub(text.len()))}$text" }
+
+priv fn save_box(mut v: tui.View<Msg>, mut s: State) {
+    let th = v.theme()
+    v.col_keyed("save", width: .Fill, background: th.overlay, padding: .xy(2, 1)) { mut v =>
+        let what = ""
+        for (value, name) in savable(s) { if value == s.what { what = name.clone() } }
+        line(mut v, s.save_line == 0, "Save") { mut v => v.text(if s.save_line == 0 { "‹ $what ›" } else { "  $what" }, bold: true) }
+        line(mut v, s.save_line == 1, "As") { mut v =>
+            s.name.sync_scroll((s.cols.saturating_sub(13)).to_u16(), 1)
+            if s.save_line == 1 { tui.text_input(mut v, "name", mut s.name, "", tui.TextInputOptions { width: .Fill }) } else { v.text_untrusted(s.name.text(), cut: .Left, width: .Fill) }
+        }
+        if s.what is .Both || s.what is .Tracks { v.text("  The tracks get 01, 02 and so on after the name.", foreground: th.quiet.foreground) }
+    }
+}
+
+@inline
+priv fn line(mut v: tui.View<Msg>, on: bool, label: str, body: (mut tui.View<Msg>) -> ()) {
+    let g = v.open_row(tui.Box { width: .Fill, height: .fixed(1) })
+    defer v.end(move g)
+    v.text(if on { "▸ " } else { "  " }, foreground: bright(v), bold: true)
+    v.text(label, width: .fixed(6), foreground: v.theme().quiet.foreground)
+    body(mut v)
+}

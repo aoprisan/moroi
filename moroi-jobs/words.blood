@@ -1,0 +1,146 @@
+/// What people read about jobs and settings, the same on the page and in the terminal.
+namespace moroi_jobs
+
+@derive(std.Json)
+pub struct CurveName { pub name: str, pub label: str }
+
+pub fn curves() -> Vec<CurveName> {
+    let out: Vec<CurveName> = [CurveName { name: "riaa", label: "RIAA, from 1954" }]
+    for c in moroi.curves_78() { out.push(CurveName { name: c.name.clone(), label: c.label.clone() }) }
+    out
+}
+
+/// The fields of the form, as typed, so that a refused form can show them again.
+@derive(std.Json)
+pub struct Choices {
+    pub preset: str
+    pub clicks: str
+    pub format: str
+    pub curve: str
+    pub undo: bool
+    pub declip: bool
+    pub denoise: str
+    pub reference: str
+    pub tracks: str
+}
+
+impl std.Default for Choices {
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "", tracks: "" } }
+}
+
+/// The choices that led to an order.
+pub fn choices_from(o: Order) -> Choices {
+    Choices {
+        preset: o.preset.clone()
+        clicks: if o.clicks is .Some(name) { name.clone() } else { "normal" }
+        format: o.format.clone()
+        curve: if o.curve is .Some(name) { name.clone() } else { "" }
+        undo: o.undo_riaa
+        declip: o.declip
+        denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
+        reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
+        tracks: if o.tracks is .Some(n) { "$n" } else { "" }
+    }
+}
+
+pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
+    let order = Order {
+        name: name[0..std.text.floor_char_boundary(name, std.num.min(name.len(), 200))].clone()
+        size
+        preset: c.preset.clone()
+        clicks: .Some(c.clicks.clone())
+        format: c.format.clone()
+        curve: if c.curve == "" { .None } else { .Some(c.curve.clone()) }
+        undo_riaa: c.undo
+        declip: c.declip
+        denoise: number("the hiss reduction", c.denoise)?
+        reference: number("the steady tone", c.reference)?
+        tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
+    }
+    let _ = settings_for(order)?
+    order
+}
+
+priv fn number(what: str, text: str) -> Option<f64> fails { Refused } {
+    if text == "" { return .None }
+    .Some(std.num.parse_f64(text) catch { std.Malformed { .. } => fail refuse(422, "number", "$what must be a number") })
+}
+
+// Each choice is its value, as in an `Order`, and what to call it.
+
+pub fn presets() -> Vec<(str, str, str)> {
+    [
+        ("vinyl", "Vinyl", "Clicks, hum and rumble")
+        ("shellac", "Shellac", "The same, and dense crackle")
+        ("tape", "Tape", "Hum, rumble and only the clearest clicks")
+    ]
+}
+
+pub fn strengths() -> Vec<(str, str)> { [("off", "Leave them"), ("gentle", "Gentle"), ("normal", "Normal"), ("strong", "Strong")] }
+
+pub fn hiss_levels() -> Vec<(str, str)> { [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")] }
+
+pub fn formats() -> Vec<(str, str)> { [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")] }
+
+/// Numbers of tracks to split into. 0 is as many as there are silences.
+pub fn splits() -> Vec<(str, str)> {
+    let ways: Vec<(str, str)> = [("", "Leave it in one piece"), ("0", "Split it at the silences")]
+    for n in 2..=12u64 { ways.push(("$n", "Split it into $n tracks")) }
+    ways
+}
+
+/// What to say when a recording didn't split as asked, or `""`.
+pub fn few_tracks(found: u64, wanted: u64) -> str {
+    if found == 0 { return "There are no silences to split it at.${if wanted == 0 { " “Try other settings” takes the number of tracks, which finds shorter ones." } else { "" }}" }
+    if found < wanted { "There are silences for only $found of $wanted tracks." } else { "" }
+}
+
+/// Whether to point out that a recording was too loud. A few clipped samples are the peaks of clicks, or music that
+/// just reaches the top.
+pub fn was_too_loud(o: Outcome, asked_for: Order) -> bool { o.before.clipped_samples >= 100 && !asked_for.declip }
+
+/// 6 and not 6.0, as in the form.
+pub fn plain(x: f64) -> str { if x == std.f64.floor(x) && x.abs() < 1.0e9 { "${x.to_i64()}" } else { "$x" } }
+
+pub fn sentence(text: str) -> str {
+    if text == "" { return "" }
+    let end = if text.ends_with(".") { "" } else { "." }
+    "${capital(text)}$end"
+}
+
+pub fn capital(text: str) -> str {
+    let cut = std.text.floor_char_boundary(text, std.num.min(1, text.len()))
+    let first = text[0..cut].clone()
+    let out = std.text.ascii_upper_str(first)
+    out.push(text[cut..text.len()])
+    out
+}
+
+/// What was chosen, to tell the results of one recording apart.
+pub fn asked(order: Option<Order>) -> str {
+    let .Some(o) = order else { return "" }
+    let hiss = if o.denoise is .Some(db) { ", hiss ${plain(db)} dB" } else { "" }
+    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss. "
+}
+
+pub fn note_of(job: Status) -> str {
+    match job.phase {
+        .Uploading => "The recording is still being uploaded."
+        .Queued => if job.ahead == 0 { "Starting" } else if job.ahead == 1 { "Waiting: 1 job before this one" } else { "Waiting: ${job.ahead} jobs before this one" }
+        .Working => {
+            let s = job.busy_s
+            if s < 10 { job.note.clone() } else if s < 60 { "${job.note} ($s s so far)" } else { "${job.note} (${s / 60} min ${s % 60} s so far)" }
+        }
+        .Done => "Finished"
+        .Failed => sentence(job.note)
+    }
+}
+
+/// Decimal megabytes, as in `--max-upload`.
+pub fn megabytes(bytes: u64) -> str { "${moroi_cli.fixed(bytes.to_f64() / 1_000_000.0, if bytes < 10_000_000 { 1 } else { 0 })} MB" }
+
+pub fn curve_names() -> Vec<CurveName> {
+    let all: Vec<CurveName> = [CurveName { name: "", label: "Already applied" }]
+    all.append_move(curves())
+    all
+}

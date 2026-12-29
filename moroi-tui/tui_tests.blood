@@ -1,0 +1,266 @@
+namespace moroi_tui
+
+priv fn fx_limits(dir: str) -> moroi_jobs.Limits { moroi_jobs.Limits { dir: dir.clone(), max_upload: 100_000_000, max_stored: 10_000_000_000, max_jobs: 10, keep_ms: 0, stall_ms: 0 } }
+
+/// Two pieces of music of 7 s with 2 s of silence between them.
+priv fn fx_side() -> Vec<u8> {
+    let rate: u64 = 16_000
+    let x: Vec<f32> = []
+    for i in 0..18 * rate {
+        let t = i.to_f64() / rate.to_f64()
+        let on = (t >= 1.0 && t < 8.0) || (t >= 10.0 && t < 17.0)
+        let hiss = ((i * 7919) % 101).to_f64() / 101.0 - 0.5
+        x.push((0.0002 * hiss + if on { 0.4 * std.f64.sin(2.0 * std.f64.PI * 440.0 * t) } else { 0.0 }).to_f32())
+    }
+    moroi_cli.encode(moroi_cli.Track { sample_rate: 16_000, stereo: false, samples: x }, .Wav) ?? []
+}
+
+priv fn fx_desk(dir: str) -> Desk { Desk { limits: fx_limits(dir), all_players: [], players: [], home: "/home/me", watched: "", said: "", sound: .None, child: .None } }
+
+priv fn fx_close(move d: Desk) needs { std.sys.Process } {
+    let Desk { child, .. } = move d
+    if move child is .Some(c) { std.sys.IoChild.abort(move c) }
+}
+
+/// What the desk says to an ask, or the problem.
+priv fn fx_ask(mut d: Desk, ask: Ask) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let m = attend(mut d, ask) catch { moroi_jobs.Refused { msg, .. } => return Msg.Trouble { text: msg.clone() } }
+    m ?? Msg.Press { code: 0 }
+}
+
+priv fn fx_type(mut s: State, text: str) { for b in std.bytes.of_str(text) { let _ = key(mut s, b.to_u32(), 0) } }
+
+priv fn fx_screen(mut s: State, cols: u16, rows: u16) -> str {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    app.draw { mut v => draw(mut s, mut v) }
+    app.text()
+}
+
+test "the form changes with keys and clicks, and sends what was chosen" {
+    let s = State.new("")
+    s.asks.clear()
+    s.line = GO
+    let _ = key(mut s, terminal.KEY_ENTER, 0)
+    assert s.problem == "Choose a recording first." && s.line == RECORDING && s.asks.len() == 0
+    let _ = update(mut s, Msg.Chosen { path: "/music/Side A.wav" })
+    assert s.line == GO && s.problem == ""
+    s.line = PRESET
+    let _ = key(mut s, terminal.KEY_LEFT, 0)
+    assert s.choices.preset == "tape"
+    let _ = key(mut s, terminal.KEY_RIGHT, 0)
+    let _ = key(mut s, terminal.KEY_RIGHT, 0)
+    assert s.choices.preset == "shellac"
+    let _ = update(mut s, Msg.Row { n: DECLIP })
+    let _ = update(mut s, Msg.Row { n: UNDO })
+    assert s.choices.declip && s.choices.undo
+    s.line = TRACKS
+    let _ = key(mut s, 32, 0)
+    assert s.choices.tracks == "0"
+    s.line = TONE
+    fx_type(mut s, "31x50")
+    let screen = fx_screen(mut s, 80, 24)
+    assert screen.contains("Side A.wav") && screen.contains("Shellac") && screen.contains("Split it at the silences") && screen.contains("[x] Rebuild them") && screen.contains("3150")
+    s.line = GO
+    let _ = key(mut s, terminal.KEY_ENTER, 0)
+    assert s.sending && s.asks.len() == 1 && s.asks[0] is .Take { path, choices } && path == "/music/Side A.wav"
+        && choices.reference == "3150" && choices.preset == "shellac" && choices.tracks == "0" && choices.declip && choices.undo
+}
+
+test "every choice of the page is in the form" {
+    let s = State.new("")
+    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (TRACKS, 13), (FORMAT, 2), (CURVE, moroi_jobs.curve_names().len())] {
+        assert choices_at(s, line).len() == count
+        s.line = line
+        let first = value_at(s, line)
+        for _i in 0..count { let _ = key(mut s, terminal.KEY_RIGHT, 0) }
+        assert value_at(s, line) == first
+    }
+    s.choices.denoise = "7.5"
+    assert choices_at(s, HISS).len() == 5 && value_at(s, HISS) == "7.5"
+}
+
+test "a path that is dropped on the window opens" {
+    assert plain_path(" '/a b/c.wav' ") == "/a b/c.wav" && plain_path("/a\\ b/c.wav\n") == "/a b/c.wav" && plain_path("'") == "'"
+    let s = State.new("")
+    s.asks.clear()
+    s.dir = "/music"
+    let _ = paste(mut s, "'/tmp/Side A.wav'")
+    assert s.asks[0] is .Open(path) && path == "/tmp/Side A.wav"
+    s.screen = .Files
+    let _ = s.find.insert("more/b.flac")
+    let _ = key(mut s, terminal.KEY_ENTER, 0)
+    assert s.asks[1] is .Open(path) && path == "/music/more/b.flac"
+}
+
+test "the list of files shows folders and recordings, and finds by name" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(t.join("sleeves")?)?
+        for name in ["b.WAV", "a.flac", "notes.txt", ".hidden.wav"] { std.sys.Fs.write(t.join(name)?, b"x")? }
+        let (nothing, flac) = (t.join("missing")?, t.join("a.flac")?)
+        let d = fx_desk("/none")
+        let listed = fx_ask(mut d, Ask.Open { path: t.path().clone() })
+        let missing = fx_ask(mut d, Ask.Open { path: nothing })
+        let one = fx_ask(mut d, Ask.Open { path: flac })
+        fx_close(move d)
+        assert missing is .Trouble(why) && why.contains("cannot open")
+        assert one is .Chosen(path) && path.ends_with("/a.flac")
+        assert listed is .Listing { entries, .. } && entries.len() == 4 && entries[0].name == ".." && entries[1].name == "sleeves" && entries[2].name == "a.flac" && entries[3].name == "b.WAV"
+        let s = State.new("")
+        s.screen = .Files
+        let _ = update(mut s, listed)
+        fx_type(mut s, "wav")
+        assert found(s).len() == 1
+        let screen = fx_screen(mut s, 80, 24)
+        assert screen.contains("b.WAV") && !screen.contains("a.flac")
+    }
+}
+
+test "a recording is restored, shown, saved and split without touching the original" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let data = t.join("data")?
+        std.sys.Fs.make_dir_all(data)?
+        let path = t.join("Side A.wav")?
+        let wav = fx_side()
+        std.sys.Fs.write(path, wav)?
+        let aside = t.join("gone")?
+        let d = fx_desk(data)
+        let s = State.new("")
+        let choices: moroi_jobs.Choices = std.Default.default()
+        choices.tracks = "2"
+        let taken = fx_ask(mut d, Ask.Take { path: path.clone(), choices })
+        let id = if taken is .Taken { id, .. } { id.clone() } else { "" }
+        let _ = update(mut s, taken)
+        assert s.screen is .Job && s.jobs[0].from == path
+        let _ = fx_ask(mut d, Ask.Watch { id: id.clone() })
+        if look(mut d) is .Some(m) { let _ = update(mut s, m) }
+        let waiting = fx_screen(mut s, 80, 24)
+        // Nothing new, nothing to say.
+        let quiet = look(mut d) is .None
+        let worked = (try moroi_jobs.work(data, id, 100_000_000)).is_ok()
+        if look(mut d) is .Some(m) { let _ = update(mut s, m) }
+
+        let _ = key(mut s, 115, 0)
+        let named = fx_ask(mut d, Ask.NameFor { id: id.clone(), from: path.clone(), what: .Both })
+        let _ = update(mut s, named)
+        let name = s.name.text().clone()
+        let save_screen = fx_screen(mut s, 100, 30)
+        let saved = fx_ask(mut d, Ask.Save { id: id.clone(), what: .Both, path: name.clone() })
+        let twice = fx_ask(mut d, Ask.Save { id: id.clone(), what: .Both, path: name.clone() })
+        let over = fx_ask(mut d, Ask.Save { id: id.clone(), what: .Tracks, path: name.clone() })
+        let removed = fx_ask(mut d, Ask.Save { id: id.clone(), what: .Removed, path: aside })
+        let next_name = fx_ask(mut d, Ask.NameFor { id: id.clone(), from: path.clone(), what: .Result })
+        let again = fx_ask(mut d, Ask.Again { id: id.clone(), choices: std.Default.default() })
+        let gone = fx_ask(mut d, Ask.Erase { id: id.clone() })
+        fx_close(move d)
+
+        assert waiting.contains("Waiting: Side A.wav") && quiet
+        assert worked && ready(s) && tracks(s) is .Some(all) && all.len() == 2
+        assert name.ends_with("/Side A restored.flac") && save_screen.contains("The result and its 2 tracks")
+        assert saved is .Saved { text, .. } && text.contains("2 tracks next to it")
+        assert twice is .Trouble(why) && why.contains("already a file")
+        assert over is .Trouble(_) && removed is .Saved { .. }
+        assert next_name is .Named(other) && other.ends_with("/Side A restored 2.flac")
+        for file in ["Side A restored.flac", "Side A restored 01.flac", "Side A restored 02.flac", "gone.flac"] {
+            let back = moroi_cli.decode(std.sys.Fs.read(t.join(file)?)?)?
+            assert back.sample_rate == 16_000
+        }
+        assert std.sys.Fs.read(path)? == wav
+
+        assert unsaved(s) && leave(mut s) is .Redraw && s.sure is .Quit
+        let _ = key(mut s, 110, 0)
+        let _ = update(mut s, saved)
+        assert !unsaved(s) && !s.saving && s.note.contains("Saved as")
+        for (cols, rows) in [(80u16, 24u16), (120, 40), (200, 60), (30, 10), (4, 2)] {
+            for panel in 0..3u64 {
+                s.panel = panel
+                s.top = 0
+                s.note = "Saved here"
+                let screen = fx_screen(mut s, cols, rows)
+                if cols >= 80 {
+                    assert screen.contains("Restored: Side A.wav") && screen.contains("3 Removed") && screen.contains("0:00 / 0:18") && screen.contains("Saved here")
+                    assert screen.contains(if panel == 0 { "Settings: vinyl" } else if panel == 1 { "Loudness, LUFS" } else { "Enter plays it" })
+                }
+            }
+        }
+        // The other settings start from these.
+        let _ = key(mut s, 111, 0)
+        assert s.screen is .Form && s.again == id && s.choices.tracks == "2" && s.line == PRESET
+        let _ = update(mut s, again)
+        assert s.jobs.len() == 2 && s.jobs[1].from == path && s.again == ""
+        let _ = update(mut s, gone)
+        assert s.jobs.len() == 1 && s.shown == 0
+    }
+}
+
+test "sound starts where the marker is, and moves on to the next player when one fails" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let source = t.join("all.wav")?
+        let part = t.join("part.wav")?
+        let samples: Vec<f32> = []
+        for i in 0..32_000u64 { samples.push((i % 100).to_f32() / 200.0) }
+        write_playable(source, moroi_cli.Track { sample_rate: 8000, stereo: true, samples })?
+        assert write_rest(source, part, 0.5)? == 1.5
+        let rest = moroi_cli.decode(std.sys.Fs.read(part)?)?
+        assert rest.samples.len() == 24_000 && rest.stereo && std.f32.abs(rest.samples[1] - 0.005) < 0.0001
+        assert write_rest(source, part, 9.0)? == 0.0
+
+        let data = t.join("data")?
+        std.sys.Fs.make_dir_all(data)?
+        let wav = t.join("one.wav")?
+        std.sys.Fs.write(wav, fx_side())?
+        let d = fx_desk(data)
+        let none = fx_ask(mut d, Ask.Play { take: 1, id: "x", version: .After, at: 0.0 })
+        let taken = fx_ask(mut d, Ask.Take { path: wav, choices: std.Default.default() })
+        let id = if taken is .Taken { id, .. } { id.clone() } else { "" }
+        d.all_players = [["/bin/false"], ["/bin/sh", "-c", "sleep 9"]]
+        let _ = fx_ask(mut d, Ask.Play { take: 2, id: id.clone(), version: .Before, at: 4.0 })
+        let heard = -1.0
+        let late = std.sys.Clock.now() + 20_000_000_000
+        while std.sys.Clock.now() < late {
+            if listen(mut d) is .Some(.Heard { take: 2, at }) && d.players.len() == 1 { heard = at; break }
+        }
+        let _ = fx_ask(mut d, Ask.Stop)
+        let still = listen(mut d) is .None
+        d.all_players = [["/bin/false"]]
+        let _ = fx_ask(mut d, Ask.Play { take: 3, id: id.clone(), version: .Before, at: 0.0 })
+        let mute = false
+        while std.sys.Clock.now() < late {
+            if listen(mut d) is .Some(.Mute { take: 3, .. }) { mute = true; break }
+        }
+        fx_close(move d)
+        assert none is .Mute { text, .. } && text.contains("no program here that plays sound")
+        assert heard >= 4.0 && heard < 5.0 && still && mute
+    }
+}
+
+test "late news about an earlier sound changes nothing" {
+    let s = State.new("")
+    let shape = moroi_jobs.Shape { before: [100, 50], after: [50, 50], seconds: 100.0 }
+    let side = moroi_cli.decode(fx_side())?
+    let (_, repairs) = moroi_cli.restore_track("x", side, moroi.Settings.preset("tape") ?? { assert false; return }, { _ => {} })?
+    let report = moroi_cli.grade_track("x", side)?
+    s.outcome = .Some(moroi_jobs.Outcome { before: report.clone(), after: report, repairs, summary: "", shape: .Some(shape), tracks: .None })
+    s.screen = .Job
+    s.jobs.push(Kept { id: "a", from: "", done: true, saved: true })
+    s.asks.clear()
+    let _ = key(mut s, 32, 0)
+    let _ = update(mut s, Msg.Heard { take: 1, at: 7.0 })
+    assert s.playing && s.spot == 7.0
+    let _ = key(mut s, 49, 0)
+    assert s.asks.len() == 2 && s.asks[1] is .Play { take: 2, version: .Before, at, .. } && at == 7.0
+    let _ = update(mut s, Msg.Ended { take: 1 })
+    let _ = update(mut s, Msg.Heard { take: 1, at: 99.0 })
+    assert s.starting && s.spot == 7.0
+    let _ = update(mut s, Msg.Heard { take: 2, at: 7.1 })
+    let _ = key(mut s, 32, 0)
+    let _ = update(mut s, Msg.Heard { take: 2, at: 8.0 })
+    assert !s.playing && s.spot == 7.1
+    let _ = key(mut s, terminal.KEY_RIGHT, 0)
+    assert s.spot == 12.1 && !s.starting
+}

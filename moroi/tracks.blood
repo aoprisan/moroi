@@ -1,0 +1,172 @@
+/// Finds the tracks on a record side by the silences between them.
+///
+/// The groove between two tracks isn't silent, it holds the noise of the disc. So a gap is where the level comes down
+/// to near the quietest there is, far below the music, and stays there. Each moment is judged by the median of short
+/// stretches, which a click in the gap can't raise.
+///
+/// Known limits: live records and medleys have no gaps, and a long pause within a piece looks like one. The number of
+/// tracks, from the sleeve, settles most such cases.
+namespace moroi
+
+/// One track, in frames: `from` is its first and `to` the one after its last.
+@derive(Copy, Eq, Show)
+pub struct Piece { pub from: u64, pub to: u64 }
+
+/// The most tracks to look for.
+pub const MOST_TRACKS: u64 = 40
+
+/// How many tracks there are.
+pub type TrackCount = u64 where self >= 1 && self <= 40
+
+/// Levels are taken this often a second, each as the median over `LEVEL_PARTS` stretches.
+priv const LEVELS: u64 = 20
+priv const LEVEL_PARTS: u64 = 5
+/// Quieter than any groove or tape: digital silence, which says nothing about the noise of the recording.
+priv const PADDING: f64 = 1.0e-9
+/// Kept around the music in seconds, for the first attack and the end of a fade.
+priv const BEFORE_S: f64 = 0.3
+priv const AFTER_S: f64 = 1.0
+
+/// What counts as a gap and as a track.
+@derive(Copy)
+priv struct GapRule {
+    /// Shortest gap and shortest track in seconds.
+    gap_s: f64
+    track_s: f64
+    /// A gap is at most this far above the quietest level and at least that far below the music, in dB.
+    above_floor: f64
+    below_music: f64
+}
+
+/// Without a number to go by, only clear gaps count.
+priv const CLEAR: GapRule = GapRule { gap_s: 1.0, track_s: 20.0, above_floor: 6.0, below_music: 20.0 }
+/// With one, the longest gaps win, so more can be let in.
+priv const COUNTED: GapRule = GapRule { gap_s: 0.4, track_s: 5.0, above_floor: 10.0, below_music: 12.0 }
+
+/// The tracks of an interleaved stereo recording, in order and without the silence between them. With `count`, that many
+/// if there are enough gaps, otherwise fewer. A recording without a gap is one track, and silence is none.
+pub fn find_tracks(buf: audio.Buffer, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
+    let rate = check_samples(buf.samples, buf.sample_rate)?
+    if buf.samples.len() % 2 != 0 { fail .OddLength }
+    pieces_of(buf.samples, 2, rate, count)
+}
+
+/// Like `find_tracks`, for one channel.
+pub fn find_tracks_mono(x: [f32], sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
+    let rate = check_samples(x, sample_rate)?
+    pieces_of(x, 1, rate, count)
+}
+
+priv fn pieces_of(x: [f32], channels: u64, rate: SampleRate, count: Option<TrackCount>) -> Vec<Piece> {
+    let r: u32 = rate
+    let frames = x.len() / channels
+    let hop = r.to_u64() / LEVELS
+    let level = levels_of(x, channels, hop)
+    if level.len() == 0 { return [Piece { from: 0, to: frames }] }
+    let rule = if count is .Some(_) { COUNTED } else { CLEAR }
+    let loud = threshold(level, rule)
+
+    // The music between gaps, in levels.
+    let gap = seconds_to_levels(rule.gap_s)
+    let sounds: Vec<Piece> = []
+    let quiet = gap
+    for i in 0..level.len() {
+        if level[i] <= loud { quiet += 1; continue }
+        let last = sounds.len()
+        if last > 0 && quiet < gap { sounds[last - 1] = Piece { from: sounds[last - 1].from, to: i + 1 } } else { sounds.push(Piece { from: i, to: i + 1 }) }
+        quiet = 0
+    }
+    if sounds.len() == 0 { return [] }
+
+    // What is too short for a track belongs to the nearer neighbour. A needle set down is an example.
+    let shortest = seconds_to_levels(rule.track_s)
+    loop {
+        let short: Option<u64> = .None
+        for i in 0..sounds.len() {
+            if sounds[i].to - sounds[i].from < shortest && sounds.len() > 1 { short = .Some(i); break }
+        }
+        let .Some(i) = short else { break }
+        let left = if i > 0 { sounds[i].from - sounds[i - 1].to } else { std.u64.MAX }
+        let right = if i + 1 < sounds.len() { sounds[i + 1].from - sounds[i].to } else { std.u64.MAX }
+        join(mut sounds, if left <= right { i - 1 } else { i })
+    }
+    if count is .Some(wanted) {
+        let most: u64 = wanted
+        while sounds.len() > most {
+            let at: u64 = 0
+            for i in 1..sounds.len() - 1 {
+                if sounds[i + 1].from - sounds[i].to < sounds[at + 1].from - sounds[at].to { at = i }
+            }
+            join(mut sounds, at)
+        }
+    }
+
+    let before = (BEFORE_S * r.to_f64()).to_u64()
+    let after = (AFTER_S * r.to_f64()).to_u64()
+    let out: Vec<Piece> = Vec.with_capacity(sounds.len())
+    for i in 0..sounds.len() {
+        let from = (sounds[i].from * hop).saturating_sub(before)
+        let to = std.num.min(sounds[i].to * hop + after, frames)
+        // The last stretch is shorter than a level and has none.
+        if frames - to < hop { to = frames }
+        // In a short gap the margins would overlap.
+        if i > 0 && from < out[i - 1].to {
+            let middle = (sounds[i - 1].to + sounds[i].from) * hop / 2
+            out[i - 1] = Piece { from: out[i - 1].from, to: middle }
+            from = middle
+        }
+        out.push(Piece { from, to })
+    }
+    out
+}
+
+/// Joins piece `i` with the next. The caller keeps one after it.
+priv fn join(mut p: Vec<Piece>, i: u64) {
+    p[i] = Piece { from: p[i].from, to: p[i + 1].to }
+    for k in i + 1..p.len() - 1 { p[k] = p[k + 1] }
+    p.truncate(p.len() - 1)
+}
+
+priv fn seconds_to_levels(s: f64) -> u64 { (s * LEVELS.to_f64()).to_u64() }
+
+/// The power of the louder channel in each `hop` frames, as the median of its parts.
+priv fn levels_of(x: [f32], channels: u64, hop: u64) -> Vec<f64> {
+    let part = hop / LEVEL_PARTS
+    let n = x.len() / channels / hop
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let parts: Vec<f64> = Vec.filled(LEVEL_PARTS, 0.0)
+    for i in 0..n {
+        for k in 0..LEVEL_PARTS {
+            let at = i * hop + k * part
+            let most = 0.0
+            for c in 0..channels {
+                // Without the slowest changes, so that an offset or a warped disc isn't sound.
+                let acc = 0.0
+                let sum = 0.0
+                for j in at..at + part {
+                    let v = x[j * channels + c].to_f64()
+                    acc += v * v
+                    sum += v
+                }
+                let mean = sum / part.to_f64()
+                most = std.f64.max(most, acc / part.to_f64() - mean * mean)
+            }
+            parts[k] = most
+        }
+        out.push(select_kth(mut parts, LEVEL_PARTS / 2))
+    }
+    out
+}
+
+/// The power up to which it's a gap.
+priv fn threshold(level: [f64], rule: GapRule) -> f64 {
+    let heard: Vec<f64> = []
+    for p in level { if p > PADDING { heard.push(p) } }
+    if heard.len() == 0 { return PADDING }
+    let count = heard.len()
+    // Not the median: some recorders run on long after the side is over.
+    let music = select_kth(mut heard, count * 3 / 4)
+    // Gaps are a small part of a side: 2 s in 3 minutes are 1%.
+    let floor = select_kth(mut heard, count / 200)
+    std.f64.max(std.f64.min(floor * db_power(rule.above_floor), music * db_power(-rule.below_music)), PADDING)
+}

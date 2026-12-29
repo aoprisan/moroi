@@ -1,0 +1,109 @@
+/// The terminal version of moroi's page
+namespace moroi_tui
+
+/// Restore worn recordings in the terminal
+@derive(cli.Command)
+@cli.Command(name: "moroi-tui", version: "0.8.0")
+priv struct Options {
+    @cli.Command(positional: true, help: "WAV or FLAC file to restore, or a folder to choose one from")
+    recording: Option<str>
+}
+
+/// How the program calls itself for one restoration.
+@derive(cli.Command)
+@cli.Command(name: "moroi-tui work")
+priv struct Work {
+    @cli.Command(positional: true)
+    data: str,
+    @cli.Command(positional: true)
+    id: str,
+    @cli.Command(help: "Most bytes of PCM", default: "2147483648")
+    max_pcm: u64,
+}
+
+/// A WAV file can't be longer.
+priv const MAX_BYTES: u64 = 2_147_483_648
+
+priv const DAY_NS: u64 = 86_400_000_000_000
+
+/// Keeps the jobs of this session under `dir`, and returns the exit status.
+priv fn session(dir: str, recording: str) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    let limits = moroi_jobs.Limits { dir: dir.clone(), max_upload: MAX_BYTES, max_stored: 1_000_000_000_000_000, max_jobs: 1000, keep_ms: 0, stall_ms: 0 }
+    let config = tui.RunConfig { title: "moroi" }
+    let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let waker = wake.waker()
+    let inbox = std.sync.Channel.new<Msg>(64)
+    defer std.sync.Channel.release(move inbox)
+    let asks = std.sync.Channel.unbounded<Ask>()
+    defer std.sync.Channel.release(move asks)
+    let s = State.new(recording)
+    send_all(mut s, asks)
+    let around = look_around()
+    scope {
+        let worker = fork { moroi_jobs.work_through(limits, DAY_NS, true) }
+        let desk = fork { run_desk(limits, around, asks, inbox, waker) }
+        let status = tui.run(
+            mut rt, mut s, config, wake, inbox,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move m => {
+                let a = update(mut s, m)
+                send_all(mut s, asks)
+                a
+            } },
+            { mut s, ev, raw => {
+                let a = on_event(mut s, ev, raw)
+                send_all(mut s, asks)
+                a
+            } },
+        )
+        inbox.close()
+        asks.close()
+        std.tasks.Task.join_ok(move desk)
+        std.tasks.Task.cancel(move worker)
+        for id in moroi_jobs.list(dir) ?? [] {
+            if moroi_jobs.read_state(dir, id) is .Some(j) && j.phase is .Working { moroi_jobs.stop_worker(dir, id) }
+        }
+        status
+    }
+}
+
+priv fn send_all(mut s: State, asks: std.sync.Channel<Ask>) {
+    for a in s.asks { let _ = asks.send(a.clone()) }
+    s.asks.clear()
+}
+
+priv fn open(o: Options) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln("moroi-tui: this needs a terminal; `moroi restore` works without one")
+        return 1
+    }
+    // Only this person can open it, and it goes when the program ends.
+    let dir = std.os.temp_dir(std.sys.temp_dir(), "moroi") catch { e => {
+        std.sys.Stdio.eprintln("moroi-tui: cannot make a folder for its work: $e")
+        return 1
+    } }
+    defer { std.sys.Fs.remove_tree(dir) catch { e => std.sys.Stdio.eprintln("moroi-tui: $dir is left behind: ${e.kind.message()}") } }
+    if session(dir, if o.recording is .Some(p) { p.clone() } else { "" }) == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        let args = std.os.args()
+        try {
+            // A file could be called `work`, but only the program itself says more after it.
+            if args.len() > 2 && args[0] == "work" {
+                let w = cli.parse<Work>(args[1..args.len()].to_vec())?
+                moroi_jobs.work(w.data, w.id, w.max_pcm)?
+                0
+            } else { open(cli.parse<Options>(args)?) }
+        } catch {
+            moroi_jobs.Refused { msg, .. } => {
+                std.sys.Stdio.eprintln("moroi-tui: $msg")
+                1
+            }
+            u => cli.report(u)
+        }
+    }
+}

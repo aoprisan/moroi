@@ -4,6 +4,7 @@ FIXTURES is the folder that make_fixture.py wrote. Needs: pip install playwright
 """
 import array
 import json
+import random
 import signal
 import subprocess
 import sys
@@ -185,6 +186,34 @@ def rebuilds_peaks(page, data, fixtures):
     ok("a recording that was too loud says so, and its peaks can be rebuilt")
 
 
+def splits(page, data, fixtures):
+    """Two recordings with a silence between them, as on a record side. Each comes back as a track."""
+    side = data / "side.wav"
+    parts = []
+    for name in ("clean.wav", "worn_clean.wav"):
+        with wave.open(str(fixtures / name)) as f:
+            params = f.getparams()
+            parts.append(f.readframes(f.getnframes()))
+    noise = random.Random(1)
+    gap = array.array("h", (round(noise.gauss(0, 20)) for _ in range(2 * 2 * params.framerate))).tobytes()
+    with wave.open(str(side), "wb") as f:
+        f.setparams(params)
+        f.writeframes(gap + parts[0] + gap + parts[1] + gap)
+    page.goto(URL)
+    page.set_input_files("#recording", side)
+    page.select_option("#tracks", "2")
+    page.get_by_role("button", name="Restore", exact=True).click()
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    rows = page.locator("#tracks tbody tr")
+    expect(rows).to_have_count(2)
+    with page.expect_download() as file:
+        rows.nth(1).get_by_role("link").click()
+    assert file.value.suggested_filename == "side 02.flac", file.value.suggested_filename
+    job = page.url.split("/")[-1]
+    assert Path(file.value.path()).read_bytes() == (data / job / "track-2").read_bytes()
+    ok("the tracks of a side are found, and each downloads")
+
+
 def deletes(page, data, job):
     page.click("text=Delete this job")
     page.get_by_role("button", name="No", exact=True).click()
@@ -274,6 +303,7 @@ def main():
             tries_again(other, data, job)
             deletes(other, data, job)
             rebuilds_peaks(other, data, fixtures)
+            splits(other, data, fixtures)
             takes_large_parts()
             refuses(page)
             server = outlives_a_restart(page, data, fixtures, server)

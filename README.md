@@ -8,6 +8,8 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | `moroi-cli` | What the `moroi` command does. Reads and writes mono or stereo WAV and FLAC. |
 | `moroi-program` | The `moroi` command itself: `main`, around `moroi-cli`. |
 | `moroi-server` | A web page that takes a recording, restores it and offers the result. |
+| `moroi-tui` | The same as the page, in a terminal. |
+| `moroi-jobs` | What the page and the terminal version share: jobs, choices and words. |
 
 `moroi` can grade a recording and repair clicks, crackle, hum, DC offset, rumble, hiss, and wow and flutter.
 
@@ -23,6 +25,20 @@ $ build/moroi curves                             # playback curves for --curve
 ```
 
 `tools/make_voices.py OUTDIR` writes synthetic singing and brass, clean and with crackle. Both have a natural impulse in every period, which click detection must leave alone.
+
+## In the terminal
+
+```console
+$ blood build moroi_tui.main -o build/moroi-tui
+$ build/moroi-tui                                # or with a recording or a folder: build/moroi-tui "Side A.wav"
+```
+
+`moroi-tui` does what the page does, without a server: choose a recording and how strongly to repair it, see the outline before and after and what was measured, listen to “Before”, “After” and “Removed”, try other settings, split a side into tracks, and save. The last lines always show the keys, and nearly everything can be clicked. A recording can also be dropped on the window.
+
+- It plays through a program that is already there: `afplay` on a Mac, otherwise PipeWire, PulseAudio, ALSA, FFmpeg, mpv or SoX. The first time, a version of a long side takes a few seconds to start. Over SSH, the sound comes out of the other computer.
+- It never writes over a file. The name it suggests is next to the recording, such as `Side A restored.flac`, with the tracks as `Side A restored 01.flac` and so on.
+- Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about ten times the recording.
+- It takes files up to 2147 MB.
 
 ## Server
 
@@ -116,6 +132,17 @@ RIAA is within 0.2 dB of the published table from 20 Hz to 20 kHz at 44.1, 48 an
 table follows IASA TC-04, section 5.2.6; treat its curves as starting points, because labels were not
 consistent.
 
+## What `split` does
+
+`moroi split SIDE.flac FOLDER` saves each track of a record side as `SIDE 01.flac` and so on. Restore the side first.
+On the page, and with `tracks` in a server order, the split follows the restoration.
+
+A gap is where the level stays near the quietest there is for a second or more, at least 20 dB below the music.
+Clicks don't matter. Tracks last at least 20 seconds. Each file starts 0.3 seconds before the music and ends up to a second after it.
+
+`--tracks NUMBER` helps when that goes wrong: it takes the longest gaps, and accepts shorter ones, from 0.4 seconds.
+Live records and medleys have no gaps, and a long pause within a piece looks like one.
+
 ## What the report means
 
 | Field | Meaning |
@@ -138,10 +165,11 @@ Blood 0.0.26 is pinned in `workspace.blood`.
 ```sh
 blood check --all-errors && blood test && blood lint
 blood build moroi_program.main -o build/moroi
+blood build moroi_tui.main -o build/moroi-tui
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
 
-`tools/check_page.py build/fixture` tries the server's page in a browser. CI runs all of this on Linux for every push.
+`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. CI runs all of this on Linux for every push.
 
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).

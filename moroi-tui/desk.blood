@@ -1,0 +1,300 @@
+/// Everything that needs the disk, a clock or another program happens here, in a task of its own, so that the screen
+/// always answers.
+namespace moroi_tui
+
+/// What the screen asks for.
+pub enum Ask {
+    /// The folder a file is in, or the folder itself.
+    Open { path: str }
+    Take { path: str, choices: moroi_jobs.Choices }
+    Again { id: str, choices: moroi_jobs.Choices }
+    /// Which job to report on. `""` is none.
+    Watch { id: str }
+    Erase { id: str }
+    Play { take: u64, id: str, version: Version, at: f64 }
+    Stop
+    Save { id: str, what: What, path: str }
+    /// A free name to save a job's results under.
+    NameFor { id: str, from: str, what: What }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Version { Before, After, Removed }
+
+@derive(Copy, Eq, Show)
+pub enum What { Result, Both, Tracks, Removed }
+
+/// A line in the list of files.
+@derive(Eq, Show)
+pub struct Entry { pub name: str, pub dir: bool }
+
+priv struct Desk {
+    limits: moroi_jobs.Limits
+    all_players: Vec<Vec<str>>
+    /// Those that did not fail yet for the present sound.
+    players: Vec<Vec<str>>
+    /// The person's folder, `~`.
+    home: str
+    watched: str
+    /// The last thing said about the watched job, so that nothing is drawn for no reason.
+    said: str
+    sound: Option<Sound>
+    child: Option<std.sys.IoChild>
+}
+
+/// What is playing, and where in it the player was started.
+priv struct Sound { take: u64, id: str, version: Version, from: f64, length: f64, since: u64 }
+
+/// What the desk knows of the computer. It can't ask for the environment itself, because only the first task may.
+pub struct Surroundings { pub players: Vec<Vec<str>>, pub home: str }
+
+pub fn look_around() -> Surroundings needs { std.sys.Env, std.sys.Fs } { Surroundings { players: find_players(), home: std.sys.home_dir() ?? "~" } }
+
+/// Answers until `asks` is closed.
+pub fn run_desk(limits: moroi_jobs.Limits, around: Surroundings, asks: std.sync.Channel<Ask>, inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, terminal.TermWakeSys } {
+    // Nothing may write over the screen.
+    provide { std.sys.Stdio.Null } {
+        let d = Desk { limits: limits.clone(), all_players: around.players.clone(), players: [], home: around.home.clone(), watched: "", said: "", sound: .None, child: .None }
+        loop {
+            let wait: u64 = if d.child is .Some(_) { 100_000_000 } else { 300_000_000 }
+            let answer: Option<Msg> = match move asks.recv_timeout(wait) {
+                .Ok(ask) => attend(mut d, ask) catch { moroi_jobs.Refused { msg, .. } => .Some(Msg.Trouble { text: moroi_jobs.sentence(msg) }) }
+                .Err(.Timeout) => .None
+                .Err(.Closed) => break
+            }
+            if answer is .Some(m) { tell(inbox, waker, m.clone()) }
+            if listen(mut d) is .Some(m) { tell(inbox, waker, m.clone()) }
+            if look(mut d) is .Some(m) { tell(inbox, waker, m.clone()) }
+        }
+        let Desk { child, .. } = move d
+        if move child is .Some(c) { std.sys.IoChild.abort(move c) }
+    }
+}
+
+priv fn tell(inbox: std.sync.Channel<Msg>, waker: terminal.Waker, move m: Msg) needs { terminal.TermWakeSys } {
+    let _ = inbox.send(move m)
+    let _ = waker.wake()
+}
+
+priv fn attend(mut d: Desk, ask: Ask) -> Option<Msg> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { moroi_jobs.Refused } {
+    match ask {
+        .Open(path) => .Some(open_path(at_home(d.home, path))?)
+        .Take { path, choices } => {
+            let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail unread(path, e) }
+            if !(s.kind is .File) { fail moroi_jobs.refuse(422, "file", "that is not a file") }
+            let order = moroi_jobs.order_of(choices, std.path.file_name(path) ?? "recording", s.len)?
+            .Some(Msg.Taken { id: moroi_jobs.copy_in(d.limits, order, path)?, from: path.clone() })
+        }
+        .Again { id, choices } => {
+            let (old, _) = moroi_jobs.find(d.limits.dir, id)?
+            let order = moroi_jobs.order_of(choices, old.name, old.size)?
+            .Some(Msg.Taken { id: moroi_jobs.again(d.limits, id, order)?, from: "" })
+        }
+        .Watch(id) => { d.watched = id.clone(); d.said = ""; .None }
+        .Erase(id) => {
+            if d.sound is .Some(s) && s.id == id { hush(mut d) }
+            moroi_jobs.remove(d.limits.dir, id)?
+            if d.watched == id { d.watched = "" }
+            .Some(Msg.Gone { id: id.clone() })
+        }
+        .Play { take, id, version, at } => {
+            hush(mut d)
+            d.players = d.all_players.clone()
+            start(mut d, take, id, version, at) catch { moroi_jobs.Refused { msg, .. } => return .Some(Msg.Mute { take, text: moroi_jobs.sentence(msg) }) }
+            .None
+        }
+        .Stop => { hush(mut d); .None }
+        .Save { id, what, path } => .Some(Msg.Saved { id: id.clone(), text: save(d.limits.dir, id, what, at_home(d.home, path.trim()))? })
+        .NameFor { id, from, what } => {
+            let (order, _) = moroi_jobs.find(d.limits.dir, id)?
+            .Some(Msg.Named { path: free_name(d.limits.dir, id, order, from, what) })
+        }
+    }
+}
+
+/// `~` is the person's folder, as in a shell.
+priv fn at_home(home: str, path: str) -> str { if path == "~" || path.starts_with("~/") { "$home${path[1..path.len()]}" } else { path.clone() } }
+
+priv fn unread(path: str, e: std.sys.IoError) -> moroi_jobs.Refused { moroi_jobs.refuse(404, "file", "cannot open $path: ${e.kind.message()}") }
+
+/// The folders and recordings in a folder, folders first.
+priv fn open_path(path: str) -> Msg needs { std.sys.Fs } fails { moroi_jobs.Refused } {
+    let full = std.sys.Fs.resolve(if path == "" { "." } else { path }) catch { e => fail unread(path, e) }
+    let s = std.sys.Fs.stat(full) catch { e => fail unread(path, e) }
+    if s.kind is .File { return Msg.Chosen { path: full } }
+    let folders: Vec<str> = []
+    let files: Vec<str> = []
+    for e in (std.sys.Fs.list(full) catch { e => fail unread(full, e) }) {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let kind = if e.kind is .Symlink {
+            let there = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(full, e.name))) catch { std.sys.IoError { .. } => continue }
+            there.kind
+        } else { e.kind }
+        if kind is .Dir { folders.push(e.name.clone()) } else if kind is .File && is_recording(e.name) { files.push(e.name.clone()) }
+    }
+    std.slice.sort_by(mut folders, by_name)
+    std.slice.sort_by(mut files, by_name)
+    let all: Vec<Entry> = []
+    if !std.path.is_root(full) { all.push(Entry { name: "..", dir: true }) }
+    for f in folders { all.push(Entry { name: f.clone(), dir: true }) }
+    for f in files { all.push(Entry { name: f.clone(), dir: false }) }
+    Msg.Listing { dir: full, entries: all }
+}
+
+priv fn by_name(a: str, b: str) -> std.Ordering { std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b)) }
+
+priv fn is_recording(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low.ends_with(".wav") || low.ends_with(".flac")
+}
+
+/// News about the watched job, if there is any.
+priv fn look(mut d: Desk) -> Option<Msg> needs { std.sys.Fs, std.sys.Clock } {
+    if d.watched == "" { return .None }
+    let dir = d.limits.dir.clone()
+    let job = moroi_jobs.status(dir, d.watched) catch {
+        moroi_jobs.Refused { .. } => {
+            let id = d.watched.clone()
+            d.watched = ""
+            return .Some(Msg.Gone { id })
+        }
+    }
+    let now = "${job.id} ${job.phase} ${job.percent} ${moroi_jobs.note_of(job)}"
+    if now == d.said { return .None }
+    let order = moroi_jobs.read_order(dir, job.id) ?? { return .None }
+    let outcome: Option<moroi_jobs.Outcome> = if job.phase is .Done { moroi_jobs.read_outcome(dir, job.id) } else { .None }
+    d.said = now
+    .Some(Msg.Seen { job, order, outcome })
+}
+
+/// Begins to play, with the first player that starts.
+priv fn start(mut d: Desk, take: u64, id: str, version: Version, at: f64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { moroi_jobs.Refused } {
+    if d.players.len() == 0 { fail moroi_jobs.refuse(404, "player", NO_PLAYER) }
+    let dir = d.limits.dir.clone()
+    let source = match version { .Before => "input", .After => "output", .Removed => "removed" }
+    let ready = moroi_jobs.path_of(dir, id, "play-$source.wav")
+    if !(std.sys.Fs.exists(ready) ?? false) {
+        let data = std.sys.Fs.read_regular_bounded(moroi_jobs.path_of(dir, id, source), d.limits.max_upload) catch { e => fail moroi_jobs.storage_fault(e) }
+        let t = moroi_cli.decode_within(data, d.limits.max_upload) catch { e => fail moroi_jobs.refuse(422, "sound", e.msg) }
+        write_playable(ready, t) catch { e => fail moroi_jobs.refuse(500, "sound", e.msg) }
+    }
+    let piece = "$dir/playing.wav"
+    let from = std.f64.max(at, 0.0)
+    let length = write_rest(ready, piece, from) catch { e => fail moroi_jobs.storage_fault(e) }
+    if length < 0.05 { fail moroi_jobs.refuse(422, "sound", "there is nothing to hear after this") }
+    while d.players.len() > 0 {
+        match move (try start_player(d.players[0], piece)) {
+            .Ok(child) => {
+                let old = move d.child
+                d.child = .Some(move child)
+                if move old is .Some(other) { std.sys.IoChild.abort(move other) }
+                d.sound = .Some(Sound { take, id: id.clone(), version, from, length, since: std.sys.Clock.now() })
+                return
+            }
+            .Err(_) => drop_player(mut d)
+        }
+    }
+    fail moroi_jobs.refuse(404, "player", NO_PLAYER)
+}
+
+priv fn drop_player(mut d: Desk) {
+    let rest: Vec<Vec<str>> = []
+    for i in 1..d.players.len() { rest.push(d.players[i].clone()) }
+    d.players = move rest
+}
+
+/// How far the player is, and what to do when it has ended.
+priv fn listen(mut d: Desk) -> Option<Msg> needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let ended = has_ended(mut d) ?? { return .None }
+    let .Some(s) = d.sound else { return .None }
+    let (take, id, version, from, length) = (s.take, s.id.clone(), s.version, s.from, s.length)
+    let gone = (std.sys.Clock.now() - s.since).to_f64() / 1.0e9
+    if !ended.0 { return .Some(Msg.Heard { take, at: from + std.f64.min(gone, length) }) }
+    hush(mut d)
+    // Some players say that all went well after they found no sound card.
+    if ended.1 && gone > length * 0.8 - 1.0 { return .Some(Msg.Ended { take }) }
+    // Another one may work.
+    drop_player(mut d)
+    if d.players.len() == 0 { return .Some(Msg.Mute { take, text: "No player on this computer could play it. It may have no sound output." }) }
+    start(mut d, take, id, version, from) catch { moroi_jobs.Refused { msg, .. } => return .Some(Msg.Mute { take, text: moroi_jobs.sentence(msg) }) }
+    .None
+}
+
+/// Whether the player has ended, and whether all went well. `.None` when there is none. It is let go once it has ended.
+priv fn has_ended(mut d: Desk) -> Option<(bool, bool)> needs { std.sys.Process } {
+    let player = move d.child
+    match move player {
+        .Some(child) => {
+            let now = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+            if now is .None {
+                d.child = .Some(move child)
+                return .Some((false, false))
+            }
+            d.child = .None
+            std.sys.IoChild.abort(move child)
+            .Some((true, now is .Some(.Code(0))))
+        }
+        .None => { d.child = .None; .None }
+    }
+}
+
+priv fn hush(mut d: Desk) needs { std.sys.Process } {
+    if move d.child.take() is .Some(child) { std.sys.IoChild.abort(move child) }
+    d.sound = .None
+}
+
+/// Copies results out of a job's folder, and says in one line what is where. Never replaces a file.
+priv fn save(dir: str, id: str, what: What, path: str) -> str needs { std.sys.Fs } fails { moroi_jobs.Refused } {
+    let (order, state) = moroi_jobs.find(dir, id)?
+    if !(state.phase is .Done) { fail moroi_jobs.refuse(409, "not_done", "the restoration is not finished") }
+    if path == "" { fail moroi_jobs.refuse(422, "name", "type a name to save it under") }
+    let format = if what is .Removed { "flac" } else { order.format.clone() }
+    let target = named_with(path, format)
+    let made: Vec<(str, str)> = []
+    if what is .Result || what is .Both { made.push(("output", target.clone())) }
+    if what is .Removed { made.push(("removed", target.clone())) }
+    if what is .Both || what is .Tracks {
+        for n in 1..=tracks_of(dir, id) { made.push(("track-$n", track_path(target, n, format))) }
+    }
+    for (_, to) in made {
+        if std.sys.Fs.exists(to) catch { e => fail cannot_save(to, e) } { fail moroi_jobs.refuse(409, "exists", "there is already a file $to; choose another name") }
+    }
+    for (from, to) in made {
+        let _ = std.sys.Fs.copy_file(moroi_jobs.path_of(dir, id, from), to) catch { e => fail cannot_save(to, e) }
+    }
+    if made.len() == 0 { fail moroi_jobs.refuse(422, "tracks", "there are no tracks to save") }
+    match what {
+        .Result | .Removed => "Saved as $target"
+        .Both => "Saved as $target, and ${made.len() - 1} tracks next to it"
+        .Tracks => "Saved ${made.len()} tracks, from ${made[0].1}"
+    }
+}
+
+priv fn cannot_save(to: str, e: std.sys.IoError) -> moroi_jobs.Refused { moroi_jobs.refuse(500, "save", "cannot save $to: ${e.kind.message()}") }
+
+/// The name with the ending that fits what is in the file.
+priv fn named_with(path: str, format: str) -> str { if std.text.ascii_lower_str(path).ends_with(".$format") { path.clone() } else { "$path.$format" } }
+
+/// `Side A 01.flac` for `Side A.flac`.
+priv fn track_path(target: str, n: u64, format: str) -> str { "${target[0..target.len() - format.len() - 1]} ${moroi_cli.two_digits(n)}.$format" }
+
+priv fn tracks_of(dir: str, id: str) -> u64 needs { std.sys.Fs } {
+    if moroi_jobs.read_outcome(dir, id) is .Some(o) && o.tracks is .Some(all) { all.len() } else { 0 }
+}
+
+/// A name next to the recording, or in this folder, that nothing has yet.
+priv fn free_name(dir: str, id: str, order: moroi_jobs.Order, from: str, what: What) -> str needs { std.sys.Fs } {
+    let format = if what is .Removed { "flac" } else { order.format.clone() }
+    let name = std.path.file_name(from) ?? order.name.clone()
+    let ending = std.path.extension(name) ?? ""
+    let end = if ending == "" { name.len() } else { name.len() - ending.len() - 1 }
+    let folder = std.path.parent(from) ?? "."
+    let stem = std.path.join(folder, "${name[0..end]} ${if what is .Removed { "removed" } else { "restored" }}")
+    let tracks = tracks_of(dir, id)
+    for i in 1..1000u64 {
+        let one = if i == 1 { "$stem.$format" } else { "$stem $i.$format" }
+        let taken = (std.sys.Fs.exists(one) ?? false) || (tracks > 0 && (std.sys.Fs.exists(track_path(one, 1, format)) ?? false))
+        if !taken { return one }
+    }
+    "$stem.$format"
+}

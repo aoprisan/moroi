@@ -1,0 +1,127 @@
+namespace moroi
+
+/// The rate these sides are made for. A low one keeps minutes of sound small.
+priv const SIDE_FS: u32 = 8000
+
+/// A side with tracks of these seconds and gaps of those, over the noise of a groove, with `fade` seconds at each end of
+/// a track. Returns where the tracks are.
+priv fn fx_side(tracks: [f64], gaps: [f64], noise: f64, fade: f64, seed: u64) -> (Vec<f32>, Vec<Piece>) {
+    let fs = SIDE_FS.to_f64()
+    let total: f64 = 0.0
+    for s in tracks { total += s }
+    for s in gaps { total += s }
+    let out = fx_pink((total * fs).to_u64(), noise, seed)
+    let at: u64 = 0
+    let places: Vec<Piece> = []
+    for i in 0..tracks.len() {
+        at += (gaps[i] * fs).to_u64()
+        let n = (tracks[i] * fs).to_u64()
+        let music = fx_music(n, seed + i + 1)
+        for k in 0..n {
+            let end = std.f64.min((n - k).to_f64() / (fade * fs), 1.0)
+            out[at + k] = out[at + k] + (music[k].to_f64() * end).to_f32()
+        }
+        places.push(Piece { from: at, to: at + n })
+        at += n
+    }
+    (out, places)
+}
+
+/// Whether each found track holds all of its music but `lost` seconds of the fade, and at most `extra` more.
+priv fn fits(found: [Piece], real: [Piece], lost: f64, extra: f64) -> bool {
+    for p in found { let _ = dbg("found ${p.from.to_f64() / 8000.0} to ${p.to.to_f64() / 8000.0}") }
+    for p in real { let _ = dbg("real ${p.from.to_f64() / 8000.0} to ${p.to.to_f64() / 8000.0}") }
+    if found.len() != real.len() { return false }
+    let fs = SIDE_FS.to_f64()
+    for i in 0..real.len() {
+        let early = real[i].from.to_f64() - found[i].from.to_f64()
+        let late = found[i].to.to_f64() - real[i].to.to_f64()
+        if early < 0.0 || early > extra * fs || late < -lost * fs || late > extra * fs { return false }
+    }
+    true
+}
+
+test "tracks are found between the gaps of a side" {
+    for (noise, seed) in [(0.0005f64, 1u64), (0.002, 2), (0.005, 3)] {
+        let (x, real) = fx_side([40.0, 25.0, 55.0, 30.0], [2.0, 1.5, 3.0, 2.0, 4.0], noise, 0.05, seed)
+        assert fits(find_tracks_mono(x, SIDE_FS, .None)?, real, 0.0, 1.1)
+        assert fits(find_tracks_mono(x, SIDE_FS, .Some(4))?, real, 0.0, 1.1)
+    }
+}
+
+test "clicks, an offset and a fade don't hide a gap" {
+    let (x, real) = fx_side([40.0, 35.0, 30.0], [2.0, 2.0, 2.5, 2.0], 0.002, 6.0, 5)
+    let st: u64 = 9
+    for i in 0..x.len() {
+        x[i] = x[i] + 0.02
+        if audio.rng_u01(mut st) < 0.0005 { x[i] = 0.7 }
+    }
+    assert fits(find_tracks_mono(x, SIDE_FS, .None)?, real, 2.0, 1.1)
+}
+
+test "a recorder left running adds no track" {
+    let (x, real) = fx_side([30.0, 30.0], [2.0, 2.0, 80.0], 0.002, 0.05, 12)
+    assert fits(find_tracks_mono(x, SIDE_FS, .None)?, real, 0.0, 1.1)
+}
+
+test "the number of tracks settles short pauses" {
+    // A pause of 1.2 s within the second track, and real gaps of 2 s.
+    let (x, real) = fx_side([30.0, 25.0, 25.0, 30.0], [1.0, 2.0, 1.2, 2.0, 1.0], 0.001, 0.05, 7)
+    assert find_tracks_mono(x, SIDE_FS, .None)?.len() == 4
+    let three = [real[0], Piece { from: real[1].from, to: real[2].to }, real[3]]
+    assert fits(find_tracks_mono(x, SIDE_FS, .Some(3))?, three, 0.0, 1.1)
+    assert find_tracks_mono(x, SIDE_FS, .Some(1))?.len() == 1
+    // No more than there are.
+    assert find_tracks_mono(x, SIDE_FS, .Some(9))?.len() == 4
+    // Gaps too short to be sure of are found when there must be some.
+    let (y, close) = fx_side([30.0, 30.0], [1.0, 0.7, 1.0], 0.001, 0.05, 8)
+    assert find_tracks_mono(y, SIDE_FS, .None)?.len() == 1
+    let two = find_tracks_mono(y, SIDE_FS, .Some(2))?
+    assert fits(two, close, 0.0, 1.1) && two[0].to <= two[1].from
+}
+
+test "music without gaps stays whole, and silence has no tracks" {
+    let n: u64 = 480_000
+    for x in [fx_music(n, 3), fx_pink(n, 0.05, 1), fx_brass(n, 5), fx_sweep(n, 0.3)] {
+        let all = find_tracks_mono(x, SIDE_FS, .None)?
+        assert all.len() == 1 && all[0].from <= 4_000 && all[0].to + 4_000 >= n
+    }
+    assert find_tracks_mono(Vec.filled(n, 0.0f32), SIDE_FS, .None)?.len() == 0
+    assert find_tracks_mono([0.5f32], SIDE_FS, .Some(3))? == [Piece { from: 0, to: 1 }]
+    assert (try find_tracks_mono([], SIDE_FS, .None)) is .Err(.Empty)
+    assert (try find_tracks(audio.Buffer { sample_rate: SIDE_FS, samples: [0.0f32] }, .None)) is .Err(.OddLength)
+}
+
+test "a side in stereo, padded with digital silence" {
+    let (x, real) = fx_side([30.0, 30.0], [3.0, 2.0, 3.0], 0.001, 0.05, 11)
+    // The second track is only on the right.
+    let l = x.clone()
+    let r = x.clone()
+    for i in real[1].from..real[1].to { l[i] = l[i] * 0.01 }
+    for i in 0..SIDE_FS.to_u64() * 2 { l[i] = 0.0; r[i] = 0.0 }
+    let side = weave(l, r)
+    side.sample_rate = SIDE_FS
+    assert fits(find_tracks(side, .None)?, real, 0.0, 1.1)
+}
+
+test "tracks are in order, apart and inside the recording" {
+    verify.property(seed: 4, trials: 60) { mut t =>
+        let n = t.uint_span(1, 60_000)
+        let st = t.uint_span(1, 1_000_000)
+        let level: f64 = 0.2
+        let x: Vec<f32> = Vec.with_capacity(n)
+        for i in 0..n {
+            if i % 4_000 == 0 { level = if audio.rng_u01(mut st) < 0.5 { 0.0005 } else { 0.2 } }
+            x.push((level * fx_gauss(mut st)).to_f32())
+        }
+        let count = TrackCount.check(t.uint_span(0, 12))
+        let all = (try find_tracks_mono(x, SIDE_FS, count)).ok() ?? { return false }
+        let end: u64 = 0
+        for p in all {
+            if p.from < end || p.to <= p.from || p.to > n { return false }
+            end = p.to
+        }
+        if count is .Some(c) { let most: u64 = c; if all.len() > most { return false } }
+        true
+    }
+}

@@ -2,7 +2,7 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.7.0")
+@cli.Command(name: "moroi", version: "0.8.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
@@ -31,6 +31,17 @@ pub enum Command {
         noise_sample: Option<str>,
         @cli.Command(help: "Correct wow and flutter from a steady tone recorded near this frequency", value_name: "HZ")
         reference: Option<f64>,
+    }
+    /// Save each track of a record side as a file of its own
+    Split {
+        @cli.Command(positional: true, help: "WAV or FLAC file, best restored already")
+        input: str,
+        @cli.Command(positional: true, help: "Folder for the tracks")
+        folder: str,
+        @cli.Command(help: "How many tracks there are, 1 to 40. Otherwise every clear silence separates two", value_name: "NUMBER")
+        tracks: Option<u64>,
+        @cli.Command(help: "flac or wav, 24 bit", default: "flac", value_name: "NAME")
+        format: str,
     }
     /// List the playback curves
     Curves
@@ -99,9 +110,66 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
             say(repairs_text(did, settings))?
             say(change_text(grade_track(input, before)?, grade_track(output, after)?))?
         }
+        .Split { input, folder, tracks, format } => split(input, folder, tracks, format)?
         .Curves => say(curves_text())?
     }
 }
+
+priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let container: Container = if format == "flac" { .Flac } else if format == "wav" { .Wav } else { fail Fault { msg: "unknown format '$format': use flac or wav" } }
+    let side = read_track(input)?
+    let _ = fit_scale(mut side.samples)
+    let found = tracks_in(input, side, count)?
+    if found.len() == 0 { fail Fault { msg: "$input: holds only silence" } }
+    let name = std.path.file_name(input) catch { std.NotFound { .. } => "track" }
+    let dot = name.rfind(".") ?? 0
+    let stem = if dot > 0 { name[0..dot].clone() } else { name.clone() }
+    let paths: Vec<str> = []
+    for i in 0..found.len() { paths.push(std.path.join(folder, "$stem ${two_digits(i + 1)}.$format")) }
+    let there = std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } }
+    if !there { std.sys.Fs.create_dir(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } } }
+    // Before the first is written, so that it's all or nothing.
+    for path in paths {
+        let taken = std.sys.Fs.exists(path) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" } }
+        if taken { fail Fault { msg: "$path: already exists" } }
+    }
+    let rate = side.sample_rate.to_f64()
+    for i in 0..found.len() {
+        let p = found[i]
+        write_file(paths[i], encode(cut(side, p), container)?)?
+        say("${paths[i]}: from ${duration(p.from.to_f64() / rate)}, ${duration((p.to - p.from).to_f64() / rate)} long\n")?
+    }
+    if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }
+}
+
+/// Where the tracks of `t` are. `path` only names it in errors.
+pub fn tracks_in(path: str, t: Track, count: Option<u64>) -> Vec<moroi.Piece> fails { Fault } {
+    let wanted: Option<moroi.TrackCount> = if count is .Some(n) { .Some(moroi.TrackCount.check(n) ?? { fail Fault { msg: "the number of tracks must be 1 to 40" } }) } else { .None }
+    let found = if t.stereo {
+        try moroi.find_tracks(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() }, wanted)
+    } else {
+        try moroi.find_tracks_mono(t.samples, t.sample_rate, wanted)
+    }
+    match move found {
+        .Ok(all) => all
+        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
+    }
+}
+
+/// The part `p` of `t`, which must lie inside.
+pub fn cut(t: Track, p: moroi.Piece) -> Track {
+    let channels: u64 = if t.stereo { 2 } else { 1 }
+    Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: t.samples[p.from * channels..p.to * channels].to_vec() }
+}
+
+/// 3:07 for 187 seconds.
+pub fn duration(seconds: f64) -> str {
+    let s = std.f64.round(std.f64.max(seconds, 0.0)).to_u64()
+    "${s / 60}:${two_digits(s % 60)}"
+}
+
+/// 07 for 7, as files and clocks need it.
+pub fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 priv fn say(text: str) needs { std.sys.Stdio } fails { Fault } {
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }

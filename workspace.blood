@@ -1,5 +1,5 @@
 Workspace {
-    members: ["moroi", "moroi-cli", "moroi-program", "moroi-server"]
+    members: ["moroi", "moroi-cli", "moroi-jobs", "moroi-program", "moroi-server", "moroi-tui"]
     toolchain: "0.0.26"
     // What `http` brings along. The server never opens a TLS port; see README.md.
     grants: [

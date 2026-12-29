@@ -1,9 +1,9 @@
-/// Jobs as folders on disk. Everything about a job is in its folder, so a restart loses nothing
+/// Jobs as folders on disk, for the server and the terminal version. Everything about a job is in its folder, so a restart loses nothing
 /// and the worker, a separate process, needs no other channel to report on.
 ///
 /// `DATA/ID/` holds `job.json` (what was asked), `state.json` (how far it is), `input`, and later
-/// `output` and `report.json`. `pid` exists while a worker process is on it.
-namespace moroi_server
+/// `output`, `removed`, `track-1` and so on, and `report.json`. `pid` exists while a worker process is on it.
+namespace moroi_jobs
 
 pub struct Limits {
     pub dir: str
@@ -36,6 +36,8 @@ pub struct Order {
     pub declip: bool = false
     pub denoise: Option<f64>
     pub reference: Option<f64>
+    /// Save the tracks too: this many, or 0 for one between every two clear silences.
+    pub tracks: Option<u64> = .None
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -59,16 +61,16 @@ pub struct Refused {
     pub msg: str
 }
 
-priv fn refuse(status: u16, code: str, msg: str) -> Refused { Refused { status, code: code.clone(), msg: msg.clone() } }
+pub fn refuse(status: u16, code: str, msg: str) -> Refused { Refused { status, code: code.clone(), msg: msg.clone() } }
 
-priv fn storage_fault(e: std.sys.IoError) -> Refused {
-    refuse(500, "storage", "the server could not use its storage: ${e.kind.message()}")
+pub fn storage_fault(e: std.sys.IoError) -> Refused {
+    refuse(500, "storage", "the storage could not be used: ${e.kind.message()}")
 }
 
 /// Logs a problem that the work can go on without. A missing file is no problem: jobs can be
 /// deleted at any moment.
 pub fn report(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
-    if !(e.kind is .NotFound) { std.sys.Stdio.eprintln("moroi-server: $what: ${e.kind.message()}") }
+    if !(e.kind is .NotFound) { std.sys.Stdio.eprintln("moroi: $what: ${e.kind.message()}") }
 }
 
 pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 1_000_000).to_u64() }
@@ -85,7 +87,7 @@ pub fn is_id(id: str) -> bool {
 
 /// The id is the only key to a job, so it is 128 random bits.
 priv fn new_id() -> str needs { std.sys.Random } fails { Refused } {
-    let raw = std.sys.Random.bytes(16) catch { _ => fail refuse(500, "random", "the server has no random numbers") }
+    let raw = std.sys.Random.bytes(16) catch { _ => fail refuse(500, "random", "there are no random numbers") }
     let digits = "0123456789abcdef"
     let out = ""
     for b in raw {
@@ -117,6 +119,7 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     if o.reference is .Some(hz) {
         s.reference = .Some(moroi.ReferenceHz.check(hz) ?? { fail refuse(422, "reference", "the reference tone must be 20 to 20000 Hz") })
     }
+    if o.tracks is .Some(n) && n > moroi.MOST_TRACKS { fail refuse(422, "tracks", "the number of tracks must be at most ${moroi.MOST_TRACKS}") }
     s
 }
 
@@ -126,17 +129,17 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     if o.name.len() > 255 { fail refuse(422, "name", "the file name is too long") }
     if o.size == 0 { fail refuse(422, "empty", "the file is empty") }
     if o.size > l.max_upload {
-        fail refuse(413, "too_large", "the file is larger than ${l.max_upload / 1_000_000} MB, the most this server takes")
+        fail refuse(413, "too_large", "the file is larger than ${l.max_upload / 1_000_000} MB, the most it can be")
     }
     let ids = list(l.dir)?
-    if ids.len() >= l.max_jobs { fail refuse(503, "busy", "the server has too many jobs; try again later") }
+    if ids.len() >= l.max_jobs { fail refuse(503, "busy", "there are too many jobs; try again later") }
     // The result can be bigger than a compressed original, and what was removed takes room too, so each recording
-    // counts four times.
+    // counts four times, and once more for its tracks.
     let used: u64 = 0
     for id in ids {
-        if read_order(l.dir, id) is .Some(other) { used += 4 * std.num.min(other.size, l.max_upload) }
+        if read_order(l.dir, id) is .Some(other) { used += room_for(other) * std.num.min(other.size, l.max_upload) }
     }
-    if used + 4 * o.size > l.max_stored { fail refuse(503, "full", "the server's storage is full; try again later") }
+    if used + room_for(o) * o.size > l.max_stored { fail refuse(503, "full", "there is no room for more recordings; try again later") }
 
     let id = new_id()?
     try {
@@ -148,11 +151,23 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     id
 }
 
+priv fn room_for(o: Order) -> u64 { if o.tracks is .Some(_) { 5 } else { 4 } }
+
 /// Creates a job from a recording that is already on this disk, at `path`, and puts it in the queue.
 pub fn adopt(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
     let id = create(l, o)?
     try {
         std.sys.Fs.rename(path, path_of(l.dir, id, "input"))?
+        write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+    } catch { e => fail undo(l, id, e) }
+    id
+}
+
+/// The same with a copy of the recording. The one at `path` stays as it is.
+pub fn copy_in(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let id = create(l, o)?
+    try {
+        let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(path)?, path_of(l.dir, id, "input"))?
         write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
     } catch { e => fail undo(l, id, e) }
     id
@@ -219,7 +234,7 @@ pub fn remove(dir: str, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
 pub fn stop_worker(dir: str, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let text = std.sys.Fs.read_text(path_of(dir, id, "pid")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
     let pid = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return }
-    if pid > 1 { std.sys.Process.kill(pid, 15) catch { e => std.sys.Stdio.eprintln("moroi-server: stopping process $pid: $e") } }
+    if pid > 1 { std.sys.Process.kill(pid, 15) catch { e => std.sys.Stdio.eprintln("moroi: stopping process $pid: $e") } }
 }
 
 /// What a client sees of a job.
@@ -345,6 +360,11 @@ pub fn read_order(dir: str, id: str) -> Option<Order> needs { std.sys.Fs } {
 pub fn read_state(dir: str, id: str) -> Option<State> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path_of(dir, id, "state.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
     (try std.json.decode<State>(text)).ok()
+}
+
+pub fn read_outcome(dir: str, id: str) -> Option<Outcome> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path_of(dir, id, "report.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    (try std.json.decode<Outcome>(text)).ok()
 }
 
 pub fn write_state(dir: str, id: str, s: State) needs { std.sys.Fs } fails { std.sys.IoError } {

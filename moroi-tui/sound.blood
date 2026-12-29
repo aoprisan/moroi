@@ -1,0 +1,95 @@
+/// Playing recordings through a program that is already on the computer, because Blood has no way to make sound.
+namespace moroi_tui
+
+/// The players it knows, with what goes before the file's name. The first one that works is used.
+priv fn known_players() -> Vec<(str, Vec<str>)> {
+    [
+        ("afplay", [])
+        ("pw-play", [])
+        ("paplay", [])
+        ("aplay", ["-q"])
+        ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet"])
+        ("mpv", ["--no-video", "--no-terminal"])
+        ("play", ["-q"])
+    ]
+}
+
+/// The players on this computer, as full commands.
+pub fn find_players() -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Vec<str>> = []
+    for (name, before) in known_players() {
+        if std.sys.which(name, .AllowScripts) is .Some(path) {
+            let all: Vec<str> = [path.clone()]
+            for a in before { all.push(a.clone()) }
+            out.push(all)
+        }
+    }
+    out
+}
+
+pub const NO_PLAYER: str = "There is no program here that plays sound. Install FFmpeg, mpv or alsa-utils, or save the result and listen elsewhere."
+
+/// Saves `t` as 16-bit WAV, for `write_rest` to cut from.
+pub fn write_playable(path: str, t: moroi_cli.Track) needs { std.sys.Fs } fails { moroi_cli.Fault } {
+    let samples: Vec<i16> = Vec.with_capacity(t.samples.len())
+    for v in t.samples { samples.push(std.f32.round(std.f32.clamp(v, -1.0, 1.0) * 32767.0).to_i16()) }
+    let wav = audio.encode_wav_pcm16(samples, t.sample_rate, if t.stereo { 2 } else { 1 }) catch { e => fail moroi_cli.Fault { msg: "cannot play this recording: $e" } }
+    // The header says where the samples are only if it is the plain one.
+    if wav.len() < HEADER || wav[36..40] != b"data" { fail moroi_cli.Fault { msg: "cannot play this recording" } }
+    std.sys.Fs.write_atomic(path, wav) catch { e => fail moroi_cli.Fault { msg: "cannot get ready to play: ${e.kind.message()}" } }
+}
+
+priv const HEADER: u64 = 44
+
+/// Copies the part of `from` that begins at `at` seconds into a WAV of its own, and returns its length in seconds.
+/// Not every player can start in the middle, so none is asked to.
+pub fn write_rest(from: str, to: str, at: f64) -> f64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let input = std.sys.Fs.open(from, .Read)?
+    defer std.sys.Fs.close_quiet(move input)
+    let head = std.bytes.Bytes.new()
+    while head.len() < HEADER {
+        if std.sys.Fs.read_at(input, head.len(), HEADER - head.len(), mut head)? == 0 { return 0.0 }
+    }
+    let h = std.bytes.Bytes.into_vec(move head)
+    let block = std.bytes.load_u16_le(h, 32).to_u64()
+    let rate = std.bytes.load_u32_le(h, 24).to_u64()
+    let size = std.bytes.load_u32_le(h, 40).to_u64()
+    if block == 0 || rate == 0 { return 0.0 }
+    let whole = size / block
+    let skip = std.num.min(std.f64.round(std.f64.max(at, 0.0) * rate.to_f64()).to_u64(), whole)
+    let left = (whole - skip) * block
+    std.bytes.store_u32_le_slice(mut h, 4, (36 + left).to_u32())
+    std.bytes.store_u32_le_slice(mut h, 40, left.to_u32())
+
+    let out = std.sys.Fs.open(to, .Truncate)?
+    defer std.sys.Fs.close_quiet(move out)
+    put(out, 0, h, to)?
+    let done: u64 = 0
+    let part = std.bytes.Bytes.new()
+    while done < left {
+        part.clear()
+        let n = std.sys.Fs.read_at(input, HEADER + skip * block + done, std.num.min(left - done, 4_194_304), mut part)?
+        if n == 0 { break }
+        put(out, HEADER + done, part.view_of(), to)?
+        done += n
+    }
+    (left / block).to_f64() / rate.to_f64()
+}
+
+priv fn put(fd: std.os.Fd, at: u64, bytes: [u8], path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let n = std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len()])?
+        if n == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: path.clone() } }
+        done += n
+    }
+}
+
+/// Starts a player on a file. It gets no terminal: some would read the keys.
+pub fn start_player(player: Vec<str>, file: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = []
+    for i in 1..player.len() { args.push(player[i].clone()) }
+    args.push(file.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+    std.sys.spawn_io(std.sys.Command { program: player[0].clone(), args, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }, options)?
+}

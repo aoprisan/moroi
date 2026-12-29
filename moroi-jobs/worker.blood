@@ -1,6 +1,6 @@
 /// Running jobs. Each one gets a process of its own, so that a file which makes the restoration
-/// trap or run out of memory ends that process and not the server.
-namespace moroi_server
+/// trap or run out of memory ends that process and nothing else.
+namespace moroi_jobs
 
 /// What `report.json` holds.
 @derive(std.Json)
@@ -12,7 +12,13 @@ pub struct Outcome {
     pub summary: str
     /// For drawing. `.None` in reports of older versions.
     pub shape: Option<Shape>
+    /// The tracks that were saved. `.None` when nobody asked for them, empty when there was nothing to split.
+    pub tracks: Option<Vec<Cut>>
 }
+
+/// One track of the result, saved as `track-1` and so on.
+@derive(Copy, std.Json)
+pub struct Cut { pub from_s: f64, pub seconds: f64, pub size: u64 }
 
 /// The outline of a recording before and after: the loudest sample in each of up to `SLICES` equal parts, in
 /// percent of the loudest of all.
@@ -21,7 +27,7 @@ pub struct Shape { pub before: Vec<u32>, pub after: Vec<u32>, pub seconds: f64 }
 
 priv const SLICES: u64 = 120
 
-priv fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
+pub fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
     let a = loudest(before.samples)
     let b = loudest(after.samples)
     let top = 0.0
@@ -49,36 +55,37 @@ priv fn percent_of(levels: Vec<f64>, top: f64) -> Vec<u32> {
     out
 }
 
-/// Restores one job after another until the task is cancelled.
-pub fn work_through(l: Limits, budget_ns: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+/// Restores one job after another until the task is cancelled. With `quiet`, what a worker process
+/// complains about is lost.
+pub fn work_through(l: Limits, budget_ns: u64, quiet: bool = false) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     loop {
         if next_queued(l.dir) is .Some(id) {
-            if !run_worker(l, id, budget_ns) { return }
+            if !run_worker(l, id, budget_ns, quiet) { return }
         } else {
             std.tasks.sleep(std.time.millis(300)) catch { std.tasks.Cancelled { .. } => return }
         }
     }
 }
 
-/// Runs one job in its own process. Returns false when the server is stopping.
-priv fn run_worker(l: Limits, id: str, budget_ns: u64) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+/// Runs one job in its own process. Returns false when the program is stopping.
+priv fn run_worker(l: Limits, id: str, budget_ns: u64, quiet: bool) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let result = try {
         std.sys.Process.run_status(std.sys.Command {
             program: std.sys.Process.self_path()?
             args: ["work", l.dir.clone(), id.clone(), "--max-pcm", "${l.max_upload}"]
             cwd: ""
             stdout: .Null
-            stderr: .Inherit
+            stderr: if quiet { .Null } else { .Inherit }
             timeout_ns: budget_ns
         })?
     }
     std.sys.Fs.remove(path_of(l.dir, id, "pid")) catch { e => report("removing a process id", e) }
     if read_state(l.dir, id) is .Some(s) && (s.phase is .Done || s.phase is .Failed) { return true }
-    // Ctrl-C reaches the worker first. If the server is stopping too, leave the job as it is, and
-    // the next start takes it up again.
+    // Ctrl-C reaches the worker first. If the program is stopping too, leave the job as it is, and
+    // the next start of the server takes it up again.
     std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return false }
     let note = match result {
-        .Ok(_) => "The restoration stopped unexpectedly. The file may be damaged or too long for this server."
+        .Ok(_) => "The restoration stopped unexpectedly. The file may be damaged or too long."
         .Err(e) if e.kind is .TimedOut => "The restoration took too long and was stopped."
         .Err(_) => "The restoration could not be started."
     }
@@ -129,6 +136,11 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     let container: moroi_cli.Container = if order.format == "wav" { .Wav } else { .Flac }
     let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
+    let tracks: Option<Vec<Cut>> = .None
+    if order.tracks is .Some(n) {
+        show(dir, id, "Splitting it into tracks", 90, began)
+        tracks = .Some(save_tracks(dir, id, after, if n == 0 { .None } else { .Some(n) }, container)?)
+    }
     show(dir, id, "Measuring the result", 92, began)
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
     let taken = moroi_cli.removed_track(before, after, settings, repairs) catch { e => fail unusable(e) }
@@ -136,8 +148,22 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
         let sound = moroi_cli.encode(gone, .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "removed"), sound) catch { e => fail storage_fault(e) }
     }
-    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)) }
+    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)), tracks }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
+}
+
+/// A recording in one piece has its track already: the result.
+priv fn save_tracks(dir: str, id: str, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> Vec<Cut> needs { std.sys.Fs } fails { Refused } {
+    let found = moroi_cli.tracks_in("the result", whole, count) catch { e => fail unusable(e) }
+    let out: Vec<Cut> = []
+    if found.len() < 2 { return out }
+    let rate = whole.sample_rate.to_f64()
+    for p in found {
+        let bytes = moroi_cli.encode(moroi_cli.cut(whole, p), container) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
+        out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
+    }
+    out
 }
 
 priv fn unusable(e: moroi_cli.Fault) -> Refused { refuse(422, "unusable", e.msg) }
