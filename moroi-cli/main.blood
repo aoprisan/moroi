@@ -239,17 +239,16 @@ pub fn curves_text() -> str {
     out
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        try {
-            run(cli.parse<Command>(std.os.args())?)?
-            0
-        } catch {
-            Fault { msg } => {
-                std.sys.Stdio.eprintln("moroi: $msg")
-                1
-            }
-            u => cli.report(u)
+/// The whole command, given its arguments. Returns the exit status.
+pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(cli.parse<Command>(args)?)?
+        0
+    } catch {
+        Fault { msg } => {
+            std.sys.Stdio.eprintln("moroi: $msg")
+            1
         }
+        u => cli.report(u)
     }
 }

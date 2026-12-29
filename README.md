@@ -5,13 +5,14 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | Package | What it is |
 |---|---|
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
-| `moroi-cli` | The `moroi` command. Reads and writes mono or stereo WAV and FLAC. |
+| `moroi-cli` | What the `moroi` command does. Reads and writes mono or stereo WAV and FLAC. |
+| `moroi-program` | The `moroi` command itself: `main`, around `moroi-cli`. |
 | `moroi-server` | A web page that takes a recording, restores it and offers the result. |
 
 `moroi` can grade a recording and repair clicks, crackle, hum, DC offset, rumble, hiss, and wow and flutter.
 
 ```console
-$ blood build moroi_cli.main -o build/moroi
+$ blood build moroi_program.main -o build/moroi
 $ python3 tools/make_fixture.py build/fixture    # clean and damaged WAV files and the expected values
 $ build/moroi analyze build/fixture/damaged.wav
 $ build/moroi analyze --json build/fixture/damaged.wav
@@ -125,11 +126,11 @@ Levels bottom out at -120. `moroi.analyze` also returns the position and length 
 
 ## Development
 
-Blood 0.0.25 is pinned in `workspace.blood`.
+Blood 0.0.26 is pinned in `workspace.blood`.
 
 ```sh
 blood check --all-errors && blood test && blood lint
-blood build moroi_cli.main -o build/moroi
+blood build moroi_program.main -o build/moroi
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
 
