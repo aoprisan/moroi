@@ -1,11 +1,10 @@
 Package {
     name: "moroi_cli"
     version: "0.3.0"
-    entry: "moroi_cli.main"
     caps: [.Env, .Fs, .Stdio]
     deps: [
-        Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [.Fs] }
-        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
+        Dep { name: "audio", source: .Blood, caps: [] }
         Dep { name: "flac", source: .Blood, caps: [] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]

@@ -14,8 +14,8 @@ jobs:
       - run: playwright install --with-deps chromium
       - name: Install Blood
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.25
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.26
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg lock
       - run: git diff --exit-code # The lock file is up to date.
@@ -26,7 +26,7 @@ jobs:
           # The slowest take 14 s on a fast machine, and Blood stops a test after 30 s.
           BLOOD_TEST_TIMEOUT_MS: 120000
       - run: blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
-      - run: blood build moroi_cli.main -o build/moroi
+      - run: blood build moroi_program.main -o build/moroi
       - run: blood build moroi_server.main -o build/moroi-server
       - run: python3 tools/make_fixture.py build/fixture
       - name: Restore a recording with the command

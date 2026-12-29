@@ -13,7 +13,7 @@ priv fn fx_wav() -> Vec<u8> {
     let x: Vec<f32> = []
     for i in 0..22_050 { x.push((0.3 * std.f64.sin(0.06 * i.to_f64()) + 0.001 * std.f64.sin(2.1 * i.to_f64() * i.to_f64())).to_f32()) }
     x[9000] = 0.9
-    let w = std.bytes.Writer.new()
+    let w: Vec<u8> = []
     w.push_bytes(b"RIFF")
     w.push_u32_le((36 + 2 * x.len()).to_u32())
     w.push_bytes(b"WAVEfmt ")
@@ -27,7 +27,7 @@ priv fn fx_wav() -> Vec<u8> {
     w.push_bytes(b"data")
     w.push_u32_le((2 * x.len()).to_u32())
     for v in x { w.push_u16_le((v.to_f64() * 32767.0).to_i32().to_u16()) }
-    std.bytes.Writer.into_vec(move w)
+    w
 }
 
 /// The page shows `message`, so its place in the answer matters too.
