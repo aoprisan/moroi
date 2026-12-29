@@ -25,8 +25,8 @@ Lock {
       name: "dreyri"
       url: "https://github.com/aoprisan/dreyri.git"
       version: "0.6.0"
-      commit: "6ed4428fd717fdd31c8af83eef05a787ddc0e4e1"
-      hash: "blake3:ea5f155d0b7006abf64f973cb84b60310fc327bcf1d2298660c65c774254f941"
+      commit: "a49723b0b8ca959bfabd0d5699da789a4d49e5bd"
+      hash: "blake3:b32c345dde05bbc9425297c7fdb47efa67e87d4953b8f0b387cfcf7361916b85"
       path: "dreyri"
       deps: ["html", "http"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

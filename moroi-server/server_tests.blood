@@ -241,7 +241,11 @@ test "the page takes a recording, follows it and shows the result" {
         fx_tell(mut m, Msg.Send, input)
         assert m.sending && m.problem == ""
         let file = input.file("recording") ?? { assert false; return }
-        fx_tell(mut m, fx_ask(l, Msg.Take { file, order: order_of(m.choices, file)? }))
+        let taken = fx_ask(l, Msg.Take { file, order: order_of(m.choices, file)? })
+        let id = if taken is .Taken(id) { id.clone() } else { "" }
+        // dreyri takes the tab to the address, and so to `visit`.
+        fx_tell(mut m, taken)
+        assert fx_go(mut m, "/jobs/$id")
         assert is_id(m.id) && !m.sending && !std.sys.Fs.exists(path)?
 
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
@@ -249,7 +253,7 @@ test "the page takes a recording, follows it and shows the result" {
         work(l.dir, m.id, l.max_upload)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         let html = fx_html(m)
-        assert html.contains("/api/jobs/${m.id}/output") && html.contains("Clicks per minute") && html.contains("href=\"/jobs/${m.id}\"")
+        assert html.contains("/api/jobs/${m.id}/output") && html.contains("Clicks per minute")
         assert html.contains("&lt;b&gt;Side") && !html.contains("<b>Side")
 
         // Another tab opens the job by its address.

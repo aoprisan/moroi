@@ -11,8 +11,6 @@ pub struct Page {
     keep_hours: u64
     /// The job on screen, or `""` for the form.
     id: str
-    /// Whether the address bar shows the job too. A tab that just sent a recording is still at `/`.
-    at_job: bool
     job: Option<Status>
     outcome: Option<Outcome>
     /// Between the end of the upload and the answer of `Desk`.
@@ -77,7 +75,6 @@ impl dreyri.Live<Msg> for Page {
         let id = if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
         if url.path != "/" && !is_id(id) { return false }
         open_job(mut m, id)
-        m.at_job = id != ""
         if id != "" { look(mut m, mut fx) }
         true
     }
@@ -99,8 +96,8 @@ impl dreyri.Live<Msg> for Page {
             }
             .Taken(id) => {
                 m.sending = false
-                // The tab may have gone to another job meanwhile.
-                if m.id == "" { open_job(mut m, id); look(mut m, mut fx) }
+                // The tab may have gone to another job meanwhile. Otherwise `visit` opens this one.
+                if m.id == "" { fx.go("/jobs/$id") }
             }
             .Seen { job, outcome } => {
                 m.asking = false
@@ -149,7 +146,6 @@ impl dreyri.Live<Msg> for Page {
 
 priv fn open_job(mut m: Page, id: str) {
     m.id = id.clone()
-    m.at_job = false
     m.job = .None
     m.outcome = .None
     m.sure = false
@@ -288,13 +284,6 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                 v.leaf("progress", [("max", "100"), ("value", "${job.percent}"), ("aria-labelledby", "note")], "")
             }
             if m.outcome is .Some(o) { result(mut v, job, o, m.keep_hours) }
-            if !m.at_job {
-                v.el("p", [("class", "soft")]) { mut v =>
-                    v.text("To come back later, keep ")
-                    v.link([("id", "address")], "/jobs/${job.id}", "the address of this job")
-                    v.text(".")
-                }
-            }
         } else if m.problem == "" { v.leaf("p", [("role", "status")], "Loading") }
         v.el("p", [("class", "actions")]) { mut v =>
             v.link([("class", "button plain")], "/", "Restore another")
@@ -338,7 +327,7 @@ priv fn result(mut v: dreyri.View<Msg>, job: Status, o: Outcome, keep_hours: u64
             }
         }
     }
-    v.leaf("p", [("class", "soft")], "Kept for $keep_hours hours. Anyone with this job’s address can open it.")
+    v.leaf("p", [("class", "soft")], "Kept for $keep_hours hours at this page’s address. Anyone who has the address can open it.")
 }
 
 /// Does what the page asks for. The messages came through `Page.update`, never straight from a client.

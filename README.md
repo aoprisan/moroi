@@ -33,7 +33,7 @@ $ build/moroi-server serve build/data            # then open http://127.0.0.1:80
 The page is a [dreyri](https://github.com/aoprisan/dreyri) app: it runs on the server, which sends each change to the browser. It uploads a recording in parts of 256 KB, shows progress and the measurements before and after, and offers the result for download. If the connection drops or the server restarts, the upload continues where it stopped. `serve --help` lists the limits: upload size, total disk space, number of jobs, time per job, and how long results are kept (24 hours).
 
 - Jobs run one at a time, each in a process of its own, so a file that breaks the restoration cannot take the server down. Jobs are folders in the data folder. After a restart, the queue goes on where it was.
-- Each job has an address of its own, `/jobs/…`, linked on the page. Keep it to come back later.
+- Each job has an address of its own, `/jobs/…`. The page goes there after the upload, so a reload or a bookmark finds it again.
 - Uploads on their way take room on top of `--max-stored`: up to a quarter of it.
 - The size limit also applies to the uncompressed audio in a FLAC file.
 - A job is only protected by its random 128-bit address, and anyone may upload. Add a password in the proxy if the server is reachable from the internet.
