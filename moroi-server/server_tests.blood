@@ -5,7 +5,7 @@ priv fn fx_limits(dir: str) -> Limits {
 }
 
 priv fn fx_order(size: u64) -> Order {
-    Order { name: "Side \"A\".wav", size, preset: "vinyl", format: "wav", curve: .None, undo_riaa: false, denoise: .None, reference: .None }
+    Order { name: "Side \"A\".wav", size, preset: "vinyl", format: "wav", clicks: .None, curve: .None, undo_riaa: false, denoise: .None, reference: .None }
 }
 
 /// Half a second of a mono 16-bit tone with one click.
@@ -111,6 +111,7 @@ test "bad requests are refused and leave nothing behind" {
         provide { Api(l.clone()), http.Exchange.FromApp } {
             let cases: Vec<(Order, u16, str)> = [
                 (Order { preset: "wax", ..fx_order(10) }, 422, "preset")
+                (Order { clicks: .Some("wild"), ..fx_order(10) }, 422, "clicks")
                 (Order { format: "mp3", ..fx_order(10) }, 422, "format")
                 (Order { curve: .Some("no-such"), ..fx_order(10) }, 422, "curve")
                 (Order { denoise: .Some(41.0), ..fx_order(10) }, 422, "denoise")
@@ -234,7 +235,7 @@ priv fn fx_html(m: Page) -> str {
 
 priv fn fx_form(path: str, size: u64, more: Vec<(str, str)>) -> dreyri.Input {
     let fields: Vec<dreyri.Field> = []
-    for (name, value) in [("preset", "vinyl"), ("format", "wav"), ("curve", ""), ("denoise", ""), ("reference", "")] {
+    for (name, value) in [("preset", "vinyl"), ("clicks", "normal"), ("format", "wav"), ("curve", ""), ("denoise", ""), ("reference", "")] {
         let given = value.clone()
         for one in more { if one.0 == name { given = one.1.clone() } }
         fields.push(dreyri.Field { name: name.clone(), value: given })
@@ -294,6 +295,7 @@ test "the page refuses what makes no sense, and keeps the choices" {
         ("", 100_000_000u64, "preset", "vinyl", "larger than")
         ("", 10u64, "preset", "vinyl", "too many")
         ("p", 10u64, "preset", "wax", "vinyl, shellac or tape")
+        ("p", 10u64, "clicks", "wild", "gentle")
         ("p", 10u64, "denoise", "41", "1 to 40")
         ("p", 10u64, "denoise", "NaN", "")
         ("p", 10u64, "reference", "x", "must be a number")
@@ -302,7 +304,7 @@ test "the page refuses what makes no sense, and keeps the choices" {
         let m = Page { max_mb: 50, ..std.Default.default() }
         fx_tell(mut m, Msg.Send, fx_form(path, size, [(field.clone(), value.clone())]))
         assert !m.sending && m.problem != "" && m.problem.contains(says)
-        if field == "denoise" { assert fx_html(m).contains("value=\"$value\"") }
+        if field == "reference" { assert fx_html(m).contains("value=\"$value\"") }
     }
     let m: Page = std.Default.default()
     fx_tell(mut m, Msg.Send)
@@ -333,4 +335,28 @@ test "the outline of any recording can be drawn" {
     // Only what sticks out, and nothing where the result is as loud.
     assert bars([50, 100, 10], [50, 40, 90]) == "M3 0h2v30h-2zM3 100h2v-30h-2z"
     assert duration(0.0) == "0:00" && duration(65.4) == "1:05" && duration(3725.0) == "62:05"
+}
+
+priv fn fx_from(k: Option<moroi.Threshold>, want: f64) -> bool {
+    let v: f64 = k ?? { return false }
+    v == want
+}
+
+test "the strengths on the page reach the repair" {
+    let sent = fx_form("p", 10, [("preset", "shellac"), ("clicks", "gentle"), ("denoise", "20")])
+    let m = Page { max_mb: 50, ..std.Default.default() }
+    fx_tell(mut m, Msg.Send, sent)
+    assert m.sending
+    let order = order_of(m.choices, sent.file("recording") ?? { assert false; return })?
+    let s = settings_for(order)?
+    let hiss: f64 = s.denoise ?? { assert false; return }
+    assert fx_from(s.declick, 9.0) && fx_from(s.decrackle, 5.25) && hiss == 20.0
+    // They stay for the next recording.
+    let _ = fx_go(mut m, "/")
+    m.sending = false
+    let html = fx_html(m)
+    assert html.contains("<option value=\"gentle\" selected") && html.contains("<option value=\"20\" selected")
+    // Orders from before there was a choice.
+    let old = std.json.decode<Order>("{\"name\":\"a\",\"size\":1,\"preset\":\"vinyl\",\"format\":\"wav\",\"undo_riaa\":false}")?
+    assert fx_from(settings_for(old)?.declick, 6.0)
 }

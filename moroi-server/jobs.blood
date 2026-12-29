@@ -28,6 +28,8 @@ pub struct Order {
     pub preset: str
     /// `flac` or `wav`.
     pub format: str
+    /// How strongly to repair clicks and crackle: `off`, `gentle`, `normal` or `strong`. Normal when it's missing.
+    pub clicks: Option<str>
     pub curve: Option<str>
     pub undo_riaa: bool
     pub denoise: Option<f64>
@@ -99,6 +101,9 @@ pub fn path_of(dir: str, id: str, file: str) -> str { "$dir/$id/$file" }
 pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     let s = moroi.Settings.preset(o.preset) ?? { fail refuse(422, "preset", "the preset must be vinyl, shellac or tape") }
     if o.format != "flac" && o.format != "wav" { fail refuse(422, "format", "the format must be flac or wav") }
+    if o.clicks is .Some(name) {
+        s.set_clicks(moroi.Strength.named(name) ?? { fail refuse(422, "clicks", "the repair of clicks must be off, gentle, normal or strong") })
+    }
     s.undo_riaa = o.undo_riaa
     if o.curve is .Some(name) {
         s.curve = .Some(moroi.find_curve(name) ?? { fail refuse(422, "curve", "there is no playback curve of that name") })

@@ -52,6 +52,7 @@ def restores(page, data, fixtures):
     page.locator("summary").click()
     page.select_option("#format", "wav")
     page.locator("input[value=shellac]").check()
+    page.select_option("#clicks", "strong")
     page.set_input_files("#recording", fixtures / "worn.wav")
     page.evaluate("window.same = true")
     page.get_by_role("button", name="Restore").click()

@@ -26,10 +26,10 @@ pub struct Page {
 
 /// The fields of the form, as typed, so that a refused form can show them again.
 @derive(std.Json)
-pub struct Choices { preset: str, format: str, curve: str, undo: bool, denoise: str, reference: str }
+pub struct Choices { preset: str, clicks: str, format: str, curve: str, undo: bool, denoise: str, reference: str }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", format: "flac", curve: "", undo: false, denoise: "", reference: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, denoise: "", reference: "" } }
 }
 
 @derive(std.Json)
@@ -173,10 +173,11 @@ priv fn look(mut m: Page, mut fx: dreyri.Effects<Msg>) {
 priv fn choices_of(input: dreyri.Input) -> Choices {
     Choices {
         preset: input.get("preset")
+        clicks: input.get("clicks")
         format: input.get("format")
         curve: input.get("curve")
         undo: input.get("undo") != ""
-        denoise: input.get("denoise").trim().clone()
+        denoise: input.get("denoise")
         reference: input.get("reference").trim().clone()
     }
 }
@@ -186,6 +187,7 @@ priv fn order_of(c: Choices, file: dreyri.File) -> Order fails { Refused } {
         name: file.name[0..std.text.floor_char_boundary(file.name, std.num.min(file.name.len(), 200))].clone()
         size: file.size
         preset: c.preset.clone()
+        clicks: .Some(c.clicks.clone())
         format: c.format.clone()
         curve: if c.curve == "" { .None } else { .Some(c.curve.clone()) }
         undo_riaa: c.undo
@@ -243,17 +245,23 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 }
             }
         }
+        v.leaf("h2", [], "How strong should the repair be?")
+        v.el("div", [("class", "options")]) { mut v =>
+            option(mut v, "clicks", "Clicks and crackle") { mut v =>
+                pick(mut v, "clicks", c.clicks, [("off", "Leave them"), ("gentle", "Gentle"), ("normal", "Normal"), ("strong", "Strong")])
+            }
+            option(mut v, "denoise", "Hiss") { mut v =>
+                pick(mut v, "denoise", c.denoise, [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")])
+            }
+        }
+        v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage.")
         // It would close at the next update otherwise, and hide what was refused.
-        let more = c.format != "flac" || c.curve != "" || c.undo || c.denoise != "" || c.reference != ""
+        let more = c.format != "flac" || c.curve != "" || c.undo || c.reference != ""
         v.el("details", mark(more, "open", [])) { mut v =>
             v.leaf("summary", [], "More options")
             v.el("div", [("class", "options")]) { mut v =>
                 option(mut v, "format", "Save as") { mut v =>
-                    v.el("select", [("id", "format"), ("name", "format")]) { mut v =>
-                        for (value, label) in [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")] {
-                            v.leaf("option", mark(c.format == value, "selected", [("value", value.clone())]), label)
-                        }
-                    }
+                    pick(mut v, "format", c.format, [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")])
                 }
                 option(mut v, "curve", "Playback curve") { mut v =>
                     v.el("select", [("id", "curve"), ("name", "curve")]) { mut v =>
@@ -261,9 +269,6 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                             v.leaf("option", mark(c.curve == one.name, "selected", [("value", one.name.clone())]), one.label)
                         }
                     }
-                }
-                option(mut v, "denoise", "Turn hiss down by, in dB") { mut v =>
-                    v.void("input", [("type", "number"), ("id", "denoise"), ("name", "denoise"), ("min", "1"), ("max", "40"), ("step", "any"), ("placeholder", "Off"), ("value", c.denoise.clone())])
                 }
                 option(mut v, "reference", "Steady tone to fix wow and flutter, in Hz") { mut v =>
                     v.void("input", [("type", "number"), ("id", "reference"), ("name", "reference"), ("min", "20"), ("max", "20000"), ("step", "any"), ("placeholder", "None"), ("value", c.reference.clone())])
@@ -282,6 +287,13 @@ priv fn option(mut v: dreyri.View<Msg>, id: str, label: str, body: (mut dreyri.V
     v.el("div", []) { mut v =>
         v.leaf("label", [("for", id.clone())], label)
         body(mut v)
+    }
+}
+
+/// A list to choose from, of values and what to call them.
+priv fn pick(mut v: dreyri.View<Msg>, id: str, now: str, all: Vec<(str, str)>) {
+    v.el("select", [("id", id.clone()), ("name", id.clone())]) { mut v =>
+        for (value, label) in all { v.leaf("option", mark(now == value, "selected", [("value", value.clone())]), label) }
     }
 }
 
@@ -313,7 +325,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                             }
                         }
                     }
-                    if job.removed { v.leaf("p", [("class", "hint")], "If you hear music in “Removed”, the repair was too strong.") }
+                    if job.removed { v.leaf("p", [("class", "hint")], "If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
                     v.leaf("p", [("id", "summary")], sentence(o.summary))
                     v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${megabytes(job.output_size)})")
                 }

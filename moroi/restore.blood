@@ -59,6 +59,36 @@ pub fn Settings.preset(name: str) -> Option<Settings> {
     .None
 }
 
+/// How much to repair, compared with a preset.
+@derive(Copy, Eq, Show)
+pub enum Strength { Off, Gentle, Normal, Strong }
+
+/// Finds a strength by name: `off`, `gentle`, `normal` or `strong`.
+pub fn Strength.named(name: str) -> Option<Strength> {
+    if name == "off" { return .Some(.Off) }
+    if name == "gentle" { return .Some(.Gentle) }
+    if name == "normal" { return .Some(.Normal) }
+    if name == "strong" { return .Some(.Strong) }
+    .None
+}
+
+/// Sets how strongly clicks and crackle are repaired. Gentle asks for impulses 1.5 times as strong as the preset does,
+/// and strong for three quarters of that. A preset that leaves crackle alone still does.
+pub fn Settings.set_clicks(mut s: Settings, much: Strength) {
+    s.declick = scaled(s.declick, much)
+    s.decrackle = scaled(s.decrackle, much)
+}
+
+priv fn scaled(from: Option<Threshold>, much: Strength) -> Option<Threshold> {
+    let k: f64 = from ?? { return .None }
+    match much {
+        .Off => .None
+        .Gentle => Threshold.check(std.f64.min(k * 1.5, 100.0))
+        .Normal => from
+        .Strong => Threshold.check(std.f64.max(k * 0.75, 2.0))
+    }
+}
+
 /// The parts of a restoration, for showing progress. The first two repeat for each channel.
 @derive(Copy, Eq, Show)
 pub enum Stage { Clicks, Crackle, Listening, Filters, Finishing }

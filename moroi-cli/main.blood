@@ -201,7 +201,8 @@ pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
     } else if s.reference is .Some(_) {
         ", left the speed alone (no usable reference tone, or no wobble)"
     } else { "" }
-    "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
+    let clicks = if s.declick is .None && s.decrackle is .None { "left clicks alone" } else { "repaired ${r.clicks} clicks and ${r.crackles} crackles" }
+    "$clicks, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
 }
 
 priv fn hum_text(r: moroi.Report) -> str {
