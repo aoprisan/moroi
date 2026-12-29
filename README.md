@@ -135,3 +135,5 @@ blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.w
 
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).
+
+moroi is [MIT licensed](LICENSE).
