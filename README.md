@@ -5,16 +5,45 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | Package | What it is |
 |---|---|
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
-| `moroi-cli` | The `moroi` command. Reads mono or stereo WAV and FLAC. |
+| `moroi-cli` | The `moroi` command. Reads and writes mono or stereo WAV and FLAC. |
 
-So far `moroi` can grade a recording. Repairs come next.
+`moroi` can grade a recording and repair clicks, hum, DC offset and rumble. Decrackle, broadband denoise
+and wow/flutter correction come next.
 
 ```console
 $ blood build moroi_cli.main -o build/moroi
 $ python3 tools/make_fixture.py build/fixture    # clean.wav, damaged.wav and the expected values
 $ build/moroi analyze build/fixture/damaged.wav
 $ build/moroi analyze --json build/fixture/damaged.wav
+$ build/moroi restore build/fixture/damaged.wav build/restored.flac --preset vinyl
+$ build/moroi curves                             # playback curves for --curve
 ```
+
+## What `restore` does
+
+In this order:
+
+1. `--undo-riaa` takes off an RIAA curve that a phono preamplifier should not have applied.
+2. **Declick** replaces each detected impulse by least-squares autoregressive interpolation. The
+   damaged samples keep a say in proportion to how weak the click is. On the test signals this beats
+   `audio.declick`, so `moroi` uses its own; the comparison is in `moroi/restore_tests.blood`.
+3. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
+4. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
+5. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+
+| Preset | Repairs impulses from |
+|---|---|
+| `vinyl` | 6 deviations |
+| `shellac` | 4.5 deviations |
+| `tape` | 8 deviations |
+
+The presets differ only in that threshold so far. The level is lowered only when a repair would raise the
+true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
+to write over its input.
+
+RIAA is within 0.2 dB of the published table from 20 Hz to 20 kHz at 44.1, 48 and 96 kHz. The 78 rpm
+table follows IASA TC-04, section 5.2.6; treat its curves as starting points, because labels were not
+consistent.
 
 ## What the report means
 

@@ -1,4 +1,4 @@
-/// File bytes to samples. The format is recognised by content, never by file name.
+/// File bytes to samples and back. Input is recognised by content, never by file name.
 namespace moroi_cli
 
 /// Files, and the PCM a FLAC may expand to, are refused beyond this size (2 GiB, an hour of
@@ -76,4 +76,43 @@ priv fn flac_message(e: flac.Error) -> str {
         .OutputTooLarge => "FLAC file decodes to more than 2 GiB"
         .InvalidInput => "invalid FLAC input"
     }
+}
+
+/// Output formats.
+@derive(Copy, Eq, Show)
+pub enum Container { Wav, Flac }
+
+/// The format a file name asks for.
+pub fn container_of(path: str) -> Container fails { Fault } {
+    let name = std.text.ascii_lower_str(path)
+    if name.ends_with(".wav") { return .Wav }
+    if name.ends_with(".flac") { return .Flac }
+    fail Fault { msg: "$path: the output name must end in .wav or .flac" }
+}
+
+/// Encodes with 24 bits and dither. Samples beyond full scale would clip, so `fit_scale` first.
+pub fn encode(t: Track, to: Container) -> Vec<u8> fails { Fault } {
+    let wav = wav_bytes(t) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
+    if to is .Wav { return wav }
+    // The canonical header is 44 bytes; an odd payload is followed by a pad byte.
+    let format = flac.Format { sample_rate: t.sample_rate, channels: if t.stereo { 2 } else { 1 }, bits_per_sample: 24 }
+    flac.encode(format, wav[44..44 + 3 * t.samples.len()]) catch { e => fail Fault { msg: flac_message(e) } }
+}
+
+priv fn wav_bytes(t: Track) -> Vec<u8> fails { audio.Error } {
+    if t.stereo {
+        audio.encode_wav_i24(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() })?
+    } else {
+        audio.encode_wav_mono_i24(t.samples, t.sample_rate)?
+    }
+}
+
+/// Lowers `x` to full scale when it goes beyond, which only float input can. Returns the change in
+/// dB.
+pub fn fit_scale(mut x: Vec<f32>) -> f64 {
+    let top: f64 = 0.0
+    for v in x { top = std.f64.max(top, v.to_f64().abs()) }
+    if top <= 1.0 { return 0.0 }
+    for v in mut x { v = (v.to_f64() / top).to_f32() }
+    -20.0 * std.f64.log10(top)
 }

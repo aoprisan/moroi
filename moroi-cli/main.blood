@@ -11,6 +11,21 @@ pub enum Command {
         @cli.Command(help: "Print the report as JSON")
         json: bool,
     }
+    /// Repair a recording: clicks, hum, DC offset and rumble
+    Restore {
+        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        input: str,
+        @cli.Command(positional: true, help: "Where to write it: .wav or .flac, 24 bit")
+        output: str,
+        @cli.Command(help: "vinyl, shellac or tape", default: "vinyl", value_name: "NAME")
+        preset: str,
+        @cli.Command(help: "Apply a playback curve, for transfers made without one", value_name: "NAME")
+        curve: Option<str>,
+        @cli.Command(help: "First undo an RIAA curve that should not have been used")
+        undo_riaa: bool,
+    }
+    /// List the playback curves
+    Curves
 }
 
 priv fn read_track(path: str) -> Track needs { std.sys.Fs } fails { Fault } {
@@ -58,9 +73,105 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
             let track = read_track(input)?
             let report = grade_track(input, track)?
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
-            std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }
+            say(text)?
         }
+        .Restore { input, output, preset, curve, undo_riaa } => {
+            let settings = settings_of(preset, curve, undo_riaa)?
+            let container = container_of(output)?
+            if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
+            let before = read_track(input)?
+            let (after, text) = restore_track(input, before, settings)?
+            write_file(output, encode(after, container)?)?
+            say(text)?
+            say(change_text(grade_track(input, before)?, grade_track(output, after)?))?
+        }
+        .Curves => say(curves_text())?
     }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }
+}
+
+priv fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.write(path, data) catch {
+        std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
+    }
+}
+
+/// Whether both paths lead to one file. An output that does not exist yet cannot.
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let x = std.sys.Fs.resolve(a) catch { std.sys.IoError { .. } => return false }
+    let y = std.sys.Fs.resolve(b) catch { std.sys.IoError { .. } => return false }
+    x == y
+}
+
+priv fn settings_of(preset: str, curve: Option<str>, undo_riaa: bool) -> moroi.Settings fails { Fault } {
+    let s = moroi.Settings.preset(preset) ?? { fail Fault { msg: "unknown preset '$preset': use vinyl, shellac or tape" } }
+    s.undo_riaa = undo_riaa
+    if curve is .Some(name) {
+        s.curve = .Some(moroi.find_curve(name) ?? { fail Fault { msg: "unknown curve '$name': see 'moroi curves'" } })
+    }
+    s
+}
+
+/// The repaired track, scaled to fit the output format, and a line on what was done.
+priv fn restore_track(path: str, t: Track, s: moroi.Settings) -> (Track, str) fails { Fault } {
+    let result = if t.stereo {
+        try moroi.restore(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() }, s)
+    } else {
+        try moroi.restore_mono(t.samples, t.sample_rate, s)
+    }
+    match move result {
+        .Ok(r) => {
+            let samples = r.samples.clone()
+            let gain = r.gain_db + fit_scale(mut samples)
+            let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
+            let line = "repaired ${r.clicks} impulses, $hum, changed the level by ${fixed(gain, 1)} dB\n"
+            (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, line)
+        }
+        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
+    }
+}
+
+priv fn hum_text(r: moroi.Report) -> str {
+    if r.hum_hz is .Some(_) { fixed(r.hum_level_db, 1) } else { "none" }
+}
+
+/// Before and after, side by side.
+pub fn change_text(a: moroi.Report, b: moroi.Report) -> str {
+    let rows: Vec<(str, str, str)> = [
+        ("", "before", "after")
+        ("clicks per minute", fixed(a.clicks_per_minute, 1), fixed(b.clicks_per_minute, 1))
+        ("crackle per second", fixed(a.crackle_density, 1), fixed(b.crackle_density, 1))
+        ("noise floor, dBFS", fixed(a.noise_floor_db, 1), fixed(b.noise_floor_db, 1))
+        ("hum, dBFS", hum_text(a), hum_text(b))
+        ("loudness, LUFS", fixed(a.lufs, 1), fixed(b.lufs, 1))
+        ("true peak, dBTP", fixed(a.true_peak_db, 1), fixed(b.true_peak_db, 1))
+        ("DC offset", fixed(a.dc_offset, 5), fixed(b.dc_offset, 5))
+        ("clipped samples", "${a.clipped_samples}", "${b.clipped_samples}")
+        ("channel balance, dB", fixed(a.channel_balance_db, 1), fixed(b.channel_balance_db, 1))
+    ]
+    let out = ""
+    for (name, x, y) in rows { out.push("  ${pad_to(name, 20)}${pad_to(x, 10)}$y\n") }
+    out
+}
+
+priv fn pad_to(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// The curve table as aligned lines.
+pub fn curves_text() -> str {
+    let out = "name           turnover  at 10 kHz  label\nriaa           500 Hz    -13.7 dB   RIAA, from 1954\n"
+    for c in moroi.curves_78() {
+        let hz = "${fixed(c.turnover_hz, 0)} Hz"
+        let db = "${fixed(c.rolloff_db, 1)} dB"
+        out.push("${pad_to(c.name, 15)}${pad_to(hz, 10)}${pad_to(db, 11)}${c.label}\n")
+    }
+    out
 }
 
 pub fn main() -> u8 {

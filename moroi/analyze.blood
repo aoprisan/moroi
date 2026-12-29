@@ -69,17 +69,12 @@ pub fn analyze_mono(x: [f32], sample_rate: u32) -> Analysis fails { Error } {
     let rate = check_samples(x, sample_rate)?
     let left = detect_clicks(x, rate, CRACKLE_SIGMAS)
     // BS.1770 sums channel energies, so a silent right side makes this a one-channel programme.
-    let padded: Vec<f32> = Vec.with_capacity(2 * x.len())
-    for v in x {
-        padded.push(v)
-        padded.push(0.0)
-    }
     let (dc, _) = level_of(x)
     let report = Report {
         noise_floor_db: noise_floor_db(x, rate)
         dc_offset: dc
         clipped_samples: count_clipped(x)
-        ..grade(left, detect_hum(x, rate), audio.measure_lufs(padded, rate), x.len(), rate)
+        ..grade(left, detect_hum(x, rate), audio.measure_lufs(with_silence(x), rate), x.len(), rate)
     }
     Analysis { report, left: move left, right: [] }
 }
@@ -135,12 +130,12 @@ priv fn merge_clicks(a: [Click], b: [Click]) -> Vec<Click> {
     out
 }
 
-priv fn louder_hum(a: Option<Hum>, b: Option<Hum>) -> Option<Hum> {
+priv fn louder_hum(move a: Option<Hum>, move b: Option<Hum>) -> Option<Hum> {
     if a is .Some(x) {
-        if b is .Some(y) && y.level_db > x.level_db { return b }
-        return a
+        if b is .Some(y) && y.level_db > x.level_db { return move b }
+        return move a
     }
-    b
+    move b
 }
 
 /// Mean, and mean square about it.

@@ -1,0 +1,99 @@
+/// Zero-phase filters: hum notches and the rumble high-pass.
+///
+/// Each filter runs forwards and then backwards, so it changes levels but shifts nothing in time.
+/// That matters here because even a harmless phase shift would smear the music for nothing.
+namespace moroi
+
+/// Notch sharpness at the hum's fundamental: its frequency over the -3 dB width of one pass.
+pub type NotchQ = f64 where self >= 5.0 && self <= 80.0
+
+/// Rumble filter corner in Hz. `audio.sfx.Biquad` cannot go below 20.
+pub type RumbleHz = f64 where self >= 20.0 && self <= 200.0
+
+pub const NOTCH_Q: NotchQ = NotchQ(50.0)
+pub const RUMBLE_HZ: RumbleHz = RumbleHz(20.0)
+
+/// Notches out every harmonic listed in `hum`. All notches are equally wide in hertz (1 Hz at
+/// 50 Hz with the default Q), so high harmonics take no more music with them than the fundamental.
+pub fn dehum(x: [f32], rate: SampleRate, hum: Hum, q: NotchQ) -> Vec<f32> {
+    let r: u32 = rate
+    let sr = r.to_f64()
+    let qf: f64 = q
+    // A 1 Hz notch takes most of a second to settle. Continuing the hum past both ends lets it
+    // settle before the recording starts.
+    let ext = 2 * r.to_u64()
+    let y: Vec<f64> = Vec.filled(ext, 0.0)
+    for v in x { y.push(v.to_f64()) }
+    for _ in 0..ext { y.push(0.0) }
+    let fit = std.num.min(x.len(), ext)
+    for h in hum.harmonics {
+        let f = hum.freq * h.to_f64()
+        extend_sine(mut y, f / sr, ext, fit, 0, ext)
+        extend_sine(mut y, f / sr, ext + x.len() - fit, fit, ext + x.len(), ext)
+    }
+    for h in hum.harmonics {
+        let f = hum.freq * h.to_f64()
+        if f >= 0.45 * sr { continue }
+        for _ in 0..2 {
+            let bp = audio.sfx.biquad_bandpass(sr, f, qf * h.to_f64())
+            for v in mut y { v = v - bp.step(v) }
+            y.reverse()
+        }
+    }
+    middle(y, ext, x.len())
+}
+
+/// Measures the sine at `turns` cycles per sample in `y[at, at + n)` and adds its continuation to
+/// `y[to, to + count)`.
+priv fn extend_sine(mut y: Vec<f64>, turns: f64, at: u64, n: u64, to: u64, count: u64) {
+    let c: f64 = 0.0
+    let s: f64 = 0.0
+    for i in 0..n {
+        let w = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * (i.to_f64() + 0.5) / n.to_f64())
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * (at + i).to_f64()))
+        c += w * y[at + i] * cs
+        s += w * y[at + i] * sn
+    }
+    let scale = 4.0 / n.to_f64()
+    for i in to..to + count {
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * i.to_f64()))
+        y[i] = y[i] + scale * (c * cs + s * sn)
+    }
+}
+
+/// Removes the mean and everything well below `corner`: 24 dB per octave, and -6 dB at the corner.
+pub fn remove_rumble(x: [f32], rate: SampleRate, corner: RumbleHz) -> Vec<f32> {
+    let flat = remove_dc(x)
+    if flat.len() < 2 { return flat }
+    let r: u32 = rate
+    let n = flat.len()
+    // Point reflection about each end continues both level and slope while the filter settles.
+    let ext = std.num.min(n - 1, r.to_u64() / 5)
+    let y: Vec<f64> = Vec.with_capacity(n + 2 * ext)
+    let first = 2.0 * flat[0].to_f64()
+    let last = 2.0 * flat[n - 1].to_f64()
+    for i in 0..ext { y.push(first - flat[ext - i].to_f64()) }
+    for v in flat { y.push(v.to_f64()) }
+    for i in 0..ext { y.push(last - flat[n - 2 - i].to_f64()) }
+    for _ in 0..2 {
+        let hp = audio.sfx.biquad_highpass(r.to_f64(), corner, std.f64.sqrt(0.5))
+        for v in mut y { v = hp.step(v) }
+        y.reverse()
+    }
+    middle(y, ext, n)
+}
+
+/// Subtracts the mean.
+pub fn remove_dc(x: [f32]) -> Vec<f32> {
+    if x.len() == 0 { return [] }
+    let (mean, _) = level_of(x)
+    let out: Vec<f32> = Vec.with_capacity(x.len())
+    for v in x { out.push((v.to_f64() - mean).to_f32()) }
+    out
+}
+
+priv fn middle(y: [f64], from: u64, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in from..from + n { out.push(y[i].to_f32()) }
+    out
+}

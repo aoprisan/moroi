@@ -1,0 +1,131 @@
+/// The repair chain: undo a wrong curve, declick, dehum, remove rumble, apply the right curve.
+///
+/// Clicks go before the filters, which would smear them. The curve comes last so that its bass
+/// boost never sees DC or rumble.
+namespace moroi
+
+/// What `restore` should do.
+pub struct Settings {
+    /// Repair impulses of at least this many deviations.
+    pub declick: Option<Threshold>
+    /// Notch out mains hum, when some is found.
+    pub dehum: Option<NotchQ>
+    /// Remove DC and everything below this corner.
+    pub rumble: Option<RumbleHz>
+    /// The recording went through an RIAA preamplifier but should not have.
+    pub undo_riaa: bool = false
+    /// Playback curve to apply. Most transfers already have theirs.
+    pub curve: Option<Corners> = .None
+}
+
+/// Vinyl: a moderate click threshold.
+pub fn Settings.vinyl() -> Settings {
+    Settings { declick: .Some(Threshold(6.0)), dehum: .Some(NOTCH_Q), rumble: .Some(RUMBLE_HZ) }
+}
+
+/// Shellac: also repairs the weaker impulses that make up crackle.
+pub fn Settings.shellac() -> Settings {
+    Settings { declick: .Some(CRACKLE_SIGMAS), ..Settings.vinyl() }
+}
+
+/// Tape: only clear faults, since tape hardly clicks.
+pub fn Settings.tape() -> Settings {
+    Settings { declick: .Some(CLICK_SIGMAS), ..Settings.vinyl() }
+}
+
+/// Finds a preset by name: `vinyl`, `shellac` or `tape`.
+pub fn Settings.preset(name: str) -> Option<Settings> {
+    if name == "vinyl" { return .Some(Settings.vinyl()) }
+    if name == "shellac" { return .Some(Settings.shellac()) }
+    if name == "tape" { return .Some(Settings.tape()) }
+    .None
+}
+
+/// Restored audio and what was done to it.
+pub struct Restored {
+    /// In the layout of the input, with the same number of samples.
+    pub samples: Vec<f32>
+    /// Repaired impulses, over all channels.
+    pub clicks: u64
+    /// The hum that was removed.
+    pub hum_hz: Option<u32>
+    /// Level change applied to keep the true peak where it was, 0 or negative.
+    pub gain_db: f64
+}
+
+/// Repairs may move the true peak up by this much, in dB, before the level is lowered.
+pub const PEAK_MARGIN_DB: f64 = 0.1
+
+/// Restores an interleaved stereo buffer.
+pub fn restore(buf: audio.Buffer, s: Settings) -> Restored fails { Error } {
+    let rate = check_samples(buf.samples, buf.sample_rate)?
+    if buf.samples.len() % 2 != 0 { fail .OddLength }
+    let (l, clicks_l) = first_half(take_side(buf.samples, 0), rate, s)
+    let (r, clicks_r) = first_half(take_side(buf.samples, 1), rate, s)
+    // Both channels share one mains supply, so the channel with more hum decides for both.
+    let hum: Option<Hum> = if s.dehum is .Some(_) { louder_hum(detect_hum(l, rate), detect_hum(r, rate)) } else { .None }
+    let left = second_half(l, rate, s, hum)
+    let right = second_half(r, rate, s, hum)
+    let out: Vec<f32> = Vec.with_capacity(buf.samples.len())
+    for i in 0..left.len() {
+        out.push(left[i])
+        out.push(right[i])
+    }
+    let before = audio.measure_lufs(buf.samples, rate).true_peak_dbtp.to_f64()
+    let gain_db = hold_peak(mut out, before, audio.measure_lufs(out, rate).true_peak_dbtp.to_f64())
+    Restored { samples: move out, clicks: clicks_l + clicks_r, hum_hz: hum_number(hum), gain_db }
+}
+
+/// Restores a mono signal.
+pub fn restore_mono(x: [f32], sample_rate: u32, s: Settings) -> Restored fails { Error } {
+    let rate = check_samples(x, sample_rate)?
+    let (y, clicks) = first_half(x.to_vec(), rate, s)
+    let hum: Option<Hum> = if s.dehum is .Some(_) { detect_hum(y, rate) } else { .None }
+    let out = second_half(y, rate, s, hum)
+    let before = audio.measure_lufs(with_silence(x), rate).true_peak_dbtp.to_f64()
+    let gain_db = hold_peak(mut out, before, audio.measure_lufs(with_silence(out), rate).true_peak_dbtp.to_f64())
+    Restored { samples: move out, clicks, hum_hz: hum_number(hum), gain_db }
+}
+
+priv fn first_half(move x: Vec<f32>, rate: SampleRate, s: Settings) -> (Vec<f32>, u64) {
+    let y = if s.undo_riaa { equalize(x, rate, RIAA, .Recording) } else { move x }
+    if s.declick is .Some(k) {
+        let clicks = detect_clicks(y, rate, k)
+        return (repair_clicks(y, rate, clicks), clicks.len())
+    }
+    (move y, 0)
+}
+
+priv fn second_half(x: Vec<f32>, rate: SampleRate, s: Settings, hum: Option<Hum>) -> Vec<f32> {
+    let y = x.clone()
+    if s.dehum is .Some(q) && hum is .Some(h) { y = dehum(y, rate, h, q) }
+    if s.rumble is .Some(hz) { y = remove_rumble(y, rate, hz) }
+    if s.curve is .Some(c) { y = equalize(y, rate, c, .Playback) }
+    y
+}
+
+priv fn hum_number(h: Option<Hum>) -> Option<u32> {
+    if h is .Some(x) {
+        let hz: u32 = x.mains
+        return .Some(hz)
+    }
+    .None
+}
+
+/// Lowers `x` when its true peak `now` has risen above `before` by more than the margin.
+priv fn hold_peak(mut x: Vec<f32>, before: f64, now: f64) -> f64 {
+    if now <= before + PEAK_MARGIN_DB { return 0.0 }
+    let gain = std.f64.sqrt(db_power(before - now))
+    for v in mut x { v = (v.to_f64() * gain).to_f32() }
+    before - now
+}
+
+/// Interleaves a mono signal with a silent channel, so that `audio.measure_lufs` sees one channel.
+priv fn with_silence(x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(2 * x.len())
+    for v in x {
+        out.push(v)
+        out.push(0.0)
+    }
+    out
+}

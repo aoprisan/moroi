@@ -1,0 +1,159 @@
+/// Click repair by least-squares autoregressive interpolation.
+///
+/// The music around a click gives an AR model, and the replacement is the set of values that makes
+/// the model's prediction error across the gap as small as possible: one symmetric positive
+/// definite system per click.
+///
+/// Plain interpolation treats the damaged samples as missing. That does harm where the click is
+/// weak and the music hard to predict, such as just after a note onset, because the guess is then
+/// worse than the damage. So the damaged samples count too, as the music plus Gaussian noise of
+/// the click's own variance. A strong click makes that term vanish, which leaves the plain method.
+/// Reference: Godsill & Rayner, "Digital Audio Restoration", on AR interpolation and on additive
+/// models of clicks.
+namespace moroi
+
+/// The model is refitted on its own repair this many times.
+priv const REPAIR_SWEEPS: u64 = 3
+
+/// Rebuilds every click in one channel and leaves all other samples exactly as they were. Clicks
+/// that reach outside `x` are ignored.
+pub fn repair_clicks(x: [f32], rate: SampleRate, clicks: [Click]) -> Vec<f32> {
+    let y: Vec<f32> = x.to_vec()
+    let g = layout_of(x.len(), rate)
+    if g.n < 4 * g.order { return y }
+    let gaps = pad_clicks(clicks, g)
+    // A straight line keeps the click itself out of the first model.
+    for k in gaps { draw_line(mut y, k) }
+    for _ in 0..REPAIR_SWEEPS {
+        for k in gaps {
+            let from = k.start - std.num.min(k.start, g.hop)
+            let to = std.num.min(k.start + k.len + g.hop, g.n)
+            let a = ar_fit(y, from, to, g.order)
+            let weight = trust(x, y, from, to, k, a)
+            solve_gap(mut y, x, k, a, weight)
+        }
+    }
+    y
+}
+
+/// Widens each click a little, since its edges sink into the music, and joins those that touch.
+priv fn pad_clicks(clicks: [Click], g: Layout) -> Vec<Click> {
+    let pad = std.num.max(g.hop / 500, 1)
+    let out: Vec<Click> = Vec.with_capacity(clicks.len())
+    for c in clicks {
+        if c.len == 0 || c.start >= g.n || c.len > g.n - c.start { continue }
+        let start = c.start - std.num.min(c.start, pad)
+        let end = std.num.min(c.start + c.len + pad, g.n)
+        let last = out.len()
+        if last > 0 && start >= out[last - 1].start && start <= out[last - 1].start + out[last - 1].len {
+            let p = out[last - 1]
+            out[last - 1] = Click { start: p.start, len: std.num.max(end, p.start + p.len) - p.start, strength: p.strength }
+        } else {
+            out.push(Click { start, len: end - start, strength: c.strength })
+        }
+    }
+    out
+}
+
+priv fn draw_line(mut y: Vec<f32>, k: Click) {
+    let end = k.start + k.len
+    let left: f64 = if k.start > 0 { y[k.start - 1].to_f64() } else { 0.0 }
+    let right: f64 = if end < y.len() { y[end].to_f64() } else { 0.0 }
+    for i in 0..k.len {
+        let t = (i + 1).to_f64() / (k.len + 1).to_f64()
+        y[k.start + i] = (left + t * (right - left)).to_f32()
+    }
+}
+
+/// How far to believe the damaged samples of `k`: the variance of the prediction error around the
+/// click over the variance of the click itself, as the last repair `y` has it.
+priv fn trust(x: [f32], y: [f32], from: u64, to: u64, k: Click, a: [f64]) -> f64 {
+    let click: f64 = 0.0
+    for i in k.start..k.start + k.len {
+        let d = x[i].to_f64() - y[i].to_f64()
+        click += d * d
+    }
+    let error: f64 = 0.0
+    let count: u64 = 0
+    for i in (from + a.len())..to {
+        if i >= k.start && i < k.start + k.len + a.len() { continue }
+        let e = y[i].to_f64() - predict_forward(y, i, a)
+        error += e * e
+        count += 1
+    }
+    if count == 0 || !(click > 0.0) { return 0.0 }
+    (error / count.to_f64()) / (click / k.len.to_f64())
+}
+
+/// Minimises `sum e[n]^2 + weight * sum (y[i] - x[i])^2` over the samples of `k`, where `e[n] = sum b[j] y[n-j]`, `b[0] = 1` and
+/// `b[j] = -a[j-1]`. Every error that involves an unknown counts, except where the file ends. The
+/// normal matrix is banded, so a banded Cholesky factorisation solves it. Leaves `y` alone when
+/// there are too few equations.
+priv fn solve_gap(mut y: Vec<f32>, x: [f32], k: Click, a: [f64], weight: f64) {
+    let p = a.len()
+    let end = k.start + k.len
+    let band = std.num.min(p, k.len - 1)
+    let w = band + 1
+    let b: Vec<f64> = Vec.with_capacity(p + 1)
+    b.push(1.0)
+    for v in a { b.push(-v) }
+
+    // m[i * w + d] holds element (i, i - d).
+    let m: Vec<f64> = Vec.filled(k.len * w, 0.0)
+    let r: Vec<f64> = Vec.filled(k.len, 0.0)
+    for n in std.num.max(k.start, p)..std.num.min(end + p, y.len()) {
+        // The unknowns in e[n] are y[n - j] for j in lo..=hi.
+        let lo: u64 = if n >= end { n - end + 1 } else { 0 }
+        let hi = std.num.min(p, n - k.start)
+        let known: f64 = 0.0
+        for j in 0..lo { known += b[j] * y[n - j].to_f64() }
+        for j in (hi + 1)..(p + 1) { known += b[j] * y[n - j].to_f64() }
+        for j in lo..=hi {
+            let i = n - j - k.start
+            r[i] = r[i] - b[j] * known
+            for q in j..=hi { m[i * w + q - j] = m[i * w + q - j] + b[j] * b[q] }
+        }
+    }
+
+    for i in 0..k.len {
+        m[i * w] = m[i * w] + weight
+        r[i] = r[i] + weight * x[k.start + i].to_f64()
+    }
+
+    for i in 0..k.len {
+        for back in 0..=std.num.min(i, band) {
+            let d = std.num.min(i, band) - back
+            let c = i - d
+            let acc = m[i * w + d]
+            for t in 1..=band {
+                if d + t > band || t > c { break }
+                acc -= m[i * w + d + t] * m[c * w + t]
+            }
+            if d == 0 {
+                if !(acc > 1.0e-12) { return }
+                m[i * w] = std.f64.sqrt(acc)
+            } else {
+                m[i * w + d] = acc / m[c * w]
+            }
+        }
+    }
+    for i in 0..k.len {
+        let acc = r[i]
+        for d in 1..=band {
+            if d > i { break }
+            acc -= m[i * w + d] * r[i - d]
+        }
+        r[i] = acc / m[i * w]
+    }
+    for back in 0..k.len {
+        let i = k.len - 1 - back
+        let acc = r[i]
+        for d in 1..=band {
+            if i + d >= k.len { break }
+            acc -= m[(i + d) * w + d] * r[i + d]
+        }
+        r[i] = acc / m[i * w]
+    }
+    for v in r { if !(v.abs() <= MAX_SAMPLE.to_f64()) { return } }
+    for i in 0..k.len { y[k.start + i] = r[i].to_f32() }
+}

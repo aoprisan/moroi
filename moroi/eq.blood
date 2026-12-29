@@ -1,0 +1,188 @@
+/// Playback equalisation: RIAA, its inverse, and the curves used before it.
+///
+/// Records are cut with less bass and more treble than the music has, and playback undoes it. A
+/// curve is up to three corner frequencies. Below the turnover, playback boosts the bass by 6 dB
+/// per octave until the shelf; above the treble corner it cuts by 6 dB per octave.
+namespace moroi
+
+/// The corners of a curve.
+@derive(Copy, Eq, Show)
+pub struct Corners {
+    /// Where the bass boost stops, or 0 when the curve has no shelf.
+    pub shelf_hz: f64
+    /// Where the bass boost starts.
+    pub turnover_hz: f64
+    /// Where the treble cut starts, or 0 for flat treble.
+    pub treble_hz: f64
+}
+
+/// A label's curve as usually published: turnover, and treble cut at 10 kHz.
+pub struct Curve {
+    /// Short name for command lines.
+    pub name: str
+    pub label: str
+    pub turnover_hz: f64
+    /// Playback level at 10 kHz, 0 or negative.
+    pub rolloff_db: f64
+}
+
+/// RIAA (1954): time constants of 3180, 318 and 75 microseconds.
+pub const RIAA: Corners = Corners { shelf_hz: 50.0487, turnover_hz: 500.487, treble_hz: 2122.07 }
+
+/// A boost without a shelf would raise rumble and DC without limit, so it stops here.
+priv const BASS_LIMIT_HZ: f64 = 20.0
+
+/// Curves from before 1955, from IASA TC-04, "Guidelines on the Production and Preservation of
+/// Digital Audio Objects", section 5.2.6. They are starting points: labels were inconsistent, and
+/// other sources differ by a few dB. Rows given only as a range are left out. The two ffrr curves
+/// had a gentler 3 dB per octave slope, which a 6 dB corner through the same point only
+/// approximates.
+pub fn curves_78() -> Vec<Curve> {
+    [
+        Curve { name: "early-78", label: "Early 78s, to the mid-1930s", turnover_hz: 500.0, rolloff_db: 0.0 }
+        Curve { name: "emi-1931", label: "EMI, 1931", turnover_hz: 250.0, rolloff_db: 0.0 }
+        Curve { name: "hmv-1931", label: "HMV, 1931", turnover_hz: 250.0, rolloff_db: 0.0 }
+        Curve { name: "columbia-1925", label: "Columbia, 1925", turnover_hz: 200.0, rolloff_db: -7.0 }
+        Curve { name: "columbia-1938", label: "Columbia, 1938", turnover_hz: 300.0, rolloff_db: -16.0 }
+        Curve { name: "victor-1938", label: "Victor, 1938-47", turnover_hz: 500.0, rolloff_db: -7.0 }
+        Curve { name: "victor-1947", label: "Victor, 1947-52", turnover_hz: 500.0, rolloff_db: -12.0 }
+        Curve { name: "decca-1934", label: "Decca, 1934", turnover_hz: 400.0, rolloff_db: -12.0 }
+        Curve { name: "capitol-1942", label: "Capitol, 1942", turnover_hz: 400.0, rolloff_db: -12.0 }
+        Curve { name: "mercury", label: "Mercury", turnover_hz: 400.0, rolloff_db: -12.0 }
+        Curve { name: "mgm", label: "MGM", turnover_hz: 500.0, rolloff_db: -12.0 }
+        Curve { name: "decca-ffrr", label: "Decca ffrr, 1949", turnover_hz: 250.0, rolloff_db: -5.0 }
+        Curve { name: "london-ffrr", label: "London ffrr, 1949", turnover_hz: 250.0, rolloff_db: -5.0 }
+    ]
+}
+
+/// The curve's corners. A one-pole cut of `d` dB at 10 kHz has its corner where
+/// `1 + (10000 / f)^2 = 10^(d / 10)`.
+pub fn Curve.corners(c: Curve) -> Corners {
+    let excess = db_power(-c.rolloff_db) - 1.0
+    let treble = if excess > 0.0 { 10_000.0 / std.f64.sqrt(excess) } else { 0.0 }
+    Corners { shelf_hz: 0.0, turnover_hz: c.turnover_hz, treble_hz: treble }
+}
+
+/// Finds a curve by name: `riaa`, or one of `curves_78`.
+pub fn find_curve(name: str) -> Option<Corners> {
+    if name == "riaa" { return .Some(RIAA) }
+    for c in curves_78() {
+        if c.name == name { return .Some(c.corners()) }
+    }
+    .None
+}
+
+/// Which way to run a curve.
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    /// Undo the cutting curve, as a phono preamplifier does.
+    Playback
+    /// Apply the cutting curve. Undoes a playback curve that should not have been used.
+    Recording
+}
+
+/// Applies a curve, with 0 dB at 1 kHz. The two directions cancel to rounding error.
+pub fn equalize(x: [f32], rate: SampleRate, c: Corners, dir: Direction) -> Vec<f32> {
+    let r: u32 = rate
+    let sr = r.to_f64()
+    let shelf = one_pole(if c.shelf_hz > 0.0 { c.shelf_hz } else { BASS_LIMIT_HZ }, sr)
+    let turn = one_pole(c.turnover_hz, sr)
+    let treble = one_pole(c.treble_hz, sr)
+    let at_1k = shelf.gain(1000.0 / sr) / turn.gain(1000.0 / sr) * treble.gain(1000.0 / sr)
+    let forward = dir is .Playback
+    let scale = if forward { 1.0 / at_1k } else { at_1k }
+    let out: Vec<f32> = Vec.with_capacity(x.len())
+    for v in x {
+        let y = v.to_f64() * scale
+        y = if forward {
+            treble.lowpass(turn.unlowpass(shelf.lowpass(y)))
+        } else {
+            shelf.unlowpass(turn.lowpass(treble.unlowpass(y)))
+        }
+        out.push(y.to_f32())
+    }
+    out
+}
+
+/// A digital match of the analogue low-pass `1 / (1 + s / w0)`:
+/// `g (1 - z q1) (1 - z q2) / (1 - z p)`. Its inverse is just as stable, which lets the same
+/// section boost or cut.
+@derive(Copy)
+priv struct OnePole {
+    g: f64
+    q_sum: f64
+    q_product: f64
+    p: f64
+    x1: f64 = 0.0
+    x2: f64 = 0.0
+    y1: f64 = 0.0
+    y2: f64 = 0.0
+}
+
+/// Where the match is exact, as fractions of the sample rate, besides DC. Chosen by search for the
+/// smallest worst error: 0.15 dB up to 20 kHz for corners from 20 Hz to 6.4 kHz at 44.1 to 96 kHz.
+priv const MATCH_AT: [f64; 3] = [0.11, 0.33, 0.43]
+
+/// The bilinear transform would be several dB off near the top of the band, so this matches the
+/// magnitude instead. With `u = sin^2(w / 2)` the section has
+/// `|H|^2 = (1 + b1 u + b2 u^2) / (1 + a u)`, which three frequencies turn into linear equations:
+/// `b1 u + b2 u^2 - h a u = h - 1`. Dividing by `u` and subtracting them pairwise removes `b1`.
+priv fn one_pole(corner: f64, sr: f64) -> OnePole {
+    if !(corner > 0.0) { return OnePole { g: 1.0, q_sum: 0.0, q_product: 0.0, p: 0.0 } }
+    let (u1, h1) = match_point(MATCH_AT[0], corner / sr)
+    let (u2, h2) = match_point(MATCH_AT[1], corner / sr)
+    let (u3, h3) = match_point(MATCH_AT[2], corner / sr)
+    let r1 = (h1 - 1.0) / u1
+    let r2 = (h2 - 1.0) / u2 - r1
+    let r3 = (h3 - 1.0) / u3 - r1
+    let det = (u2 - u1) * (h1 - h3) - (u3 - u1) * (h1 - h2)
+    let b2 = (r2 * (h1 - h3) - r3 * (h1 - h2)) / det
+    let a = ((u2 - u1) * r3 - (u3 - u1) * r2) / det
+    let b1 = r1 - b2 * u1 + h1 * a
+    // The numerator factors into (1 + c1 u) (1 + c2 u).
+    let root = std.f64.sqrt(std.f64.max(b1 * b1 - 4.0 * b2, 0.0))
+    let q1 = pole_of(0.5 * (b1 + root))
+    let q2 = pole_of(0.5 * (b1 - root))
+    let p = pole_of(a)
+    OnePole { g: (1.0 - p) / ((1.0 - q1) * (1.0 - q2)), q_sum: q1 + q2, q_product: q1 * q2, p }
+}
+
+priv fn match_point(f: f64, corner: f64) -> (f64, f64) {
+    let s = std.f64.sin(std.f64.PI * f)
+    (s * s, 1.0 / (1.0 + f * f / (corner * corner)))
+}
+
+/// Solves `4 p / (1 - p)^2 = c` for the root inside the unit circle.
+priv fn pole_of(c: f64) -> f64 {
+    if c.abs() < 1.0e-12 { return 0.0 }
+    let t = 1.0 + 2.0 / c
+    t - std.f64.copysign(std.f64.sqrt(std.f64.max(t * t - 1.0, 0.0)), t)
+}
+
+/// Magnitude at `turns` cycles per sample.
+priv fn OnePole.gain(s: OnePole, turns: f64) -> f64 {
+    let (s1, c1) = std.f64.sin_cos(std.f64.TAU * turns)
+    let (s2, c2) = std.f64.sin_cos(2.0 * std.f64.TAU * turns)
+    let re = 1.0 - s.q_sum * c1 + s.q_product * c2
+    let im = s.q_sum * s1 - s.q_product * s2
+    s.g * std.f64.sqrt((re * re + im * im) / (1.0 - 2.0 * s.p * c1 + s.p * s.p))
+}
+
+priv fn OnePole.lowpass(mut s: OnePole, x: f64) -> f64 {
+    let y = s.g * (x - s.q_sum * s.x1 + s.q_product * s.x2) + s.p * s.y1
+    s.shift(x, y)
+    y
+}
+
+priv fn OnePole.unlowpass(mut s: OnePole, x: f64) -> f64 {
+    let y = (x - s.p * s.x1) / s.g + s.q_sum * s.y1 - s.q_product * s.y2
+    s.shift(x, y)
+    y
+}
+
+priv fn OnePole.shift(mut s: OnePole, x: f64, y: f64) {
+    s.x2 = s.x1
+    s.x1 = x
+    s.y2 = s.y1
+    s.y1 = y
+}
