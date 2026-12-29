@@ -568,3 +568,104 @@ test "a stronger repair finds more, and off finds nothing" {
     for name in ["off", "gentle", "normal", "strong"] { assert Strength.named(name) is .Some(_) }
     assert Strength.named("") is .None
 }
+
+/// `x` as a recorder with this ceiling would have it.
+priv fn fx_clip(x: [f32], ceiling: f32) -> Vec<f32> {
+    let out = x.to_vec()
+    for v in mut out { v = std.f32.clamp(v, -ceiling, ceiling) }
+    out
+}
+
+/// By how much repair brings `quiet`, cut off at `part` of its peak, closer to what it was, in dB.
+/// It is made louder first, so that full scale is what cuts it.
+priv fn check_declip(name: str, quiet: [f32], part: f32) -> f64 {
+    let top: f32 = 0.0
+    for v in quiet { top = std.f32.max(top, v.abs()) }
+    let clean = quiet.to_vec()
+    for v in mut clean { v = v / (top * part) }
+    let x = fx_clip(clean, 1.0)
+    let tops = find_clipped(x, FS_OK)
+    let y = repair_clipped(x, FS_OK, tops)
+    let inside: Vec<bool> = Vec.filled(x.len(), false)
+    for t in tops { for i in t.start..t.start + t.len { inside[i] = true } }
+    for i in 0..x.len() {
+        assert y[i].abs() >= x[i].abs()
+        assert inside[i] || y[i] == x[i]
+    }
+    let was = snr(clean, x)
+    let now = snr(clean, y)
+    let _ = dbg("declip $name x$part: ${tops.len()} peaks, $was -> $now dB")
+    now - was
+}
+
+test "rebuilt peaks are closer to the music" {
+    for seed in [3u64, 11, 77] {
+        let clean = fx_music(144_000, seed)
+        for (part, gain) in [(0.9f32, 6.0f64), (0.8, 10.0), (0.7, 6.0), (0.5, 5.0)] { assert check_declip("music $seed", clean, part) > gain }
+    }
+}
+
+test "rebuilt peaks do brass and a sweep no harm" {
+    // Their peaks have corners, or are longer than the model.
+    let brass = fx_brass(144_000, 5)
+    for part in [0.9f32, 0.8, 0.7, 0.5] { assert check_declip("brass", brass, part) >= 0.0 }
+    assert check_declip("sweep", fx_sweep(144_000, 0.3), 0.8) > 2.0
+}
+
+test "only flat tops are clipped peaks" {
+    for x in [fx_music(96_000, 3), fx_pink(96_000, 0.05, 1), fx_white(96_000, 0.1, 2), fx_brass(96_000, 5), Vec.filled(9_600, 0.0f32), Vec.filled(9_600, 1.0f32)] {
+        assert find_clipped(x, FS_OK).len() == 0
+    }
+    // Two of them, and one on the lower side.
+    let x = tone(4_800, 440.0, 0.5)
+    for i in 100..104 { x[i] = 1.0 }
+    for i in 200..203 { x[i] = -1.0 }
+    x[300] = 1.0
+    x[301] = 1.0
+    let found = find_clipped(x, FS_OK)
+    assert found.len() == 2 && found[0].start == 100 && found[0].len == 4 && found[1].start == 200 && found[1].strength == -1.0
+    // At the very ends, and with places that are not in the recording.
+    let y = Vec.filled(4_800, 0.0f32)
+    for i in 0..4u64 {
+        y[i] = 1.0
+        y[4_799 - i] = 1.0
+    }
+    let ends = find_clipped(y, FS_OK)
+    assert ends.len() == 2
+    ends.push(Click { start: 4_799, len: 9, strength: 1.0 })
+    ends.push(Click { start: std.u64.MAX, len: 1, strength: 1.0 })
+    for v in repair_clipped(y, FS_OK, ends) { assert v.is_finite() }
+    assert repair_clipped([1.0f32, 1.0, 1.0], FS_OK, find_clipped([1.0f32, 1.0, 1.0], FS_OK)).len() == 3
+}
+
+test "a ceiling below full scale counts once enough peaks touch it" {
+    let clean = fx_music(144_000, 3)
+    let x = fx_clip(clean, 0.2)
+    let tops = find_clipped(x, FS_OK)
+    assert tops.len() > 50
+    assert snr(clean, repair_clipped(x, FS_OK, tops)) > snr(clean, x) + 5.0
+    // Four of them can be chance.
+    let y = tone(4_800, 440.0, 0.3)
+    for k in 1..=4u64 { for i in 0..4u64 { y[k * 900 + i] = 0.5 } }
+    assert find_clipped(y, FS_OK).len() == 0
+    for i in 0..4u64 { y[4_600 + i] = 0.5 }
+    assert find_clipped(y, FS_OK).len() == 5
+}
+
+test "restore rebuilds peaks only when asked, and keeps the level in bounds" {
+    let clean = fx_music(144_000, 3)
+    for v in mut clean { v = v * 4.0f32 }
+    let x = fx_clip(clean, 1.0)
+    let s = Settings.vinyl()
+    assert restore_mono(x, FS, s)?.peaks == 0
+    s.declip = true
+    let out = restore_mono(x, FS, s)?
+    assert out.peaks > 50 && out.gain_db < -0.5
+    assert true_peak(out.samples, true, FS_OK) <= true_peak(x, true, FS_OK) + PEAK_MARGIN_DB + 0.05
+    // As loud as before, it is closer to the music than what came in.
+    let loud = out.samples.clone()
+    let gain = std.f64.sqrt(db_power(out.gain_db))
+    for v in mut loud { v = (v.to_f64() / gain).to_f32() }
+    let _ = dbg("restore: ${out.peaks} peaks, level ${out.gain_db} dB, ${snr(clean, x)} -> ${snr(clean, loud)} dB")
+    assert snr(clean, loud) > snr(clean, x) + 3.0
+}

@@ -1,13 +1,16 @@
-/// The repair chain: undo a wrong curve, declick, decrackle, dehum, remove rumble, denoise,
+/// The repair chain: rebuild clipped peaks, undo a wrong curve, declick, decrackle, dehum, remove rumble, denoise,
 /// correct the speed, apply the right curve.
 ///
-/// Clicks go before everything that would smear them. Hum and hiss go before the speed correction,
+/// Clipping happened last, in the recorder, so it goes first. Clicks go before everything that would smear them. Hum and hiss go before the speed correction,
 /// which would make steady noise wobble. The curve comes last so that its bass boost never sees DC
 /// or rumble.
 namespace moroi
 
 /// What `restore` should do.
 pub struct Settings {
+    /// Rebuild peaks that the recorder cut off. Off in every preset, because the whole recording gets quieter to make
+    /// room for them.
+    pub declip: bool = false
     /// Repair impulses of at least this many deviations.
     pub declick: Option<Threshold>
     /// Then repair the weaker impulses, down to this many deviations.
@@ -89,14 +92,16 @@ priv fn scaled(from: Option<Threshold>, much: Strength) -> Option<Threshold> {
     }
 }
 
-/// The parts of a restoration, for showing progress. The first two repeat for each channel.
+/// The parts of a restoration, for showing progress. `Clicks` and `Crackle` repeat for each channel.
 @derive(Copy, Eq, Show)
-pub enum Stage { Clicks, Crackle, Listening, Filters, Finishing }
+pub enum Stage { Peaks, Clicks, Crackle, Listening, Filters, Finishing }
 
 /// Restored audio and what was done to it.
 pub struct Restored {
     /// In the layout of the input, with the same number of samples.
     pub samples: Vec<f32>
+    /// Rebuilt peaks, over all channels.
+    pub peaks: u64
     /// Repaired impulses, over all channels.
     pub clicks: u64
     /// Repaired crackle impulses, over all channels.
@@ -140,6 +145,15 @@ pub fn restore_mono_watched(x: [f32], sample_rate: u32, s: Settings, on_stage: S
 
 /// `sides` holds the channels of `input`, one or two.
 priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
+    let peaks: u64 = 0
+    if s.declip {
+        on_stage(.Peaks)
+        for c in 0..sides.len() {
+            let tops = find_clipped(sides[c], rate)
+            peaks += tops.len()
+            sides[c] = repair_clipped(sides[c], rate, tops)
+        }
+    }
     let clicks: u64 = 0
     let crackles: u64 = 0
     for c in 0..sides.len() {
@@ -191,7 +205,7 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
     let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[1]) }
     let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))
     let wow_percent: Option<f64> = if map is .Some(m) { .Some(m.peak_percent) } else { .None }
-    Restored { samples: move out, clicks, crackles, hum_hz: hum_number(hum), denoised, wow_percent, gain_db }
+    Restored { samples: move out, peaks, clicks, crackles, hum_hz: hum_number(hum), denoised, wow_percent, gain_db }
 }
 
 /// What the repairs took out of `input` to give `output`, both in the same layout: clicks, hum, rumble and hiss. Music

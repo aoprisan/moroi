@@ -32,6 +32,8 @@ pub struct Order {
     pub clicks: Option<str>
     pub curve: Option<str>
     pub undo_riaa: bool
+    /// Whether to rebuild clipped peaks.
+    pub declip: bool = false
     pub denoise: Option<f64>
     pub reference: Option<f64>
 }
@@ -105,6 +107,7 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
         s.set_clicks(moroi.Strength.named(name) ?? { fail refuse(422, "clicks", "the repair of clicks must be off, gentle, normal or strong") })
     }
     s.undo_riaa = o.undo_riaa
+    s.declip = o.declip
     if o.curve is .Some(name) {
         s.curve = .Some(moroi.find_curve(name) ?? { fail refuse(422, "curve", "there is no playback curve of that name") })
     }

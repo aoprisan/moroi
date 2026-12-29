@@ -29,10 +29,10 @@ pub struct Page {
 
 /// The fields of the form, as typed, so that a refused form can show them again.
 @derive(std.Json)
-pub struct Choices { preset: str, clicks: str, format: str, curve: str, undo: bool, denoise: str, reference: str }
+pub struct Choices { preset: str, clicks: str, format: str, curve: str, undo: bool, declip: bool, denoise: str, reference: str }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, denoise: "", reference: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "" } }
 }
 
 @derive(std.Json)
@@ -199,6 +199,7 @@ priv fn choices_of(input: dreyri.Input) -> Choices {
         format: input.get("format")
         curve: input.get("curve")
         undo: input.get("undo") != ""
+        declip: input.get("declip") != ""
         denoise: input.get("denoise")
         reference: input.get("reference").trim().clone()
     }
@@ -212,6 +213,7 @@ priv fn choices_from(o: Order) -> Choices {
         format: o.format.clone()
         curve: if o.curve is .Some(name) { name.clone() } else { "" }
         undo: o.undo_riaa
+        declip: o.declip
         denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
     }
@@ -229,6 +231,7 @@ priv fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         format: c.format.clone()
         curve: if c.curve == "" { .None } else { .Some(c.curve.clone()) }
         undo_riaa: c.undo
+        declip: c.declip
         denoise: number("the hiss reduction", c.denoise)?
         reference: number("the steady tone", c.reference)?
     }
@@ -301,6 +304,10 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             }
         }
         v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage.")
+        v.el("label", [("class", "check")]) { mut v =>
+            v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
+            v.leaf("span", [], "Rebuild peaks that were recorded too loud. The result gets quieter.")
+        }
         // It would close at the next update otherwise, and hide what was refused.
         let more = c.format != "flac" || c.curve != "" || c.undo || c.reference != ""
         v.el("details", mark(more, "open", [])) { mut v =>
@@ -383,6 +390,10 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     }
                     if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
                     v.leaf("p", [("id", "summary")], "${asked(m.order)}${sentence(o.summary)}")
+                    // A few are the peaks of clicks, or music that just reaches the top.
+                    if o.before.clipped_samples >= 100 && m.order is .Some(asked_for) && !asked_for.declip {
+                        v.leaf("p", [("id", "clipped")], "This was recorded too loud: ${o.before.clipped_samples} samples are cut off. “Try other settings” can rebuild the peaks.")
+                    }
                     v.el("div", [("class", "actions")]) { mut v =>
                         v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${megabytes(job.output_size)})")
                         v.link([("class", "button plain")], "/jobs/${job.id}/again", "Try other settings")
@@ -574,6 +585,7 @@ summary { width: fit-content; padding: .6rem 0; font-weight: 600; color: var(--m
 .options { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; align-items: end; padding: .75rem 0 .5rem; }
 .options div > label { display: block; margin-bottom: .4rem; font-size: .9375rem; font-weight: 600; }
 .check { display: flex; gap: .7rem; align-items: center; min-height: 2.9rem; }
+.check input { flex: none; }
 select, input[type=number] { width: 100%; height: 2.9rem; padding: 0 .85rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--field); color: inherit; font: inherit; }
 select:hover, input[type=number]:hover { border-color: var(--mark); }
 ::placeholder { color: var(--soft); opacity: 1; }
@@ -614,6 +626,7 @@ figcaption .before::before { background: var(--coral); }
 .versions label:hover span { background: #ffffff1f; }
 .versions :checked + span { background: #fff; color: #12142b; }
 .versions :focus-visible + span { outline: 3px solid #fff; outline-offset: 3px; }
+#clipped { margin-top: .75rem; }
 .deck .hint { margin: -.5rem 0 1.5rem; font-size: .9375rem; }
 audio { display: none; width: 100%; height: 3.25rem; color-scheme: light; }
 .player:has([value=input]:checked) #audio-input, .player:has([value=output]:checked) #audio-output, .player:has([value=removed]:checked) #audio-removed { display: block; }

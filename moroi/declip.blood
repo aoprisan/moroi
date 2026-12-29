@@ -1,0 +1,94 @@
+/// Rebuilds peaks that an overloaded recorder cut off.
+///
+/// A clipped peak is a run of samples stuck at one level, the ceiling. What was there is unknown, except that it
+/// reached at least the ceiling. So each run gets the values that fit the music around it best, from the same
+/// autoregressive model that repairs clicks, and never falls below the ceiling.
+///
+/// The model alone overshoots where a peak has a corner, as in brass. A rounded peak stays under the lines that go on
+/// from its two flanks, so nothing is rebuilt above those.
+///
+/// Known limits: peaks that were cut and then filtered or compressed with loss are no longer flat, and stay as they are.
+/// Under heavy overload the model learns from damaged music too, and rebuilds less than there was.
+/// Reference: Godsill & Rayner, "Digital Audio Restoration", on AR interpolation; the bounds are ours.
+namespace moroi
+
+/// Samples this close below the ceiling count as stuck: about 1.5 steps of 16 bits, for dither.
+priv const FLAT: f64 = 4.6e-5
+/// Shorter runs also happen at an ordinary peak.
+priv const FLAT_RUN: u64 = 3
+/// Runs that prove a ceiling below full scale, as when the level was lowered after the overload.
+priv const FLAT_TOPS: u64 = 5
+/// The quietest ceiling to look for. Below it a held level is silence or a fault of another kind.
+priv const LOWEST_CEILING: f64 = 0.01
+/// The model is refitted on its own repair this many times. It starts from flattened music, so it takes more rounds
+/// than a click.
+priv const DECLIP_SWEEPS: u64 = 6
+
+/// Finds the flat tops of one channel, in time order. `strength` is the ceiling, negative for the lower side.
+pub fn find_clipped(x: [f32], rate: SampleRate) -> Vec<Click> {
+    let g = layout_of(x.len(), rate)
+    let up = flat_tops(x, 1.0, g)
+    let down = flat_tops(x, -1.0, g)
+    let out: Vec<Click> = Vec.with_capacity(up.len() + down.len())
+    let j: u64 = 0
+    for c in up {
+        while j < down.len() && down[j].start < c.start {
+            out.push(down[j])
+            j += 1
+        }
+        out.push(c)
+    }
+    while j < down.len() {
+        out.push(down[j])
+        j += 1
+    }
+    out
+}
+
+priv fn flat_tops(x: [f32], side: f64, g: Layout) -> Vec<Click> {
+    let top: f64 = 0.0
+    for v in x { top = std.f64.max(top, side * v.to_f64()) }
+    if top < LOWEST_CEILING { return [] }
+    let out: Vec<Click> = []
+    let i: u64 = 0
+    while i < x.len() {
+        let start = i
+        while i < x.len() && side * x[i].to_f64() >= top - FLAT { i += 1 }
+        if i - start >= FLAT_RUN && i - start <= g.max_len { out.push(Click { start, len: i - start, strength: side * top }) }
+        if i == start { i += 1 }
+    }
+    if top < CLIP_LEVEL.to_f64() && out.len() < FLAT_TOPS { return [] }
+    out
+}
+
+/// Rebuilds every flat top in one channel and leaves all other samples exactly as they were. The result can go beyond
+/// full scale. `tops` come from `find_clipped` for the same `x`; those that reach outside it are ignored.
+pub fn repair_clipped(x: [f32], rate: SampleRate, tops: [Click]) -> Vec<f32> {
+    let y: Vec<f32> = x.to_vec()
+    let g = layout_of(x.len(), rate)
+    if g.n < 4 * g.order { return y }
+    for _ in 0..DECLIP_SWEEPS {
+        let near = Local { block: std.u64.MAX, from: 0, a: [], energy: [] }
+        for k in tops {
+            if k.len == 0 || k.start >= g.n || k.len > g.n - k.start { continue }
+            let block = (k.start + k.len / 2) / (g.hop / 2)
+            if block != near.block { near = local_model(y, block, g) }
+            solve_gap(mut y, x, k, near.a, 0.0)
+            keep_between(mut y, x, k)
+        }
+    }
+    y
+}
+
+/// Holds a rebuilt peak between the ceiling and the lines that continue the slope on either side of it.
+priv fn keep_between(mut y: Vec<f32>, x: [f32], k: Click) {
+    let end = k.start + k.len
+    let side: f64 = if k.strength < 0.0 { -1.0 } else { 1.0 }
+    let rise = if k.start >= 2 { std.f64.max(side * (x[k.start - 1].to_f64() - x[k.start - 2].to_f64()), 0.0) } else { 0.0 }
+    let fall = if end + 1 < x.len() { std.f64.max(side * (x[end].to_f64() - x[end + 1].to_f64()), 0.0) } else { 0.0 }
+    for i in k.start..end {
+        let least = side * x[i].to_f64()
+        let room = std.f64.min(rise * (i - k.start + 1).to_f64(), fall * (end - i).to_f64())
+        y[i] = (side * std.f64.clamp(side * y[i].to_f64(), least, least + room)).to_f32()
+    }
+}

@@ -79,21 +79,25 @@ Scripts can use the JSON interface described at the top of `moroi-server/web.blo
 
 In this order:
 
-1. `--undo-riaa` takes off an RIAA curve that a phono preamplifier should not have applied.
-2. **Declick** replaces each detected impulse by least-squares autoregressive interpolation. The
+1. `--declip` rebuilds peaks that an overloaded recorder cut off: runs of three or more samples stuck at the
+   highest level get the values that fit the music around them, and never less than was recorded. The result
+   gets quieter, to make room. It helps most with light overload. Peaks that were cut and then saved as MP3
+   or filtered are no longer flat, and stay as they are.
+2. `--undo-riaa` takes off an RIAA curve that a phono preamplifier should not have applied.
+3. **Declick** replaces each detected impulse by least-squares autoregressive interpolation. The
    damaged samples keep a say in proportion to how weak the click is. On the test signals this beats
    `audio.declick`, so `moroi` uses its own; the comparison is in `moroi/restore_tests.blood`.
-3. **Decrackle** (`shellac` preset) does the same for dense, weak impulses, in two rounds.
-4. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
-5. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
-6. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. Point `--noise-sample
+4. **Decrackle** (`shellac` preset) does the same for dense, weak impulses, in two rounds.
+5. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
+6. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
+7. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. Point `--noise-sample
    FROM-TO` at a stretch without music if there is one: an estimate from the music itself runs high, and
    on a recording with hardly any hiss it does more harm than good.
-7. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
+8. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
    made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
    pilot tone works far better than 50 Hz hum, which can only follow slow wow.
-8. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+9. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
 
 | Preset | Repairs impulses from |
 |---|---|
@@ -104,7 +108,7 @@ In this order:
 On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
 
-Denoising and speed correction are off in every preset. The level is lowered only when a repair would raise the
+Rebuilding peaks, denoising and speed correction are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
 to write over its input.
 
