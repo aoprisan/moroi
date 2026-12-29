@@ -130,6 +130,11 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
     show(dir, id, "Measuring the result", 92, began)
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
+    let taken = moroi_cli.removed_track(before, after, settings, repairs) catch { e => fail unusable(e) }
+    if taken is .Some(gone) {
+        let sound = moroi_cli.encode(gone, .Flac) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "removed"), sound) catch { e => fail storage_fault(e) }
+    }
     let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)) }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }

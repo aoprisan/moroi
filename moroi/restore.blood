@@ -164,6 +164,27 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
     Restored { samples: move out, clicks, crackles, hum_hz: hum_number(hum), denoised, wow_percent, gain_db }
 }
 
+/// What the repairs took out of `input` to give `output`, both in the same layout: clicks, hum, rumble and hiss. Music
+/// in it means that a repair was too strong. A playback curve and a change of level, `gain_db`, aren't repairs, so
+/// they don't show, and neither does DC. It says nothing about a recording whose speed was corrected, because the
+/// two no longer line up.
+pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64) -> Vec<f32> fails { Error } {
+    let rate = check_samples(input, sample_rate)?
+    if output.len() != input.len() || (stereo && input.len() % 2 != 0) { fail .OddLength }
+    let gain = std.f64.sqrt(db_power(gain_db))
+    let sides: Vec<Vec<f32>> = if stereo { [take_side(input, 0), take_side(input, 1)] } else { [input.to_vec()] }
+    let step = sides.len()
+    for c in 0..step {
+        // The curves are linear, so what they did to the music cancels out.
+        if s.undo_riaa { sides[c] = equalize(sides[c], rate, RIAA, .Recording) }
+        if s.curve is .Some(curve) { sides[c] = equalize(sides[c], rate, curve, .Playback) }
+        let gone: Vec<f32> = Vec.with_capacity(sides[c].len())
+        for i in 0..sides[c].len() { gone.push((sides[c][i].to_f64() - output[i * step + c].to_f64() / gain).to_f32()) }
+        sides[c] = remove_dc(gone)
+    }
+    if stereo { interleave(sides[0], sides[1]) } else { sides[0].clone() }
+}
+
 priv fn noise_of(x: [f32], rate: SampleRate, span: Option<Span>) -> Option<NoiseProfile> fails { Error } {
     if span is .Some(p) {
         let r: u32 = rate

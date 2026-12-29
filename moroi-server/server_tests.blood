@@ -85,6 +85,14 @@ test "a recording goes through upload, restoration and download" {
             // dreyri sends the file itself; its own tests cover that.
             assert file.status == 200 && file.header("content-type") == .Some("audio/wav")
             assert (file.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ restored.wav\"")
+            let gone = http.call_exchange(http.TestReq.get("/api/jobs/$id/removed"))
+            assert s.removed && gone.content_type() == .Some("audio/flac")
+            assert (gone.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ removed.flac\"")
+            assert moroi_cli.decode(std.sys.Fs.read(path_of(l.dir, id, "removed"))?)?.samples.len() == 22_050
+            // Nothing to hear when the speed was corrected, and in jobs of older versions.
+            std.sys.Fs.remove(path_of(l.dir, id, "removed"))?
+            assert http.call_exchange(http.TestReq.get("/api/jobs/$id/removed")).status == 404
+            assert !http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<Status>()?.removed
             let made = std.sys.Fs.read(path_of(l.dir, id, "output"))?
             assert made.len() == s.output_size && moroi_cli.decode(made)?.samples.len() == 22_050
 
@@ -145,7 +153,7 @@ test "the server holds only so many jobs and bytes" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = Limits { max_stored: 3_000, ..fx_limits(tmp.path()) }
         let _ = create(l, fx_order(600))?
-        assert (try create(l, fx_order(401))) is .Err(e) && e.code == "full"
+        assert (try create(l, fx_order(151))) is .Err(e) && e.code == "full"
         let _ = create(l, fx_order(1))?
         let _ = create(l, fx_order(1))?
         assert (try create(l, fx_order(1))) is .Err(e) && e.code == "busy"
@@ -261,7 +269,7 @@ test "the page takes a recording, follows it and shows the result" {
         work(l.dir, m.id, l.max_upload)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         let html = fx_html(m)
-        assert html.contains("href=\"/api/jobs/${m.id}/output\"") && html.contains("src=\"/api/jobs/${m.id}/input\"") && html.contains("Clicks per minute") && html.contains("<path class=\"after\"")
+        assert html.contains("href=\"/api/jobs/${m.id}/output\"") && html.contains("src=\"/api/jobs/${m.id}/input\"") && html.contains("src=\"/api/jobs/${m.id}/removed\"") && html.contains("Clicks per minute") && html.contains("<path class=\"after\"")
         assert html.contains("&lt;b&gt;Side") && !html.contains("<b>Side")
 
         // Another tab opens the job by its address.

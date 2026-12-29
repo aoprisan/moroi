@@ -73,8 +73,9 @@ def restores(page, data, fixtures):
 
 
 def plays(page):
-    """Both recordings play and jump, and go on playing while the page changes around them."""
-    for player in (page.locator("audio").first, page.locator("audio").last):
+    """Every recording plays and jumps, and goes on playing while the page changes around it."""
+    expect(page.locator(".players b")).to_have_text(["Before", "After", "Removed"])
+    for player in page.locator("audio").all():
         length = player.evaluate("""a => new Promise((ok, no) => {
             a.onerror = () => no(a.error.message); a.muted = true
             a.onseeked = () => a.play().then(() => ok(a.duration), no)
@@ -86,7 +87,7 @@ def plays(page):
         page.get_by_role("button", name="No", exact=True).click()
         page.wait_for_function("a => a.currentTime > a.duration - 4.5 && !a.paused", arg=player.element_handle())
         player.evaluate("a => a.pause()")
-    ok("the recording before and after can be played, from any place")
+    ok("the recording before and after, and what was removed, can be played from any place")
 
 
 def has_an_address(page, tab, job):

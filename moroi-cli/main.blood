@@ -2,7 +2,7 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.4.0")
+@cli.Command(name: "moroi", version: "0.5.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
@@ -182,6 +182,14 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
     }
+}
+
+/// What `restore_track` took out of `before`, ready for `encode`, for listening. `.None` when it corrected the speed.
+pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
+    if r.wow_percent is .Some(_) { return .None }
+    let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db) catch { e => fail Fault { msg: e.message() } }
+    let _ = fit_scale(mut samples)
+    .Some(Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: move samples })
 }
 
 /// One line on what was done, given what was asked for.

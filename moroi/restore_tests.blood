@@ -474,3 +474,61 @@ test "brass keeps its own impulses" {
         assert snr(clean, repair_clicks(x, FS_OK, found)) > snr(clean, x) + 5.0
     }
 }
+
+/// How much of `y` there is in `x`: 1 for all of it.
+priv fn share(x: [f32], y: [f32]) -> f64 {
+    let xy: f64 = 0.0
+    let yy: f64 = 0.0
+    for i in 0..x.len() {
+        xy += x[i].to_f64() * y[i].to_f64()
+        yy += y[i].to_f64() * y[i].to_f64()
+    }
+    xy / yy
+}
+
+/// The curves that `s` asks for, and nothing else.
+priv fn bend(x: [f32], s: Settings) -> Vec<f32> {
+    let y = if s.undo_riaa { equalize(x, FS_OK, RIAA, .Recording) } else { x.to_vec() }
+    if s.curve is .Some(c) { equalize(y, FS_OK, c, .Playback) } else { y }
+}
+
+test "what was removed is the damage and not the music" {
+    let n: u64 = 480_000
+    let clean = interleave(fx_music(n, 3), fx_music(n, 11))
+    let l = Vec.filled(n, 0.0f32)
+    let r = Vec.filled(n, 0.0f32)
+    let _ = fx_clicks(mut l, 60, 0.1, 0.5, 5)
+    let _ = fx_clicks(mut r, 60, 0.1, 0.5, 6)
+    fx_add_hum(mut l, 50.0, 0.01)
+    fx_add_hum(mut r, 50.0, 0.01)
+    let damage = interleave(l, r)
+    let x = clean.clone()
+    fx_add(mut x, damage)
+    for (name, undo, curve) in [("plain", false, false), ("curve", false, true), ("undo", true, false), ("both", true, true)] {
+        let s = Settings.vinyl()
+        s.undo_riaa = undo
+        s.curve = if curve { .Some(RIAA) } else { .None }
+        let out = restore(audio.Buffer { sample_rate: FS, samples: x.clone() }, s)?
+        // Quieter, as after a repair that raised the peak.
+        let quiet = out.samples.clone()
+        for v in mut quiet { v = v * 0.5f32 }
+        let gone = removed(x, quiet, true, FS, s, out.gain_db - 20.0 * std.f64.log10(2.0))?
+        // The music and the damage, each after the curves alone.
+        let music = interleave(bend(take_side(clean, 0), s), bend(take_side(clean, 1), s))
+        let want = interleave(bend(l, s), bend(r, s))
+        let plain = x.clone()
+        for i in 0..x.len() { plain[i] = x[i] - quiet[i] }
+        let _ = dbg("$name: music in it ${share(gone, music)}, by plain subtraction ${share(plain, music)}; damage ${share(gone, want)}")
+        assert share(gone, music).abs() < 0.01
+        assert (share(gone, want) - 1.0).abs() < 0.1
+    }
+    // Clean music leaves next to nothing.
+    let s = Settings.vinyl()
+    let out = restore(audio.Buffer { sample_rate: FS, samples: clean.clone() }, s)?
+    let gone = removed(clean, out.samples, true, FS, s, out.gain_db)?
+    let part = level_of(gone).1 / level_of(clean).1
+    let _ = dbg("removed from clean music: $part of its power")
+    assert part < 0.001
+    assert (try removed([0.1f32, 0.2], [0.1f32], false, FS, s, 0.0)) is .Err(.OddLength)
+    assert (try removed([], [], false, FS, s, 0.0)) is .Err(.Empty)
+}

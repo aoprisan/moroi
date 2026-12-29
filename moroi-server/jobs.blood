@@ -122,12 +122,13 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     }
     let ids = list(l.dir)?
     if ids.len() >= l.max_jobs { fail refuse(503, "busy", "the server has too many jobs; try again later") }
-    // The result can be bigger than a compressed original, so each recording counts three times.
+    // The result can be bigger than a compressed original, and what was removed takes room too, so each recording
+    // counts four times.
     let used: u64 = 0
     for id in ids {
-        if read_order(l.dir, id) is .Some(other) { used += 3 * std.num.min(other.size, l.max_upload) }
+        if read_order(l.dir, id) is .Some(other) { used += 4 * std.num.min(other.size, l.max_upload) }
     }
-    if used + 3 * o.size > l.max_stored { fail refuse(503, "full", "the server's storage is full; try again later") }
+    if used + 4 * o.size > l.max_stored { fail refuse(503, "full", "the server's storage is full; try again later") }
 
     let id = new_id()?
     try {
@@ -210,6 +211,8 @@ pub struct Status {
     pub ahead: u64
     /// Size of the result, once there is one.
     pub output_size: u64
+    /// Whether there is a recording of what was removed.
+    pub removed: bool
     /// Seconds since work on it began, while it lasts.
     pub busy_s: u64
 }
@@ -227,7 +230,8 @@ pub fn status(dir: str, id: str) -> Status needs { std.sys.Fs, std.sys.Clock } f
     let now = now_ms()
     let busy_s = if state.phase is .Working && now > state.since_ms { (now - state.since_ms) / 1000 } else { 0 }
     let output_size = if state.phase is .Done { size_of(dir, id, "output") } else { 0 }
-    Status { id: id.clone(), name: order.name.clone(), size: order.size, received: size_of(dir, id, "input"), phase: state.phase, note: state.note.clone(), percent: state.percent, ahead, output_size, busy_s }
+    let removed = state.phase is .Done && size_of(dir, id, "removed") > 0
+    Status { id: id.clone(), name: order.name.clone(), size: order.size, received: size_of(dir, id, "input"), phase: state.phase, note: state.note.clone(), percent: state.percent, ahead, output_size, removed, busy_s }
 }
 
 /// First come, first served; the id only settles ties.
@@ -327,8 +331,8 @@ pub fn size_of(dir: str, id: str, file: str) -> u64 needs { std.sys.Fs } {
     s.len
 }
 
-/// The name to save a result under: plain characters only, since it goes into a header.
-pub fn result_name(o: Order) -> str {
+/// The name to save a result under, such as `Side A restored.flac`: plain characters only, since it goes into a header.
+pub fn result_name(o: Order, what: str, format: str) -> str {
     let raw = std.bytes.of_str(o.name)
     let end = raw.len()
     for i in 0..raw.len() { if raw[i] == 46 && i > 0 { end = i } }
@@ -339,5 +343,5 @@ pub fn result_name(o: Order) -> str {
         out.push_byte(if plain { c } else { 95 })
     }
     let stem = std.bytes.to_str(out.view_of()) catch { std.Malformed { .. } => "recording" }
-    "$stem restored.${o.format}"
+    "$stem $what.$format"
 }
