@@ -52,6 +52,7 @@ def restores(page, data, fixtures):
     page.locator("summary").click()
     page.select_option("#format", "wav")
     page.locator("input[value=shellac]").check()
+    page.select_option("#clicks", "strong")
     page.set_input_files("#recording", fixtures / "worn.wav")
     page.evaluate("window.same = true")
     page.get_by_role("button", name="Restore").click()
@@ -73,21 +74,42 @@ def restores(page, data, fixtures):
 
 
 def plays(page):
-    """Every recording plays and jumps, and goes on playing while the page changes around it."""
-    expect(page.locator(".players b")).to_have_text(["Before", "After", "Removed"])
-    for player in page.locator("audio").all():
-        length = player.evaluate("""a => new Promise((ok, no) => {
-            a.onerror = () => no(a.error.message); a.muted = true
-            a.onseeked = () => a.play().then(() => ok(a.duration), no)
-            const jump = () => a.currentTime = a.duration - 5
-            a.readyState ? jump() : a.onloadedmetadata = jump
-        })""")
-        assert 19 < length < 21, length
-        page.click("text=Delete this job")
-        page.get_by_role("button", name="No", exact=True).click()
-        page.wait_for_function("a => a.currentTime > a.duration - 4.5 && !a.paused", arg=player.element_handle())
-        player.evaluate("a => a.pause()")
-    ok("the recording before and after, and what was removed, can be played from any place")
+    """One player for every version. It changes between them where the music is, and plays on while the page changes."""
+    expect(page.locator(".versions label")).to_have_text(["Before", "After", "Removed"])
+    ids = ["audio-output", "audio-input", "audio-removed"]
+    state = """() => Object.fromEntries([...document.querySelectorAll("audio")].map(a => [a.id, {
+        on: !a.paused, at: a.currentTime, seen: a.checkVisibility(), ready: a.readyState }]))"""
+
+    def is_only(name):
+        page.wait_for_function("""name => [...document.querySelectorAll("audio")].every(a =>
+            a.paused === (a.id !== name) && a.checkVisibility() === (a.id === name)
+            && (a.id !== name || (a.readyState > 2 && !a.seeking)))""", arg=name)
+        return page.evaluate(state)[name]["at"]
+
+    for name in ids:
+        page.wait_for_function("name => document.getElementById(name).duration > 19", arg=name)
+    page.evaluate("""() => { const a = document.querySelector("#audio-output"); a.muted = true; a.currentTime = 4; return a.play(); }""")
+    at = is_only("audio-output")
+    assert 4 <= at < 8, at
+    for label, name in (("Before", "audio-input"), ("Removed", "audio-removed"), ("After", "audio-output")):
+        page.get_by_role("radio", name=label).check()
+        now = is_only(name)
+        assert at <= now < at + 4, (label, at, now)
+        at = now
+    # The arrow keys do it too.
+    page.keyboard.press("ArrowLeft")
+    is_only("audio-input")
+    page.click("text=Delete this job")
+    page.get_by_role("button", name="No", exact=True).click()
+    at = is_only("audio-input")
+    page.wait_for_function("at => document.querySelector('#audio-input').currentTime > at + 1", arg=at)
+    # Not playing, it changes in silence, and to the same place.
+    page.evaluate("document.querySelector('#audio-input').pause()")
+    page.get_by_role("radio", name="Removed").check()
+    rest = page.evaluate(state)
+    assert not any(one["on"] for one in rest.values()) and rest["audio-removed"]["seen"], rest
+    assert abs(rest["audio-removed"]["at"] - rest["audio-input"]["at"]) < 0.05, rest
+    ok("before, after and what was removed play in one player, and change at the same moment")
 
 
 def has_an_address(page, tab, job):
@@ -106,6 +128,35 @@ def has_an_address(page, tab, job):
     return other
 
 
+def tries_again(page, data, job):
+    """The same recording with other settings, without another upload. The first result stays."""
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if "upload" in request.url else None)
+    page.click("text=Try other settings")
+    expect(page).to_have_url(f"{URL}/jobs/{job}/again")
+    page.reload()
+    expect(page.locator("#clicks")).to_have_value("strong")
+    expect(page.locator("#format")).to_have_value("wav")
+    expect(page.locator("input[value=shellac]")).to_be_checked()
+    page.click("text=Back to the result")
+    expect(page.locator("#download")).to_be_visible()
+    page.go_back()
+    page.select_option("#clicks", "off")
+    page.wait_for_timeout(2500)  # The page asks about the job again and again. That must not undo the choice.
+    expect(page.locator("#clicks")).to_have_value("off")
+    page.get_by_role("button", name="Restore again").click()
+    page.wait_for_url(lambda url: "/again" not in url)
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#summary")).to_contain_text("Settings: shellac, clicks off. Left clicks alone")
+    new = page.url.split("/")[-1]
+    assert new != job and not sent, sent
+    assert (data / new / "input").read_bytes() == (data / job / "input").read_bytes()
+    assert (data / new / "output").read_bytes() != (data / job / "output").read_bytes()
+    page.goto(f"{URL}/jobs/{job}")
+    expect(page.locator("#download")).to_be_visible()
+    ok("a recording is restored again with other settings, without another upload")
+
+
 def deletes(page, data, job):
     page.click("text=Delete this job")
     page.get_by_role("button", name="No", exact=True).click()
@@ -114,6 +165,21 @@ def deletes(page, data, job):
     expect(page.locator("[role=alert]")).to_contain_text("no such job")
     assert not (data / job).exists()
     ok("deleting asks first, and removes the files")
+
+
+def takes_large_parts():
+    """Scripts may send as much at a time as /api/info says."""
+    def ask(method, path, body, kind):
+        request = urllib.request.Request(URL + path, body, {"Content-Type": kind}, method=method)
+        with urllib.request.urlopen(request) as answer:
+            return json.loads(answer.read())
+
+    most = json.loads(get("/api/info"))["part_bytes"]
+    order = {"name": "a.wav", "size": most + 1, "preset": "vinyl", "format": "wav", "undo_riaa": False}
+    job = ask("POST", "/api/jobs", json.dumps(order).encode(), "application/json")["id"]
+    part = ask("PUT", f"/api/jobs/{job}/input?offset=0", bytes(most), "application/octet-stream")
+    assert part["received"] == most, part
+    ok("a script can upload in parts as large as the server says")
 
 
 def refuses(page):
@@ -177,7 +243,9 @@ def main():
             job = restores(page, data, fixtures)
             plays(page)
             other = has_an_address(page, tab, job)
+            tries_again(other, data, job)
             deletes(other, data, job)
+            takes_large_parts()
             refuses(page)
             server = outlives_a_restart(page, data, fixtures, server)
 

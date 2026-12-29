@@ -31,7 +31,7 @@ $ blood build moroi_server.main -o build/moroi-server
 $ build/moroi-server serve build/data            # then open http://127.0.0.1:8080/
 ```
 
-The page is a [dreyri](https://github.com/aoprisan/dreyri) app: it runs on the server, which sends each change to the browser. It uploads a recording in parts of 256 KB, shows progress, then the outline of the recording with the peaks that were removed and the measurements before and after, plays both and what was removed, and offers the result for download. If you hear music in what was removed, the repair was too strong. Correcting the speed leaves nothing to compare, so there is no such player then. If the connection drops or the server restarts, the upload continues where it stopped. `serve --help` lists the limits: upload size, total disk space, number of jobs, time per job, and how long results are kept (24 hours).
+The page is a [dreyri](https://github.com/aoprisan/dreyri) app: it runs on the server, which sends each change to the browser. You choose the kind of recording and how strongly to repair clicks, crackle and hiss. It uploads a recording in parts of 256 KB, shows progress, then the outline of the recording with the peaks that were removed and the measurements before and after, lets you change between both and what was removed while they play, and offers the result for download. If you hear music in what was removed, the repair was too strong. Correcting the speed leaves nothing to compare, so there is no such player then. “Try other settings” restores the same recording again without another upload, as a job of its own. If the connection drops or the server restarts, the upload continues where it stopped. `serve --help` lists the limits: upload size, total disk space, number of jobs, time per job, and how long results are kept (24 hours).
 
 - Jobs run one at a time, each in a process of its own, so a file that breaks the restoration cannot take the server down. Jobs are folders in the data folder. After a restart, the queue goes on where it was.
 - Each job has an address of its own, `/jobs/…`. The page goes there after the upload, so a reload or a bookmark finds it again.
@@ -100,6 +100,9 @@ In this order:
 | `vinyl` | 6 deviations |
 | `shellac` | 6 deviations, then crackle from 3.5 |
 | `tape` | 8 deviations |
+
+On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
+levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
 
 Denoising and speed correction are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses

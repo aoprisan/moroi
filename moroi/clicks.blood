@@ -182,7 +182,8 @@ priv fn find_runs(score: [f32], ahead: [f32], g: Layout, k: f64) -> Vec<Click> {
         let start = i
         while start > floor && score[start - 1].to_f64() > EDGE_SIGMAS { start -= 1 }
         let peak: f64 = 0.0
-        let end = i
+        // At least this sample, also when `k` is below the edge level, or the search would never move on.
+        let end = i + 1
         let quiet: u64 = 0
         while i < g.n && quiet <= g.fuse {
             let s = score[i].to_f64()

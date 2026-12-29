@@ -532,3 +532,39 @@ test "what was removed is the damage and not the music" {
     assert (try removed([0.1f32, 0.2], [0.1f32], false, FS, s, 0.0)) is .Err(.OddLength)
     assert (try removed([], [], false, FS, s, 0.0)) is .Err(.Empty)
 }
+
+test "the lowest thresholds come to an end" {
+    // Below 2.5 deviations a run may hold nothing above the level of its edges.
+    let x = fx_white(24_000, 0.01, 1)
+    for k in [Threshold(2.0), Threshold(2.4), Threshold(2.5)] {
+        let found = detect_clicks(x, FS_OK, k)
+        assert found.len() > 0
+        for c in found { assert c.len > 0 }
+    }
+}
+
+priv fn fx_from(k: Option<Threshold>, want: f64) -> bool {
+    let v: f64 = k ?? { return false }
+    v == want
+}
+
+test "a stronger repair finds more, and off finds nothing" {
+    let x = fx_music(240_000, 3)
+    fx_add(mut x, fx_white(240_000, 0.002, 4))
+    let _ = fx_crackle(mut x, 40.0, 0.006, 0.05, 5)
+    let last: u64 = 0
+    for much in [Strength.Off, Strength.Gentle, Strength.Normal, Strength.Strong] {
+        let s = Settings.shellac()
+        s.set_clicks(much)
+        let out = restore_mono(x, FS, s)?
+        let n = out.clicks + out.crackles
+        let _ = dbg("${much}: $n repaired")
+        assert if much == .Off { n == 0 } else { n > last }
+        last = n
+    }
+    let s = Settings.vinyl()
+    s.set_clicks(.Strong)
+    assert fx_from(s.declick, 4.5) && s.decrackle is .None
+    for name in ["off", "gentle", "normal", "strong"] { assert Strength.named(name) is .Some(_) }
+    assert Strength.named("") is .None
+}
