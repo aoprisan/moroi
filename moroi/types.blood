@@ -1,0 +1,96 @@
+/// Shared vocabulary: errors, refined ranges and small numeric helpers.
+///
+/// Every function in `moroi` is pure: samples in, samples or measurements out. Audio is `f32`,
+/// nominally within `[-1, 1]`; the arithmetic behind it is `f64`.
+namespace moroi
+
+/// Why a buffer cannot be processed.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// No sample frames.
+    Empty
+    /// An interleaved stereo buffer holds an odd number of samples.
+    OddLength
+    /// The sample rate is outside `SampleRate`.
+    UnsupportedRate
+    /// A sample is NaN, infinite, or beyond a million times full scale. Nothing recorded looks like
+    /// that, and `f32` spectra would overflow.
+    NonFinite
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Empty => "no audio samples"
+        .OddLength => "stereo buffer has an odd number of samples"
+        .UnsupportedRate => "sample rate must be between 8000 and 192000 Hz"
+        .NonFinite => "audio contains NaN, infinite or absurdly large samples"
+    }
+}
+
+/// Sample rates the detectors are designed for.
+pub type SampleRate = u32 where self >= 8000 && self <= 192000
+
+/// Detection threshold as a multiple of the robust residual deviation.
+pub type Threshold = f64 where self >= 2.0 && self <= 100.0
+
+/// Nominal mains frequency in Hz.
+pub type Mains = u32 where self == 50 || self == 60
+
+/// The level reported for silence, matching `audio.lin_to_db`.
+pub const SILENCE_DB: f64 = -120.0
+
+priv const MAX_SAMPLE: f32 = 1.0e6
+
+/// Scales a median absolute value to the standard deviation of a Gaussian.
+priv const MAD_TO_SIGMA: f64 = 1.4826022185056018
+
+priv fn check_samples(x: [f32], rate: u32) -> SampleRate fails { Error } {
+    let ok = SampleRate.check(rate) ?? { fail .UnsupportedRate }
+    if x.len() == 0 { fail .Empty }
+    for v in x {
+        // Written so that NaN fails too.
+        if !(v.abs() <= MAX_SAMPLE) { fail .NonFinite }
+    }
+    ok
+}
+
+/// `10 log10(p)` with a floor at `SILENCE_DB`.
+priv fn power_db(p: f64) -> f64 {
+    if p > 1.0e-12 { 10.0 * std.f64.log10(p) } else { SILENCE_DB }
+}
+
+/// One side of an interleaved stereo signal (`side` 0 is left, 1 is right).
+priv fn take_side(x: [f32], side: u64) -> Vec<f32> {
+    let n = x.len() / 2
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { out.push(x[2 * i + side]) }
+    out
+}
+
+/// The `k`-th smallest element, by quickselect. Reorders `v`; `k` must be in range.
+priv fn select_kth(mut v: [f64], k: u64) -> f64 {
+    let lo: u64 = 0
+    let hi = v.len() - 1
+    while lo < hi {
+        // Median-of-three pivot, so sorted input stays linear.
+        let mid = lo + (hi - lo) / 2
+        if v[mid] < v[lo] { v.swap(mid, lo) }
+        if v[hi] < v[lo] { v.swap(hi, lo) }
+        if v[hi] < v[mid] { v.swap(hi, mid) }
+        let pivot = v[mid]
+        let i = lo
+        let j = hi
+        while i <= j {
+            while v[i] < pivot { i += 1 }
+            while v[j] > pivot { j -= 1 }
+            if i <= j {
+                v.swap(i, j)
+                i += 1
+                if j == 0 { break }
+                j -= 1
+            }
+        }
+        if k <= j { hi = j } else if k >= i { lo = i } else { return v[k] }
+    }
+    v[k]
+}

@@ -1,0 +1,127 @@
+namespace moroi
+
+priv fn weave(l: [f32], r: [f32]) -> audio.Buffer {
+    let s: Vec<f32> = Vec.with_capacity(2 * l.len())
+    for i in 0..l.len() {
+        s.push(l[i])
+        s.push(r[i])
+    }
+    audio.Buffer { sample_rate: FS, samples: move s }
+}
+
+priv fn tone(n: u64, hz: f64, amp: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { out.push((amp * std.f64.sin(std.f64.TAU * hz * i.to_f64() / FS.to_f64())).to_f32()) }
+    out
+}
+
+test "loudness of the BS.1770 reference tone" {
+    // 997 Hz at 0 dBFS peak in one channel reads -3.01 LKFS, and in both channels 0 LKFS.
+    let x = tone(240_000, 997.0, 0.1)
+    let mono = analyze_mono(x, FS)?.report
+    assert (mono.lufs + 23.01).abs() < 0.1
+    assert (mono.true_peak_db + 20.0).abs() < 0.1
+    let both = analyze(weave(x, x))?.report
+    assert (both.lufs + 20.0).abs() < 0.1
+    assert both.channel_balance_db == 0.0
+}
+
+test "offset, balance and clipping" {
+    let l = tone(96_000, 440.0, 0.4)
+    let r = tone(96_000, 440.0, 0.2)
+    for v in mut l { v = v + 0.02 }
+    r[100] = 1.0
+    r[101] = 32767.0 / 32768.0
+    r[102] = -1.0
+    let a = analyze(weave(l, r))?.report
+    assert (a.dc_offset - 0.02).abs() < 0.001
+    assert (a.channel_balance_db - 6.02).abs() < 0.1
+    assert a.clipped_samples == 3
+}
+
+test "a damaged transfer is graded and a clean one passes" {
+    let l = fx_music(480_000, 3)
+    let r = l.clone()
+    let clean = analyze(weave(l, r))?.report
+    assert clean.clicks_per_minute == 0.0 && clean.crackle_density == 0.0
+    assert clean.hum_hz is .None && clean.hum_level_db == SILENCE_DB
+
+    // The same clicks in both channels are one event each.
+    let _ = fx_clicks(mut l, 50, 0.3, 0.5, 9)
+    let _ = fx_clicks(mut r, 50, 0.3, 0.5, 9)
+    fx_add(mut l, fx_white(480_000, 0.005, 1))
+    fx_add(mut r, fx_white(480_000, 0.005, 2))
+    fx_add_hum(mut l, 60.0, 0.01)
+    fx_add_hum(mut r, 60.0, 0.01)
+    let bad = analyze(weave(l, r))?
+    assert (bad.report.clicks_per_minute - 300.0).abs() <= 12.0
+    assert bad.report.hum_hz == .Some(60)
+    assert (bad.report.hum_level_db + 41.7).abs() < 0.5
+    // The programme has a noise bed of its own, and the hiss adds to it in power.
+    let expected = power_db(db_power(clean.noise_floor_db) + 0.005 * 0.005)
+    assert (bad.report.noise_floor_db - expected).abs() < 1.5
+    assert bad.left.len() >= 48 && bad.right.len() >= 48
+}
+
+test "dense weak impulses are crackle, not clicks" {
+    let x = fx_pink(480_000, 0.01, 40)
+    // The pink bed's one-step prediction error is close to 0.005, so these reach 5 to 7 of it.
+    let st: u64 = 41
+    let at: u64 = 100
+    while at < x.len() {
+        let sign: f32 = if audio.rng_bipolar(mut st) < 0.0 { -1.0 } else { 1.0 }
+        x[at] = x[at] + sign * (0.027 + 0.008 * audio.rng_u01(mut st))
+        at += 2000 + (audio.rng_u01(mut st).to_f64() * 800.0).to_u64()
+    }
+    let a = analyze_mono(x, FS)?.report
+    assert a.crackle_density > 10.0 && a.crackle_density < 21.0
+    assert a.clicks_per_minute < 60.0
+}
+
+test "overlapping clicks of two channels merge" {
+    let a = [Click { start: 10, len: 5, strength: 9.0 }, Click { start: 40, len: 2, strength: 5.0 }]
+    let b = [Click { start: 12, len: 8, strength: 11.0 }, Click { start: 30, len: 1, strength: 6.0 }]
+    let m = merge_clicks(a, b)
+    assert m.len() == 3
+    assert m[0] == Click { start: 10, len: 10, strength: 11.0 }
+    assert m[1].start == 30 && m[2].start == 40
+}
+
+test "unusable buffers fail" {
+    let nan = std.f32.from_bits(0x7fc0_0000)
+    assert (try analyze_mono([], FS)).err() is .Some(.Empty)
+    assert (try analyze_mono([0.0, nan], FS)).err() is .Some(.NonFinite)
+    assert (try analyze_mono([1.0e30], FS)).err() is .Some(.NonFinite)
+    assert (try analyze_mono([0.0], 7999)).err() is .Some(.UnsupportedRate)
+    assert (try analyze(audio.Buffer { sample_rate: FS, samples: [0.0, 0.0, 0.0] })).err() is .Some(.OddLength)
+}
+
+test "any accepted buffer gives a finite report" {
+    verify.property(seed: 33, trials: 80) { mut t =>
+        let scale = std.f64.pow(10.0, t.pick(13).to_f64() - 6.0)
+        let rate = (8000 + t.pick(184_001)).to_u32()
+        let x: Vec<f32> = []
+        let n = 1 + t.pick(5000)
+        let st = t.pick(1_000_000) + 1
+        for _ in 0..n { x.push((scale * audio.rng_bipolar(mut st).to_f64()).to_f32()) }
+        match (try analyze_mono(x, rate)) {
+            .Ok(a) => {
+                let r = a.report
+                let parts = [r.clicks_per_minute, r.crackle_density, r.noise_floor_db, r.hum_level_db, r.lufs, r.true_peak_db, r.dc_offset]
+                let fine = true
+                for p in parts { if !std.f64.is_finite(p) { fine = false } }
+                fine
+            }
+            .Err(_) => false
+        }
+    }
+}
+
+test "report JSON" {
+    let json = report_json(tone(96_000, 440.0, 0.1), false, FS)?
+    assert json.starts_with(r#"{"clicks_per_minute":"#)
+    assert json.contains("\"hum_hz\":null")
+    let back: Report = std.json.decode(json)?
+    assert back.clipped_samples == 0
+    assert (try report_json([], true, FS)).is_err()
+}

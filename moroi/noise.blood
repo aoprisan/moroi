@@ -1,0 +1,76 @@
+/// Broadband noise floor by minimum statistics.
+///
+/// Per frequency bin, the quietest tenth of the frames shows what is left when the music stops.
+/// Averaging over neighbouring bins by median then removes steady tones such as hum.
+/// Music that never pauses fills the gaps between its own partials, so on dense material the
+/// result is an upper bound.
+namespace moroi
+
+priv const NOISE_FFT: u64 = 2048
+/// Long recordings are sampled at this many evenly spaced frames, which bounds memory.
+priv const NOISE_MAX_FRAMES: u64 = 2000
+/// Rumble and hum live below this; they are not the broadband floor.
+priv const NOISE_LOW_HZ: f64 = 200.0
+priv const NOISE_SPREAD: u64 = 16
+
+/// RMS level of the steady broadband noise from 200 Hz up, in dBFS. Digital silence is skipped, so
+/// a padded file is not mistaken for a clean one. Input too short for one frame answers the RMS
+/// level of the whole signal, an upper bound.
+pub fn noise_floor_db(x: [f32], rate: SampleRate) -> f64 {
+    let n = NOISE_FFT
+    if x.len() < n { return power_db(mean_square(x)) }
+    let avail = x.len() / n
+    let count = std.num.min(avail, NOISE_MAX_FRAMES)
+    let win = audio.hann_window(n)
+    let win_power: f64 = 0.0
+    for w in win { win_power += w.to_f64() * w.to_f64() }
+
+    let bins = n / 2
+    let grid: Vec<f32> = Vec.with_capacity(count * bins)
+    let frames: u64 = 0
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    for f in 0..count {
+        let at = (f * avail / count) * n
+        if mean_square(x[at..at + n]) <= 0.0 { continue }
+        for i in 0..n {
+            re[i] = x[at + i] * win[i]
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for b in 0..bins { grid.push(re[b] * re[b] + im[b] * im[b]) }
+        frames += 1
+    }
+    if frames == 0 { return SILENCE_DB }
+
+    // The k-th smallest of `frames` exponential variables averages sum 1/(frames - i) of their mean.
+    let k = std.num.max(frames / 10, 1)
+    let bias: f64 = 0.0
+    for i in 0..k { bias += 1.0 / (frames - i).to_f64() }
+    // It is close to a gamma variable of shape k, whose median sits below its mean.
+    bias = bias * (1.0 - 1.0 / (3.0 * k.to_f64()))
+
+    let floor: Vec<f64> = Vec.with_capacity(bins)
+    let column: Vec<f64> = Vec.filled(frames, 0.0)
+    for b in 0..bins {
+        for f in 0..frames { column[f] = grid[f * bins + b].to_f64() }
+        floor.push(select_kth(mut column, k - 1) / bias)
+    }
+    let r: u32 = rate
+    let first = std.f64.ceil(NOISE_LOW_HZ * n.to_f64() / r.to_f64()).to_u64()
+    let total: f64 = 0.0
+    for b in first..bins {
+        let lo = std.num.max(b - std.num.min(b, NOISE_SPREAD), first)
+        let hi = std.num.min(b + NOISE_SPREAD + 1, bins)
+        let near = floor.slice(lo, hi)
+        let mid = near.len() / 2
+        total += select_kth(mut near, mid)
+    }
+    power_db(2.0 * total / (n.to_f64() * win_power))
+}
+
+priv fn mean_square(x: [f32]) -> f64 {
+    let acc: f64 = 0.0
+    for v in x { acc += v.to_f64() * v.to_f64() }
+    if x.len() == 0 { 0.0 } else { acc / x.len().to_f64() }
+}

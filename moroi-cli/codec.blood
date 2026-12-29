@@ -1,0 +1,79 @@
+/// File bytes to samples. The format is recognised by content, never by file name.
+namespace moroi_cli
+
+/// Files, and the PCM a FLAC may expand to, are refused beyond this size (2 GiB, an hour of
+/// 24-bit 96 kHz stereo).
+priv const MAX_BYTES: u64 = 2_147_483_648
+
+/// A message ready to print.
+@derive(Eq, Show)
+pub struct Fault { pub msg: str }
+
+/// Decoded audio: one sample per frame for mono, interleaved pairs for stereo.
+pub struct Track {
+    pub sample_rate: u32
+    pub stereo: bool
+    pub samples: Vec<f32>
+}
+
+/// Decodes a WAV or FLAC file.
+pub fn decode(data: [u8]) -> Track fails { Fault } {
+    if has_tag(data, b"RIFF") { return decode_wav(data)? }
+    if has_tag(data, b"fLaC") { return decode_flac(data)? }
+    fail Fault { msg: "not a WAV or FLAC file" }
+}
+
+priv fn has_tag(data: [u8], tag: [u8]) -> bool {
+    data.len() >= tag.len() && std.slice.eq(data[0..tag.len()], tag)
+}
+
+priv fn decode_wav(data: [u8]) -> Track fails { Fault } {
+    // `audio.decode_wav` turns mono into stereo without saying so. Only the mono decoder reports
+    // the channel count, so it goes first.
+    let clip = audio.decode_wav_mono(data) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
+    if clip.source_channels == 1 {
+        return Track { sample_rate: clip.sample_rate, stereo: false, samples: move clip.samples }
+    }
+    if clip.source_channels != 2 { fail Fault { msg: "only mono and stereo files are supported" } }
+    let buf = audio.decode_wav(data) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
+    Track { sample_rate: buf.sample_rate, stereo: true, samples: move buf.samples }
+}
+
+priv fn decode_flac(data: [u8]) -> Track fails { Fault } {
+    let pcm: Vec<u8> = []
+    let format = flac.decode_into(data, MAX_BYTES, mut pcm) catch { e => fail Fault { msg: flac_message(e) } }
+    if format.channels != 1 && format.channels != 2 {
+        fail Fault { msg: "only mono and stereo files are supported" }
+    }
+    let bits = format.bits_per_sample.to_u64()
+    let width = (bits + 7) / 8
+    let scale = 1.0 / std.f64.exp2((bits - 1).to_f64())
+    let samples: Vec<f32> = Vec.with_capacity(pcm.len() / width)
+    let at: u64 = 0
+    while at + width <= pcm.len() {
+        samples.push((pcm_at(pcm, at, width).to_f64() * scale).to_f32())
+        at += width
+    }
+    Track { sample_rate: format.sample_rate, stereo: format.channels == 2, samples: move samples }
+}
+
+/// A sign-extended little-endian integer of 1 to 4 bytes.
+priv fn pcm_at(pcm: [u8], at: u64, width: u64) -> i32 {
+    match width {
+        1 => pcm[at].to_i8().to_i32()
+        2 => std.bytes.load_i16_le(pcm, at).to_i32()
+        3 => std.bytes.load_i24_le(pcm, at)
+        _ => std.bytes.load_i32_le(pcm, at)
+    }
+}
+
+priv fn flac_message(e: flac.Error) -> str {
+    match e {
+        .Truncated => "FLAC file is truncated"
+        .Malformed => "FLAC file is malformed"
+        .ChecksumMismatch => "FLAC checksum does not match"
+        .Unsupported => "unsupported FLAC feature"
+        .OutputTooLarge => "FLAC file decodes to more than 2 GiB"
+        .InvalidInput => "invalid FLAC input"
+    }
+}

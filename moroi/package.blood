@@ -1,0 +1,8 @@
+Package {
+    name: "moroi"
+    version: "0.1.0"
+    caps: [.Fs]
+    ffi: Ffi { symbols: ["moroi_*"] }
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

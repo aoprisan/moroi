@@ -1,0 +1,73 @@
+/// Autoregressive modelling: `x[n] = sum a[i] x[n-1-i] + e[n]`.
+///
+/// Coefficients come from the autocorrelation method (Hann-windowed block, Levinson-Durbin), which
+/// guarantees a stable model, so extrapolating from it cannot blow up.
+/// Reference: Godsill & Rayner, "Digital Audio Restoration", chapters 4 and 5.
+namespace moroi
+
+/// Model order for `rate`: about 0.7 ms of memory, 32 taps at 48 kHz.
+priv fn ar_order(rate: SampleRate) -> u64 {
+    let r: u32 = rate
+    std.num.clamp(r.to_u64() / 1500, 16, 64)
+}
+
+/// Fits `order` coefficients to `x[from, to)`. All zero for silence.
+priv fn ar_fit(x: [f32], from: u64, to: u64, order: u64) -> Vec<f64> {
+    let n = to - from
+    let w: Vec<f64> = Vec.with_capacity(n)
+    // Rotating a unit phasor avoids one cosine per sample.
+    let step = std.f64.TAU / n.to_f64()
+    let (ds, dc) = std.f64.sin_cos(step)
+    let (s, c) = std.f64.sin_cos(0.5 * step)
+    for i in 0..n {
+        w.push(x[from + i].to_f64() * (0.5 - 0.5 * c))
+        let next = c * dc - s * ds
+        s = s * dc + c * ds
+        c = next
+    }
+    let r: Vec<f64> = Vec.with_capacity(order + 1)
+    for lag in 0..=order {
+        let acc: f64 = 0.0
+        for i in lag..n { acc += w[i] * w[i - lag] }
+        r.push(acc)
+    }
+    // A -90 dB white floor keeps pure tones from making the system singular.
+    r[0] = r[0] * (1.0 + 1.0e-9)
+    levinson(r, order)
+}
+
+/// Solves the Toeplitz normal equations for autocorrelation `r[0..=order]`.
+priv fn levinson(r: [f64], order: u64) -> Vec<f64> {
+    let a: Vec<f64> = Vec.filled(order, 0.0)
+    let prev: Vec<f64> = Vec.filled(order, 0.0)
+    let err = r[0]
+    if !(err > 1.0e-20) { return a }
+    for m in 0..order {
+        let acc = r[m + 1]
+        for i in 0..m { acc -= a[i] * r[m - i] }
+        let k = acc / err
+        if !(k.abs() < 1.0) { return a }
+        for i in 0..m { prev[i] = a[i] }
+        for i in 0..m { a[i] = prev[i] - k * prev[m - 1 - i] }
+        a[m] = k
+        err = err * (1.0 - k * k)
+    }
+    a
+}
+
+/// What `a` predicts at `n` from the `a.len()` samples before it. The caller keeps `n >= a.len()`.
+@inline
+priv fn predict_forward(c: [f32], n: u64, a: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.len() { acc += a[i] * c[n - 1 - i].to_f64() }
+    acc
+}
+
+/// What `a` predicts at `n` from the `a.len()` samples after it. The caller keeps them in range.
+/// A stationary process has the same coefficients in both time directions.
+@inline
+priv fn predict_backward(c: [f32], n: u64, a: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.len() { acc += a[i] * c[n + 1 + i].to_f64() }
+    acc
+}

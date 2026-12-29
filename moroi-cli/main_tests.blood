@@ -1,0 +1,75 @@
+namespace moroi_cli
+
+priv fn sine(n: u64, amp: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { out.push((amp * std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 48000.0)).to_f32()) }
+    out
+}
+
+priv fn pcm16(x: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for v in x { b.push_u16_le((v * 32767.0).to_i16().to_u16()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "WAV keeps its channel layout" {
+    let mono = decode(audio.encode_wav_mono_f32([0.5, -0.25], 44_100)?)?
+    assert !mono.stereo && mono.sample_rate == 44_100
+    assert mono.samples[0] == 0.5 && mono.samples[1] == -0.25
+    let two = decode(audio.encode_wav_f32(audio.Buffer { sample_rate: 48_000, samples: [0.5, -0.25] })?)?
+    assert two.stereo && two.samples.len() == 2
+}
+
+test "FLAC decodes to the same samples as the PCM it holds" {
+    let want = pcm16(sine(5000, 0.5))
+    let t = decode(flac.encode(flac.Format { sample_rate: 48_000, channels: 1, bits_per_sample: 16 }, want)?)?
+    assert !t.stereo && t.samples.len() == 5000
+    for i in 0..5000 { assert t.samples[i] == std.bytes.load_i16_le(want, 2 * i).to_f32() / 32768.0 }
+}
+
+test "8 and 24 bit FLAC samples are signed and scaled" {
+    let low = decode(flac.encode(flac.Format { sample_rate: 8000, channels: 2, bits_per_sample: 8 }, [0x80, 0x40])?)?
+    assert low.stereo && low.samples[0] == -1.0 && low.samples[1] == 0.5
+    let high = decode(flac.encode(flac.Format { sample_rate: 8000, channels: 1, bits_per_sample: 24 }, [0, 0, 0x80, 0, 0, 0x40])?)?
+    assert high.samples[0] == -1.0 && high.samples[1] == 0.5
+}
+
+test "other files are refused" {
+    assert (try decode([])).is_err()
+    assert (try decode(b"RIFF")).is_err()
+    assert (try decode(b"fLaC")).is_err()
+    assert (try decode(b"ID3 something else entirely")).is_err()
+}
+
+test "corrupted files fail or decode, but never trap" {
+    let wav = audio.encode_wav_mono_i16(sine(600, 0.5), 48_000)?
+    let fl = flac.encode(flac.Format { sample_rate: 48_000, channels: 2, bits_per_sample: 16 }, pcm16(sine(1200, 0.5)))?
+    verify.property(seed: 51, trials: 400) { mut t =>
+        let bytes = if t.bool() { wav.clone() } else { fl.clone() }
+        for _ in 0..(1 + t.pick(6)) {
+            // Headers are where the danger is, so half the hits land there.
+            let at = if t.bool() { t.pick(64) } else { t.pick(bytes.len()) }
+            bytes[at] = t.pick(256).to_u8()
+        }
+        if t.bool() { bytes.truncate(t.pick(bytes.len() + 1)) }
+        if (try decode(bytes)) is .Ok(track) { let _ = try grade_track("x", track) }
+        true
+    }
+}
+
+test "analyze prints text and JSON" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = dir.join("tone.wav")?
+        std.sys.Fs.write(file, audio.encode_wav_mono_f32(sine(48_000, 0.1), 48_000)?)?
+        run(cli.parse<Command>(["analyze", file.clone()])?)?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("48000 Hz, mono, 1.0 s") && text.contains("true peak        -20.0 dBTP")
+        std.sys.Stdio.Capture.clear_stdout()
+        run(cli.parse<Command>(["analyze", "--json", file.clone()])?)?
+        let r: moroi.Report = std.json.decode(std.sys.Stdio.Capture.stdout_text()?)?
+        assert r.hum_hz is .None && (r.true_peak_db + 20.0).abs() < 0.1
+        assert (try run(.Analyze { input: "${file}.missing", json: false })).is_err()
+    }
+}

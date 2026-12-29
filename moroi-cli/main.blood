@@ -1,0 +1,79 @@
+/// Grade and restore vinyl, shellac and tape transfers
+namespace moroi_cli
+
+@derive(cli.Command)
+@cli.Command(name: "moroi", version: "0.1.0")
+pub enum Command {
+    /// Report what is wrong with a recording
+    Analyze {
+        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        input: str,
+        @cli.Command(help: "Print the report as JSON")
+        json: bool,
+    }
+}
+
+priv fn read_track(path: str) -> Track needs { std.sys.Fs } fails { Fault } {
+    let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
+    }
+    decode(data) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+}
+
+priv fn grade_track(path: str, t: Track) -> moroi.Report fails { Fault } {
+    let result = if t.stereo {
+        try moroi.analyze(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() })
+    } else {
+        try moroi.analyze_mono(t.samples, t.sample_rate)
+    }
+    match result {
+        .Ok(a) => a.report
+        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
+    }
+}
+
+priv fn fixed(x: f64, places: u32) -> str { audio.fmt_fixed(x.to_f32(), places) }
+
+/// The report as aligned lines.
+pub fn report_text(path: str, t: Track, r: moroi.Report) -> str {
+    let frames = if t.stereo { t.samples.len() / 2 } else { t.samples.len() }
+    let layout = if t.stereo { "stereo" } else { "mono" }
+    let hum = if r.hum_hz is .Some(hz) { "$hz Hz at ${fixed(r.hum_level_db, 1)} dBFS" } else { "none" }
+    let out = "$path: ${t.sample_rate} Hz, $layout, ${fixed(frames.to_f64() / t.sample_rate.to_f64(), 1)} s\n"
+    out.push("  clicks           ${fixed(r.clicks_per_minute, 1)} per minute\n")
+    out.push("  crackle          ${fixed(r.crackle_density, 1)} per second\n")
+    out.push("  noise floor      ${fixed(r.noise_floor_db, 1)} dBFS\n")
+    out.push("  hum              $hum\n")
+    out.push("  loudness         ${fixed(r.lufs, 1)} LUFS\n")
+    out.push("  true peak        ${fixed(r.true_peak_db, 1)} dBTP\n")
+    out.push("  DC offset        ${fixed(r.dc_offset, 5)}\n")
+    out.push("  clipped samples  ${r.clipped_samples}\n")
+    out.push("  channel balance  ${fixed(r.channel_balance_db, 1)} dB (left - right)\n")
+    out
+}
+
+priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    match command {
+        .Analyze { input, json } => {
+            let track = read_track(input)?
+            let report = grade_track(input, track)?
+            let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
+            std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(cli.parse<Command>(std.os.args())?)?
+            0
+        } catch {
+            Fault { msg } => {
+                std.sys.Stdio.eprintln("moroi: $msg")
+                1
+            }
+            u => cli.report(u)
+        }
+    }
+}

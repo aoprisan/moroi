@@ -1,0 +1,167 @@
+/// The grader: one pass over a transfer that says what is wrong with it.
+namespace moroi
+
+/// Impulses at or above this many deviations count as clicks; weaker ones count as crackle.
+pub const CLICK_SIGMAS: Threshold = Threshold(8.0)
+/// The weakest impulse that counts at all. Gaussian noise crosses it less than once a second.
+pub const CRACKLE_SIGMAS: Threshold = Threshold(4.5)
+/// Full scale less one 16-bit step, the largest positive value 16-bit PCM can hold.
+priv const CLIP_LEVEL: f32 = 0.999969
+
+/// What `analyze` measured. Levels are dBFS and bottom out at -120.
+@derive(Eq, Show, std.Json)
+pub struct Report {
+    /// Impulses of at least `CLICK_SIGMAS`. One that hits both channels counts once.
+    pub clicks_per_minute: f64
+    /// Weaker impulses per second, from `CRACKLE_SIGMAS` up to `CLICK_SIGMAS`.
+    pub crackle_density: f64
+    /// Steady broadband noise from 200 Hz up; see `noise_floor_db`.
+    pub noise_floor_db: f64
+    /// 50 or 60 when mains hum was found.
+    pub hum_hz: Option<u32>
+    /// RMS level of the hum, or -120 without any.
+    pub hum_level_db: f64
+    /// Integrated loudness, BS.1770-4. A mono recording counts as one channel.
+    pub lufs: f64
+    /// 4x oversampled peak in dBTP.
+    pub true_peak_db: f64
+    /// Mean sample value of whichever channel is further from zero.
+    pub dc_offset: f64
+    /// Samples at full scale, over all channels.
+    pub clipped_samples: u64
+    /// Left level minus right level, 0 for mono.
+    pub channel_balance_db: f64
+}
+
+/// The report, plus the impulses behind it for the repair step.
+pub struct Analysis {
+    pub report: Report
+    /// Every impulse of at least `CRACKLE_SIGMAS` in the left (or only) channel.
+    pub left: Vec<Click>
+    /// The same for the right channel. Empty for mono.
+    pub right: Vec<Click>
+}
+
+/// Grades an interleaved stereo buffer.
+pub fn analyze(buf: audio.Buffer) -> Analysis fails { Error } {
+    let rate = check_samples(buf.samples, buf.sample_rate)?
+    if buf.samples.len() % 2 != 0 { fail .OddLength }
+    let l = take_side(buf.samples, 0)
+    let r = take_side(buf.samples, 1)
+    let left = detect_clicks(l, rate, CRACKLE_SIGMAS)
+    let right = detect_clicks(r, rate, CRACKLE_SIGMAS)
+    let noise = (db_power(noise_floor_db(l, rate)) + db_power(noise_floor_db(r, rate))) / 2.0
+    let hum = louder_hum(detect_hum(l, rate), detect_hum(r, rate))
+    let (dc_l, rms_l) = level_of(l)
+    let (dc_r, rms_r) = level_of(r)
+    let report = Report {
+        noise_floor_db: power_db(noise)
+        dc_offset: if dc_l.abs() >= dc_r.abs() { dc_l } else { dc_r }
+        clipped_samples: count_clipped(buf.samples)
+        channel_balance_db: power_db(rms_l) - power_db(rms_r)
+        ..grade(merge_clicks(left, right), hum, audio.measure_lufs(buf.samples, rate), l.len(), rate)
+    }
+    Analysis { report, left: move left, right: move right }
+}
+
+/// Grades a mono signal.
+pub fn analyze_mono(x: [f32], sample_rate: u32) -> Analysis fails { Error } {
+    let rate = check_samples(x, sample_rate)?
+    let left = detect_clicks(x, rate, CRACKLE_SIGMAS)
+    // BS.1770 sums channel energies, so a silent right side makes this a one-channel programme.
+    let padded: Vec<f32> = Vec.with_capacity(2 * x.len())
+    for v in x {
+        padded.push(v)
+        padded.push(0.0)
+    }
+    let (dc, _) = level_of(x)
+    let report = Report {
+        noise_floor_db: noise_floor_db(x, rate)
+        dc_offset: dc
+        clipped_samples: count_clipped(x)
+        ..grade(left, detect_hum(x, rate), audio.measure_lufs(padded, rate), x.len(), rate)
+    }
+    Analysis { report, left: move left, right: [] }
+}
+
+/// The fields that do not depend on the channel layout.
+priv fn grade(clicks: [Click], hum: Option<Hum>, loud: audio.LufsStats, frames: u64, rate: SampleRate) -> Report {
+    let r: u32 = rate
+    let k: f64 = CLICK_SIGMAS
+    let strong: u64 = 0
+    for c in clicks {
+        if c.strength >= k { strong += 1 }
+    }
+    let seconds = frames.to_f64() / r.to_f64()
+    let hum_hz: Option<u32> = .None
+    let hum_level_db = SILENCE_DB
+    if hum is .Some(h) {
+        let hz: u32 = h.mains
+        hum_hz = .Some(hz)
+        hum_level_db = h.level_db
+    }
+    Report {
+        clicks_per_minute: strong.to_f64() * 60.0 / seconds
+        crackle_density: (clicks.len() - strong).to_f64() / seconds
+        noise_floor_db: SILENCE_DB
+        hum_hz
+        hum_level_db
+        lufs: loud.integrated_lufs.to_f64()
+        true_peak_db: loud.true_peak_dbtp.to_f64()
+        dc_offset: 0.0
+        clipped_samples: 0
+        channel_balance_db: 0.0
+    }
+}
+
+/// Merges two time-ordered lists, joining clicks that overlap.
+priv fn merge_clicks(a: [Click], b: [Click]) -> Vec<Click> {
+    let out: Vec<Click> = Vec.with_capacity(a.len() + b.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        let from_a = j >= b.len() || (i < a.len() && a[i].start <= b[j].start)
+        let c = if from_a { a[i] } else { b[j] }
+        if from_a { i += 1 } else { j += 1 }
+        let last = out.len()
+        if last > 0 && c.start < out[last - 1].start + out[last - 1].len {
+            let p = out[last - 1]
+            let end = std.num.max(p.start + p.len, c.start + c.len)
+            out[last - 1] = Click { start: p.start, len: end - p.start, strength: std.f64.max(p.strength, c.strength) }
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+priv fn louder_hum(a: Option<Hum>, b: Option<Hum>) -> Option<Hum> {
+    if a is .Some(x) {
+        if b is .Some(y) && y.level_db > x.level_db { return b }
+        return a
+    }
+    b
+}
+
+/// Mean, and mean square about it.
+priv fn level_of(x: [f32]) -> (f64, f64) {
+    let sum: f64 = 0.0
+    for v in x { sum += v.to_f64() }
+    let mean = sum / x.len().to_f64()
+    let acc: f64 = 0.0
+    for v in x {
+        let d = v.to_f64() - mean
+        acc += d * d
+    }
+    (mean, acc / x.len().to_f64())
+}
+
+priv fn db_power(db: f64) -> f64 { std.f64.pow(10.0, db / 10.0) }
+
+priv fn count_clipped(x: [f32]) -> u64 {
+    let n: u64 = 0
+    for v in x {
+        if v.abs() >= CLIP_LEVEL { n += 1 }
+    }
+    n
+}
