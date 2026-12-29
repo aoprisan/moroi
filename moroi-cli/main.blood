@@ -2,7 +2,7 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.1.0")
+@cli.Command(name: "moroi", version: "0.2.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
