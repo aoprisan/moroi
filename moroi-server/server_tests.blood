@@ -61,6 +61,7 @@ test "a recording goes through upload, restoration and download" {
             assert twice.status == 409 && fx_code(twice) == "offset"
             assert next_queued(l.dir) is .None
             assert http.call_exchange(http.TestReq.get("/api/jobs/$id/output")).status == 409
+            assert http.call_exchange(http.TestReq.get("/api/jobs/$id/input")).status == 409
             let rest = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=$half").body_bytes(wav[half..wav.len()]))
             assert rest.status == 200
             assert next_queued(l.dir) == .Some(id.clone())
@@ -80,6 +81,7 @@ test "a recording goes through upload, restoration and download" {
             assert report.repairs.clicks == 1 && report.before.clicks_per_minute > report.after.clicks_per_minute
 
             let file = http.call_exchange(http.TestReq.get("/api/jobs/$id/output"))
+            assert http.call_exchange(http.TestReq.get("/api/jobs/$id/input")).content_type() == .Some("audio/wav")
             // dreyri sends the file itself; its own tests cover that.
             assert file.status == 200 && file.header("content-type") == .Some("audio/wav")
             assert (file.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ restored.wav\"")
@@ -259,7 +261,7 @@ test "the page takes a recording, follows it and shows the result" {
         work(l.dir, m.id, l.max_upload)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         let html = fx_html(m)
-        assert html.contains("/api/jobs/${m.id}/output") && html.contains("Clicks per minute") && html.contains("<path class=\"after\"")
+        assert html.contains("href=\"/api/jobs/${m.id}/output\"") && html.contains("src=\"/api/jobs/${m.id}/input\"") && html.contains("Clicks per minute") && html.contains("<path class=\"after\"")
         assert html.contains("&lt;b&gt;Side") && !html.contains("<b>Side")
 
         // Another tab opens the job by its address.
