@@ -54,10 +54,12 @@ def restores(page, data, fixtures):
     page.locator("input[value=shellac]").check()
     page.set_input_files("#recording", fixtures / "worn.wav")
     page.evaluate("window.same = true")
-    page.click("text=Restore")
+    page.get_by_role("button", name="Restore").click()
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
     clicks = page.locator("tr", has_text="Clicks per minute").locator("td").all_inner_texts()
     assert float(clicks[0]) > 1000 and float(clicks[1]) < 10, clicks
+
+    assert page.locator("figure svg").bounding_box()["height"] > 100
 
     with page.expect_download() as download:
         page.click("#download")
@@ -100,7 +102,7 @@ def refuses(page):
     page.click("text=Restore another")
     expect(page).to_have_url(URL + "/")
     page.set_input_files("#recording", {"name": "no.wav", "mimeType": "audio/wav", "buffer": b"hello"})
-    page.click("text=Restore")
+    page.get_by_role("button", name="Restore").click()
     expect(page.locator("#note.failed")).to_have_text("Not a WAV or FLAC file.", timeout=15_000)
     ok("a file that isn't audio fails with a reason")
 
@@ -118,7 +120,7 @@ def outlives_a_restart(page, data, fixtures, server):
     page.route("**/_dreyri/upload", lose_some)
     page.set_input_files("#recording", fixtures / "damaged.wav")
     page.evaluate("window.same = true")
-    page.click("text=Restore")
+    page.get_by_role("button", name="Restore").click()
     expect(page.locator("progress")).to_be_visible(timeout=60_000)
     assert pieces > 7
     address = page.url

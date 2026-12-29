@@ -10,6 +10,43 @@ pub struct Outcome {
     pub repairs: moroi_cli.Repairs
     /// The repairs in one sentence.
     pub summary: str
+    /// For drawing. `.None` in reports of older versions.
+    pub shape: Option<Shape>
+}
+
+/// The outline of a recording before and after: the loudest sample in each of up to `SLICES` equal parts, in
+/// percent of the loudest of all.
+@derive(std.Json)
+pub struct Shape { pub before: Vec<u32>, pub after: Vec<u32>, pub seconds: f64 }
+
+priv const SLICES: u64 = 120
+
+priv fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
+    let a = loudest(before.samples)
+    let b = loudest(after.samples)
+    let top = 0.0
+    for v in a { top = std.f64.max(top, v) }
+    for v in b { top = std.f64.max(top, v) }
+    let channels: f64 = if before.stereo { 2.0 } else { 1.0 }
+    Shape { before: percent_of(a, top), after: percent_of(b, top), seconds: before.samples.len().to_f64() / channels / before.sample_rate.to_f64() }
+}
+
+/// Both channels together, because they alternate.
+priv fn loudest(x: [f32]) -> Vec<f64> {
+    let parts = std.num.min(SLICES, x.len())
+    let out: Vec<f64> = Vec.with_capacity(parts)
+    for i in 0..parts {
+        let most = 0.0
+        for k in i * x.len() / parts..(i + 1) * x.len() / parts { most = std.f64.max(most, std.f64.abs(x[k].to_f64())) }
+        out.push(most)
+    }
+    out
+}
+
+priv fn percent_of(levels: Vec<f64>, top: f64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(levels.len())
+    for v in levels { out.push(if top > 0.0 { std.f64.round(100.0 * v / top).to_u32() } else { 0 }) }
+    out
 }
 
 /// Restores one job after another until the task is cancelled.
@@ -93,7 +130,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
     show(dir, id, "Measuring the result", 92, began)
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
-    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone() }
+    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)) }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 
