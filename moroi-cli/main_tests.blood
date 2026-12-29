@@ -128,3 +128,10 @@ test "restore writes a file, never over the original" {
         assert std.sys.Stdio.Capture.stdout_text()?.contains("columbia-1938")
     }
 }
+
+test "nothing is compared when the speed was corrected" {
+    let t = Track { sample_rate: 44_100, stereo: false, samples: Vec.filled(4_410, 0.25f32) }
+    let r = Repairs { clicks: 0, crackles: 0, hum_hz: .None, denoised: false, wow_percent: .None, gain_db: 0.0 }
+    assert removed_track(t, t, moroi.Settings.vinyl(), r)? is .Some(gone) && gone.samples.len() == 4_410 && gone.samples[9] == 0.0f32
+    assert removed_track(t, t, moroi.Settings.vinyl(), Repairs { wow_percent: .Some(0.3), ..r })? is .None
+}

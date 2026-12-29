@@ -184,6 +184,14 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
     }
 }
 
+/// What `restore_track` took out of `before`, ready for `encode`, for listening. `.None` when it corrected the speed.
+pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
+    if r.wow_percent is .Some(_) { return .None }
+    let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db) catch { e => fail Fault { msg: e.message() } }
+    let _ = fit_scale(mut samples)
+    .Some(Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: move samples })
+}
+
 /// One line on what was done, given what was asked for.
 pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
     let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
