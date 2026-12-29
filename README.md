@@ -6,6 +6,7 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 |---|---|
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
 | `moroi-cli` | The `moroi` command. Reads and writes mono or stereo WAV and FLAC. |
+| `moroi-server` | A web page that takes a recording, restores it and offers the result. |
 
 `moroi` can grade a recording and repair clicks, crackle, hum, DC offset, rumble, hiss, and wow and flutter.
 
@@ -19,6 +20,49 @@ $ build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac \
     --denoise 12 --noise-sample 0.1-0.9 --reference 15000
 $ build/moroi curves                             # playback curves for --curve
 ```
+
+`tools/make_voices.py OUTDIR` writes synthetic singing and brass, clean and with crackle. Both have a natural impulse in every period, which click detection must leave alone.
+
+## Server
+
+```console
+$ blood build moroi_server.main -o build/moroi-server
+$ build/moroi-server serve build/data            # then open http://127.0.0.1:8080/
+```
+
+The page uploads a recording in parts of 4 MiB, shows progress and the measurements before and after, and offers the result for download. If the connection drops, the upload continues where it stopped. `serve --help` lists the limits: upload size, total disk space, number of jobs, time per job, and how long results are kept (24 hours).
+
+- Jobs run one at a time, each in a process of its own, so a file that breaks the restoration cannot take the server down. Jobs are folders in the data folder. After a restart, the queue goes on where it was.
+- The size limit also applies to the uncompressed audio in a FLAC file.
+- A job is only protected by its random 128-bit address, and anyone may upload. Add a password in the proxy if the server is reachable from the internet.
+
+The server speaks plain HTTP and listens on 127.0.0.1 only. Blood's TLS and its HTTP package are young and unaudited, so put a proxy in front that handles HTTPS. For Caddy:
+
+```
+moroi.example.org {
+    basic_auth {
+        listener <output of: caddy hash-password>
+    }
+    request_body {
+        max_size 5MB
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+For nginx, inside a `server` block with your certificate:
+
+```
+location / {
+    auth_basic "moroi";
+    auth_basic_user_file /etc/nginx/moroi.htpasswd;
+    client_max_body_size 5m;
+    proxy_http_version 1.1;
+    proxy_pass http://127.0.0.1:8080;
+}
+```
+
+The page uses a small JSON interface, described at the top of `moroi-server/web.blood`.
 
 ## What `restore` does
 

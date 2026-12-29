@@ -17,9 +17,13 @@ pub struct Track {
 }
 
 /// Decodes a WAV or FLAC file.
-pub fn decode(data: [u8]) -> Track fails { Fault } {
+pub fn decode(data: [u8]) -> Track fails { Fault } { decode_within(data, MAX_BYTES)? }
+
+/// Like `decode`, but refuses a FLAC that would expand to more than `max_pcm` bytes. A tiny file
+/// can hold hours of silence.
+pub fn decode_within(data: [u8], max_pcm: u64) -> Track fails { Fault } {
     if has_tag(data, b"RIFF") { return decode_wav(data)? }
-    if has_tag(data, b"fLaC") { return decode_flac(data)? }
+    if has_tag(data, b"fLaC") { return decode_flac(data, max_pcm)? }
     fail Fault { msg: "not a WAV or FLAC file" }
 }
 
@@ -39,9 +43,9 @@ priv fn decode_wav(data: [u8]) -> Track fails { Fault } {
     Track { sample_rate: buf.sample_rate, stereo: true, samples: move buf.samples }
 }
 
-priv fn decode_flac(data: [u8]) -> Track fails { Fault } {
+priv fn decode_flac(data: [u8], max_pcm: u64) -> Track fails { Fault } {
     let pcm: Vec<u8> = []
-    let format = flac.decode_into(data, MAX_BYTES, mut pcm) catch { e => fail Fault { msg: flac_message(e) } }
+    let format = flac.decode_into(data, max_pcm, mut pcm) catch { e => fail Fault { msg: flac_message(e) } }
     if format.channels != 1 && format.channels != 2 {
         fail Fault { msg: "only mono and stereo files are supported" }
     }
@@ -73,7 +77,7 @@ priv fn flac_message(e: flac.Error) -> str {
         .Malformed => "FLAC file is malformed"
         .ChecksumMismatch => "FLAC checksum does not match"
         .Unsupported => "unsupported FLAC feature"
-        .OutputTooLarge => "FLAC file decodes to more than 2 GiB"
+        .OutputTooLarge => "FLAC file holds more audio than fits here"
         .InvalidInput => "invalid FLAC input"
     }
 }

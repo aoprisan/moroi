@@ -41,7 +41,8 @@ priv fn read_track(path: str) -> Track needs { std.sys.Fs } fails { Fault } {
     decode(data) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
 }
 
-priv fn grade_track(path: str, t: Track) -> moroi.Report fails { Fault } {
+/// Grades `t`; `path` only names it in errors.
+pub fn grade_track(path: str, t: Track) -> moroi.Report fails { Fault } {
     let result = if t.stereo {
         try moroi.analyze(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() })
     } else {
@@ -89,9 +90,9 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
             let container = container_of(output)?
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
             let before = read_track(input)?
-            let (after, text) = restore_track(input, before, settings)?
+            let (after, did) = restore_track(input, before, settings, { _ => () })?
             write_file(output, encode(after, container)?)?
-            say(text)?
+            say(repairs_text(did, settings))?
             say(change_text(grade_track(input, before)?, grade_track(output, after)?))?
         }
         .Curves => say(curves_text())?
@@ -152,28 +153,46 @@ priv fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
 }
 
 /// The repaired track, scaled to fit the output format, and a line on what was done.
-priv fn restore_track(path: str, t: Track, s: moroi.Settings) -> (Track, str) fails { Fault } {
+/// What a restoration did.
+@derive(Copy, Show, std.Json)
+pub struct Repairs {
+    pub clicks: u64
+    pub crackles: u64
+    pub hum_hz: Option<u32>
+    pub denoised: bool
+    pub wow_percent: Option<f64>
+    /// Level change in dB, including what it took to fit full scale.
+    pub gain_db: f64
+}
+
+/// Restores `t`, ready for `encode`. `path` only names it in errors, and `on_stage` follows along.
+pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Stage -> ()) -> (Track, Repairs) fails { Fault } {
     let result = if t.stereo {
-        try moroi.restore(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() }, s)
+        try moroi.restore_watched(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() }, s, on_stage)
     } else {
-        try moroi.restore_mono(t.samples, t.sample_rate, s)
+        try moroi.restore_mono_watched(t.samples, t.sample_rate, s, on_stage)
     }
     match move result {
         .Ok(r) => {
             let samples = r.samples.clone()
-            let gain = r.gain_db + fit_scale(mut samples)
-            let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
-            let hiss = if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
-            let speed = if r.wow_percent is .Some(p) {
-                ", evened out speed errors of up to ${fixed(p, 2)}%"
-            } else if s.reference is .Some(_) {
-                ", left the speed alone (no usable reference tone, or no wobble)"
-            } else { "" }
-            let line = "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum$hiss$speed, changed the level by ${fixed(gain, 1)} dB\n"
-            (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, line)
+            let gain_db = r.gain_db + fit_scale(mut samples)
+            let did = Repairs { clicks: r.clicks, crackles: r.crackles, hum_hz: r.hum_hz, denoised: r.denoised, wow_percent: r.wow_percent, gain_db }
+            (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, did)
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
     }
+}
+
+/// One line on what was done, given what was asked for.
+pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
+    let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
+    let hiss = if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
+    let speed = if r.wow_percent is .Some(p) {
+        ", evened out speed errors of up to ${fixed(p, 2)}%"
+    } else if s.reference is .Some(_) {
+        ", left the speed alone (no usable reference tone, or no wobble)"
+    } else { "" }
+    "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
 }
 
 priv fn hum_text(r: moroi.Report) -> str {

@@ -1,0 +1,190 @@
+/// The HTTP side: the page, and a small JSON interface to the jobs.
+///
+///     POST   /api/jobs                     an Order; answers with the new job's Status
+///     PUT    /api/jobs/{id}/input?offset=N one part of the upload, at most PART_BYTES
+///     GET    /api/jobs/{id}                Status
+///     GET    /api/jobs/{id}/report         the grades before and after
+///     GET    /api/jobs/{id}/output         the restored recording
+///     DELETE /api/jobs/{id}
+///     GET    /api/info                     limits and curves
+///
+/// A trap here would end the server, so everything taken from a request goes through calls that
+/// can fail instead.
+namespace moroi_server
+
+pub const PART_BYTES: u64 = 4_194_304
+priv const READ_BYTES: u64 = 65_536
+
+priv const PAGE: u32 = 1
+priv const SCRIPT: u32 = 2
+priv const STYLE: u32 = 3
+priv const INFO: u32 = 4
+priv const CREATE: u32 = 5
+priv const STATUS: u32 = 6
+priv const DELETE: u32 = 7
+priv const INPUT: u32 = 8
+priv const REPORT: u32 = 9
+priv const OUTPUT: u32 = 10
+
+@derive(std.Json)
+pub struct CurveName { pub name: str, pub label: str }
+
+@derive(std.Json)
+pub struct Info {
+    pub max_bytes: u64
+    pub part_bytes: u64
+    pub keep_hours: f64
+    pub curves: Vec<CurveName>
+}
+
+@derive(Copy, std.Json)
+priv struct Received { received: u64 }
+
+/// A download under way. The file is opened anew for each block, so nothing leaks when a client
+/// goes away.
+priv struct Flight {
+    id: u64
+    conn: http.ConnId
+    path: str
+    at: u64
+    len: u64
+}
+
+pub layer Site(limits: Limits): http.Exchange needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let flights: std.sync.Mutex<Vec<Flight>> = std.sync.Mutex.new([])
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", PAGE)?
+        b.add(.Get, "/app.js", SCRIPT)?
+        b.add(.Get, "/style.css", STYLE)?
+        b.add(.Get, "/api/info", INFO)?
+        b.add_with_plan(.Post, "/api/jobs", CREATE, .Buffer { max_bytes: .Some(16_384) })?
+        b.add(.Get, "/api/jobs/{id}", STATUS)?
+        b.add(.Delete, "/api/jobs/{id}", DELETE)?
+        b.add(.Put, "/api/jobs/{id}/input", INPUT, http.RoutePolicy { max_body: .Some(PART_BYTES), body_plan: .Buffer { max_bytes: .Some(PART_BYTES) } })?
+        b.add(.Get, "/api/jobs/{id}/report", REPORT)?
+        b.add(.Get, "/api/jobs/{id}/output", OUTPUT)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(a) { return .Reply(a) }
+        if req.route_id != OUTPUT {
+            return .Reply(answer(limits, req) catch { Refused { status, code, msg } => http.Response.error_json(status, code, msg) })
+        }
+        let id = req.param(0) ?? ""
+        let (order, len) = result_of(limits.dir, id) catch {
+            Refused { status, code, msg } => return .Reply(http.Response.error_json(status, code, msg))
+        }
+        let kind = if order.format == "wav" { "audio/wav" } else { "audio/flac" }
+        let head = try {
+            http.ResponseHead.ok()
+                .with_content_type(kind)?
+                .with_header("Content-Disposition", "attachment; filename=\"${result_name(order)}\"")?
+        } catch { e => return .Reply(http.Response.error_json(500, "header", "$e")) }
+        let n = count.fetch_add(1, .Relaxed) + 1
+        let path = path_of(limits.dir, id, "output")
+        flights.with { mut list => list.push(Flight { id: n, conn: meta.conn_id, path: path.clone(), at: 0, len }) }
+        .Pull { head, flight: http.FlightId.new(n) }
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        for (name, value) in [
+            ("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+            ("X-Content-Type-Options", "nosniff")
+            ("Referrer-Policy", "no-referrer")
+            ("Cache-Control", "no-store")
+        ] {
+            head.headers.set(name, value) catch { e => std.sys.Stdio.eprintln("moroi-server: header $name: $e") }
+        }
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let next: Option<(str, u64, u64)> = flights.with { mut list =>
+            for f in mut list {
+                if f.id == flight.raw() {
+                    let at = f.at
+                    let n = std.num.min(READ_BYTES, f.len - at)
+                    f.at = at + n
+                    return .Some((f.path.clone(), at, n))
+                }
+            }
+            .None
+        }
+        let (path, at, n) = next ?? { return .Abort }
+        if n == 0 { return .Done }
+        // A result deleted half way must not look complete.
+        let block = read_block(path, at, n) catch { std.sys.IoError { .. } => return .Abort }
+        out.push_bytes(block)
+        .More
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        flights.with { mut list => list.retain { f => f.conn != meta.conn_id } }
+    }
+}
+
+/// Clears old jobs once per tick.
+pub layer Tidy(limits: Limits): http.Ticker needs { std.sys.Fs, std.sys.Clock } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        let _ = tidy(limits)
+        .Continue
+    }
+}
+
+priv fn read_block(path: str, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_exact_at(fd, at, n)?
+}
+
+priv fn result_of(dir: str, id: str) -> (Order, u64) needs { std.sys.Fs } fails { Refused } {
+    let (order, state) = find(dir, id)?
+    if !(state.phase is .Done) { fail refuse(409, "not_ready", "there is no result yet") }
+    (move order, size_of(dir, id, "output"))
+}
+
+priv fn answer(l: Limits, req: http.Request) -> http.Response needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let id = req.param(0) ?? ""
+    match req.route_id {
+        PAGE => http.Response.text(200, PAGE_HTML.clone()).with_content_type("text/html; charset=utf-8")
+        SCRIPT => http.Response.text(200, PAGE_JS.clone()).with_content_type("text/javascript; charset=utf-8")
+        STYLE => http.Response.text(200, PAGE_CSS.clone()).with_content_type("text/css; charset=utf-8")
+        INFO => http.Response.json(200, info(l))
+        CREATE => {
+            // Asking for JSON makes browsers check with the server before another site may post.
+            let kind = req.header("content-type") ?? ""
+            if !std.text.ascii_lower_str(kind).starts_with("application/json") { fail refuse(415, "content_type", "send the order as application/json") }
+            let order = std.json.decode_bytes<Order>(req.body_bytes()) catch { _ => fail refuse(400, "bad_order", "the order is not valid JSON or lacks a field") }
+            http.Response.json(201, status(l.dir, create(l, order)?)?)
+        }
+        INPUT => http.Response.json(200, Received { received: append(l, id, offset_of(req)?, req.body_bytes())? })
+        STATUS => http.Response.json(200, status(l.dir, id)?)
+        DELETE => {
+            remove(l.dir, id)?
+            http.Response.no_content()
+        }
+        REPORT => {
+            let _ = result_of(l.dir, id)?
+            let text = std.sys.Fs.read_text(path_of(l.dir, id, "report.json")) catch { _ => fail refuse(500, "storage", "the report is missing") }
+            http.Response.text(200, move text).with_content_type("application/json")
+        }
+        _ => http.Response.status(404)
+    }
+}
+
+priv fn offset_of(req: http.Request) -> u64 fails { Refused } {
+    let bad = refuse(400, "offset", "give the part's offset, as in ?offset=0")
+    let text = std.bytes.to_str(req.query()) catch { _ => fail bad }
+    let pairs = http.parse_query_pairs(text) catch { _ => fail bad }
+    for (name, value) in pairs {
+        if name == "offset" { return std.num.parse_u64(value) catch { _ => fail bad } }
+    }
+    fail bad
+}
+
+priv fn info(l: Limits) -> Info {
+    let curves: Vec<CurveName> = [CurveName { name: "riaa", label: "RIAA, from 1954" }]
+    for c in moroi.curves_78() { curves.push(CurveName { name: c.name.clone(), label: c.label.clone() }) }
+    Info { max_bytes: l.max_upload, part_bytes: PART_BYTES, keep_hours: l.keep_ms.to_f64() / 3_600_000.0, curves }
+}

@@ -59,6 +59,10 @@ pub fn Settings.preset(name: str) -> Option<Settings> {
     .None
 }
 
+/// The parts of a restoration, for showing progress. The first two repeat for each channel.
+@derive(Copy, Eq, Show)
+pub enum Stage { Clicks, Crackle, Listening, Filters, Finishing }
+
 /// Restored audio and what was done to it.
 pub struct Restored {
     /// In the layout of the input, with the same number of samples.
@@ -83,35 +87,48 @@ pub const PEAK_MARGIN_DB: f64 = 0.1
 
 /// Restores an interleaved stereo buffer.
 pub fn restore(buf: audio.Buffer, s: Settings) -> Restored fails { Error } {
-    let rate = check_samples(buf.samples, buf.sample_rate)?
-    if buf.samples.len() % 2 != 0 { fail .OddLength }
-    run_chain(buf.samples, [take_side(buf.samples, 0), take_side(buf.samples, 1)], rate, s)?
+    restore_watched(buf, s, { _ => () })?
 }
 
 /// Restores a mono signal.
 pub fn restore_mono(x: [f32], sample_rate: u32, s: Settings) -> Restored fails { Error } {
+    restore_mono_watched(x, sample_rate, s, { _ => () })?
+}
+
+/// Like `restore`, and tells `on_stage` about each stage before it starts.
+pub fn restore_watched(buf: audio.Buffer, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
+    let rate = check_samples(buf.samples, buf.sample_rate)?
+    if buf.samples.len() % 2 != 0 { fail .OddLength }
+    run_chain(buf.samples, [take_side(buf.samples, 0), take_side(buf.samples, 1)], rate, s, on_stage)?
+}
+
+/// Like `restore_mono`, and tells `on_stage` about each stage before it starts.
+pub fn restore_mono_watched(x: [f32], sample_rate: u32, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
     let rate = check_samples(x, sample_rate)?
-    run_chain(x, [x.to_vec()], rate, s)?
+    run_chain(x, [x.to_vec()], rate, s, on_stage)?
 }
 
 /// `sides` holds the channels of `input`, one or two.
-priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: Settings) -> Restored fails { Error } {
+priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
     let clicks: u64 = 0
     let crackles: u64 = 0
     for c in 0..sides.len() {
         if s.undo_riaa { sides[c] = equalize(sides[c], rate, RIAA, .Recording) }
         if s.declick is .Some(k) {
+            on_stage(.Clicks)
             let found = detect_clicks(sides[c], rate, k)
             clicks += found.len()
             sides[c] = repair_clicks(sides[c], rate, found)
         }
         if s.decrackle is .Some(k) {
+            on_stage(.Crackle)
             let (y, n) = decrackle(sides[c], rate, k)
             sides[c] = move y
             crackles += n
         }
     }
 
+    on_stage(.Listening)
     // The reference may be the very hum that goes next, so follow it now. Both channels were on
     // one tape or disc and share a mains supply, so the better channel decides for both.
     let map: Option<TimeMap> = .None
@@ -121,6 +138,7 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
         if s.dehum is .Some(_) { hum = louder_hum(move hum, detect_hum(sides[c], rate)) }
     }
 
+    on_stage(.Filters)
     let denoised = false
     for c in 0..sides.len() {
         if s.dehum is .Some(q) && hum is .Some(h) { sides[c] = dehum(sides[c], rate, h, q) }
@@ -138,6 +156,7 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
         for c in 0..sides.len() { sides[c] = equalize(sides[c], rate, curve, .Playback) }
     }
 
+    on_stage(.Finishing)
     let mono = sides.len() == 1
     let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[1]) }
     let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))

@@ -1,0 +1,105 @@
+/// Running jobs. Each one gets a process of its own, so that a file which makes the restoration
+/// trap or run out of memory ends that process and not the server.
+namespace moroi_server
+
+/// What `report.json` holds.
+@derive(std.Json)
+pub struct Outcome {
+    pub before: moroi.Report
+    pub after: moroi.Report
+    pub repairs: moroi_cli.Repairs
+    /// The repairs in one sentence.
+    pub summary: str
+}
+
+/// Restores one job after another until the task is cancelled.
+pub fn work_through(l: Limits, budget_ns: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        if next_queued(l.dir) is .Some(id) {
+            if !run_worker(l, id, budget_ns) { return }
+        } else {
+            std.tasks.sleep(std.time.millis(300)) catch { std.tasks.Cancelled { .. } => return }
+        }
+    }
+}
+
+/// Runs one job in its own process. Returns false when the server is stopping.
+priv fn run_worker(l: Limits, id: str, budget_ns: u64) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let result = try {
+        std.sys.Process.run_status(std.sys.Command {
+            program: std.sys.Process.self_path()?
+            args: ["work", l.dir.clone(), id.clone(), "--max-pcm", "${l.max_upload}"]
+            cwd: ""
+            stdout: .Null
+            stderr: .Inherit
+            timeout_ns: budget_ns
+        })?
+    }
+    std.sys.Fs.remove(path_of(l.dir, id, "pid")) catch { e => report("removing a process id", e) }
+    if read_state(l.dir, id) is .Some(s) && (s.phase is .Done || s.phase is .Failed) { return true }
+    // Ctrl-C reaches the worker first. If the server is stopping too, leave the job as it is, and
+    // the next start takes it up again.
+    std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return false }
+    let note = match result {
+        .Ok(_) => "The restoration stopped unexpectedly. The file may be damaged or too long for this server."
+        .Err(e) if e.kind is .TimedOut => "The restoration took too long and was stopped."
+        .Err(_) => "The restoration could not be started."
+    }
+    write_state(l.dir, id, State { phase: .Failed, note, percent: 0, since_ms: now_ms() }) catch { e => report("saving the state of a job", e) }
+    true
+}
+
+/// The body of a worker process.
+pub fn work(dir: str, id: str, max_pcm: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
+    let (order, _) = find(dir, id)?
+    std.sys.Fs.write(path_of(dir, id, "pid"), std.bytes.of_str("${std.sys.Process.pid()}")) catch { e => report("saving a process id", e) }
+    let last = try restore_job(dir, id, order, max_pcm)
+    // The number may soon belong to another process.
+    std.sys.Fs.remove(path_of(dir, id, "pid")) catch { e => report("removing a process id", e) }
+    let state = match last {
+        .Ok(_) => State { phase: .Done, note: "Finished", percent: 100, since_ms: now_ms() }
+        .Err(e) => State { phase: .Failed, note: e.msg.clone(), percent: 0, since_ms: now_ms() }
+    }
+    write_state(dir, id, state) catch { e => fail storage_fault(e) }
+}
+
+priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let settings = settings_for(order)?
+    let began = now_ms()
+    show(dir, id, "Reading the file", 2, began)
+    let data = std.sys.Fs.read_regular_bounded(path_of(dir, id, "input"), max_pcm) catch { e => fail storage_fault(e) }
+    let before = moroi_cli.decode_within(data, max_pcm) catch { e => fail unusable(e) }
+    show(dir, id, "Measuring the recording", 6, began)
+    let first = moroi_cli.grade_track(order.name, before) catch { e => fail unusable(e) }
+
+    // Clicks and crackle are looked for in each channel in turn, and take most of the time.
+    let rounds: u32 = (if before.stereo { 2 } else { 1 }) * (if settings.decrackle is .Some(_) { 2 } else { 1 })
+    let round: u32 = 0
+    let (after, repairs) = moroi_cli.restore_track(order.name, before, settings, { stage =>
+        let (note, percent): (str, u32) = match stage {
+            .Clicks => ("Repairing clicks", 15 + 60 * round / rounds)
+            .Crackle => ("Repairing crackle", 15 + 60 * round / rounds)
+            .Listening => ("Looking for hum", 75)
+            .Filters => ("Removing hum and rumble", 78)
+            .Finishing => ("Setting the level", 82)
+        }
+        round += 1
+        show(dir, id, note, std.num.min(percent, 82), began)
+    }) catch { e => fail unusable(e) }
+
+    show(dir, id, "Writing the result", 87, began)
+    let container: moroi_cli.Container = if order.format == "wav" { .Wav } else { .Flac }
+    let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
+    std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
+    show(dir, id, "Measuring the result", 92, began)
+    let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
+    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone() }
+    std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
+}
+
+priv fn unusable(e: moroi_cli.Fault) -> Refused { refuse(422, "unusable", e.msg) }
+
+/// Progress is a courtesy: if it cannot be written, the work goes on.
+priv fn show(dir: str, id: str, note: str, percent: u32, since_ms: u64) needs { std.sys.Stdio, std.sys.Fs } {
+    write_state(dir, id, State { phase: .Working, note: note.clone(), percent, since_ms }) catch { e => report("saving the state of a job", e) }
+}
