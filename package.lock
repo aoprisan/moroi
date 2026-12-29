@@ -22,9 +22,10 @@ Lock {
     LockedDep {
       name: "dreyri"
       url: "https://github.com/aoprisan/dreyri.git"
-      version: "0.8.0"
-      commit: "c2576e40d00e5fe95203a3c5931caeedd0a14c8a"
-      hash: "blake3:67655b2e1b3da13882e5b42b8ae5af0a367754f047ce618b60bb5bc45ec6a87d"
+      version: "0.9.0"
+      ref: "refs/tags/v0.9.0"
+      commit: "aabcb386166f9ccde0a1a5be72c12b5eab0937b3"
+      hash: "blake3:2c89b55777f0c47bce465dda883276a6191069ff21f9ae1b79481a7ab9f4ac78"
       path: "dreyri"
       deps: ["html", "http"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
