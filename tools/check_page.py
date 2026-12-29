@@ -2,6 +2,7 @@
 
 FIXTURES is the folder that make_fixture.py wrote. Needs: pip install playwright && playwright install chromium
 """
+import array
 import json
 import signal
 import subprocess
@@ -10,6 +11,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -157,6 +159,32 @@ def tries_again(page, data, job):
     ok("a recording is restored again with other settings, without another upload")
 
 
+def rebuilds_peaks(page, data, fixtures):
+    """An overloaded recording: the result says so, and other settings rebuild the peaks."""
+    loud = data / "loud.wav"
+    with wave.open(str(fixtures / "clean.wav")) as f:
+        params, pcm = f.getparams(), array.array("h", f.readframes(f.getnframes()))
+    top = max(map(abs, pcm))
+    with wave.open(str(loud), "wb") as f:
+        f.setparams(params)
+        f.writeframes(array.array("h", (max(-32768, min(32767, v * 43000 // top)) for v in pcm)).tobytes())
+    page.goto(URL)
+    page.set_input_files("#recording", loud)
+    page.get_by_role("button", name="Restore", exact=True).click()
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#clipped")).to_contain_text("recorded too loud")
+    first = page.url
+    page.get_by_role("link", name="Try other settings").click()
+    expect(page.locator("#declip")).not_to_be_checked()
+    page.check("#declip")
+    page.get_by_role("button", name="Restore again").click()
+    page.wait_for_url(lambda url: "/again" not in url and url != first)
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#summary")).to_contain_text("clipped peaks")
+    expect(page.locator("#clipped")).to_have_count(0)
+    ok("a recording that was too loud says so, and its peaks can be rebuilt")
+
+
 def deletes(page, data, job):
     page.click("text=Delete this job")
     page.get_by_role("button", name="No", exact=True).click()
@@ -245,6 +273,7 @@ def main():
             other = has_an_address(page, tab, job)
             tries_again(other, data, job)
             deletes(other, data, job)
+            rebuilds_peaks(other, data, fixtures)
             takes_large_parts()
             refuses(page)
             server = outlives_a_restart(page, data, fixtures, server)

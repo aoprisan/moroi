@@ -21,6 +21,8 @@ pub enum Command {
         preset: str,
         @cli.Command(help: "Apply a playback curve, for transfers made without one", value_name: "NAME")
         curve: Option<str>,
+        @cli.Command(help: "Rebuild peaks that an overloaded recorder cut off. The recording gets quieter to make room")
+        declip: bool,
         @cli.Command(help: "First undo an RIAA curve that should not have been used")
         undo_riaa: bool,
         @cli.Command(help: "Turn steady hiss down by up to this many dB (1 to 40; 12 is a good start)", value_name: "DB")
@@ -83,8 +85,9 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, undo_riaa, denoise, noise_sample, reference } => {
+        .Restore { input, output, preset, curve, declip, undo_riaa, denoise, noise_sample, reference } => {
             let settings = settings_of(preset, curve, undo_riaa)?
+            settings.declip = declip
             settings.denoise = reduction_of(denoise, noise_sample.is_some())?
             settings.noise_sample = span_of(noise_sample)?
             settings.reference = reference_of(reference)?
@@ -157,6 +160,8 @@ priv fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
 /// What a restoration did.
 @derive(Copy, Show, std.Json)
 pub struct Repairs {
+    /// Clipped peaks that were rebuilt.
+    pub peaks: u64 = 0
     pub clicks: u64
     pub crackles: u64
     pub hum_hz: Option<u32>
@@ -177,7 +182,7 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
         .Ok(r) => {
             let samples = r.samples.clone()
             let gain_db = r.gain_db + fit_scale(mut samples)
-            let did = Repairs { clicks: r.clicks, crackles: r.crackles, hum_hz: r.hum_hz, denoised: r.denoised, wow_percent: r.wow_percent, gain_db }
+            let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, hum_hz: r.hum_hz, denoised: r.denoised, wow_percent: r.wow_percent, gain_db }
             (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, did)
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
@@ -202,7 +207,8 @@ pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
         ", left the speed alone (no usable reference tone, or no wobble)"
     } else { "" }
     let clicks = if s.declick is .None && s.decrackle is .None { "left clicks alone" } else { "repaired ${r.clicks} clicks and ${r.crackles} crackles" }
-    "$clicks, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
+    let peaks = if !s.declip { "" } else if r.peaks == 0 { "found no clipped peaks, " } else { "rebuilt ${r.peaks} clipped peaks, " }
+    "$peaks$clicks, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
 }
 
 priv fn hum_text(r: moroi.Report) -> str {

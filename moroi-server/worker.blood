@@ -114,6 +114,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     let round: u32 = 0
     let (after, repairs) = moroi_cli.restore_track(order.name, before, settings, { stage =>
         let (note, percent): (str, u32) = match stage {
+            .Peaks => ("Rebuilding clipped peaks", 12)
             .Clicks => ("Repairing clicks", 15 + 60 * round / rounds)
             .Crackle => ("Repairing crackle", 15 + 60 * round / rounds)
             .Listening => ("Looking for hum", 75)
