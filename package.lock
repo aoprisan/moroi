@@ -23,9 +23,8 @@ Lock {
       name: "dreyri"
       url: "https://github.com/aoprisan/dreyri.git"
       version: "0.9.0"
-      ref: "refs/tags/v0.9.0"
-      commit: "aabcb386166f9ccde0a1a5be72c12b5eab0937b3"
-      hash: "blake3:2c89b55777f0c47bce465dda883276a6191069ff21f9ae1b79481a7ab9f4ac78"
+      commit: "695066d1f1f8e0c30e06ff15c15964a6928954ae"
+      hash: "blake3:72f4c12bea57753b1c933ce798796159366f112bddb7b1fcafe63caa38e4d8f9"
       path: "dreyri"
       deps: ["html", "http"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
