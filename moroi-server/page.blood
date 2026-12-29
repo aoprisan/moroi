@@ -29,10 +29,10 @@ pub struct Page {
 
 /// The fields of the form, as typed, so that a refused form can show them again.
 @derive(std.Json)
-pub struct Choices { preset: str, clicks: str, format: str, curve: str, undo: bool, declip: bool, denoise: str, reference: str }
+pub struct Choices { preset: str, clicks: str, format: str, curve: str, undo: bool, declip: bool, denoise: str, reference: str, tracks: str }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "", tracks: "" } }
 }
 
 @derive(std.Json)
@@ -202,6 +202,7 @@ priv fn choices_of(input: dreyri.Input) -> Choices {
         declip: input.get("declip") != ""
         denoise: input.get("denoise")
         reference: input.get("reference").trim().clone()
+        tracks: input.get("tracks")
     }
 }
 
@@ -216,6 +217,7 @@ priv fn choices_from(o: Order) -> Choices {
         declip: o.declip
         denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
+        tracks: if o.tracks is .Some(n) { "$n" } else { "" }
     }
 }
 
@@ -234,6 +236,7 @@ priv fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         declip: c.declip
         denoise: number("the hiss reduction", c.denoise)?
         reference: number("the steady tone", c.reference)?
+        tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
     }
     let _ = settings_for(order)?
     order
@@ -308,6 +311,17 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
             v.leaf("span", [], "Rebuild peaks that were recorded too loud. The result gets quieter.")
         }
+        v.leaf("h2", [], "Is it a whole side of a record?")
+        v.el("div", [("class", "options")]) { mut v =>
+            option(mut v, "tracks", "Tracks") { mut v =>
+                let ways: Vec<(str, str)> = [("", "Leave it in one piece"), ("0", "Split it at the silences")]
+                for n in 2..=12u64 { ways.push(("$n", "Split it into $n tracks")) }
+                // A script may have asked for another number.
+                if m.order is .Some(o) && o.tracks is .Some(n) && (n == 1 || n > 12) { ways.push(("$n", "Split it into $n tracks")) }
+                pick(mut v, "tracks", c.tracks, ways)
+            }
+        }
+        v.leaf("p", [("class", "soft")], "You get each track as a file, and the whole side too. The number from the sleeve helps when the silences are short.")
         // It would close at the next update otherwise, and hide what was refused.
         let more = c.format != "flac" || c.curve != "" || c.undo || c.reference != ""
         v.el("details", mark(more, "open", [])) { mut v =>
@@ -400,6 +414,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     }
                 }
             }
+            if m.outcome is .Some(o) && o.tracks is .Some(all) { track_list(mut v, job, all, m.order) }
             if m.outcome is .Some(o) { measured(mut v, o, m.keep_hours) }
         } else if m.problem == "" { deck(mut v, "") { mut v => v.leaf("p", [("role", "status")], "Loading") } }
         v.el("div", [("class", "actions")]) { mut v =>
@@ -430,7 +445,7 @@ priv fn waves(mut v: dreyri.View<Msg>, s: Shape) {
         v.el("figcaption", []) { mut v =>
             v.leaf("span", [("class", "before")], "Peaks removed")
             v.leaf("span", [("class", "after")], "Result")
-            v.leaf("span", [], duration(s.seconds))
+            v.leaf("span", [], moroi_cli.duration(s.seconds))
         }
     }
 }
@@ -455,9 +470,28 @@ priv fn bars(levels: Vec<u32>, front: Vec<u32>) -> str {
 /// Silence is a thin line.
 priv fn half_bar(level: u32) -> u64 { std.num.clamp(level.to_u64(), 2, 100) / 2 }
 
-priv fn duration(seconds: f64) -> str {
-    let s = std.f64.round(std.f64.max(seconds, 0.0)).to_u64()
-    "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+priv fn track_list(mut v: dreyri.View<Msg>, job: Status, all: Vec<Cut>, order: Option<Order>) {
+    v.leaf("h2", [], "Tracks")
+    let wanted: u64 = if order is .Some(o) && o.tracks is .Some(n) { n } else { 0 }
+    if all.len() == 0 || all.len() < wanted {
+        let found = if all.len() == 0 { "There are no silences to split it at." } else { "There are silences for only ${all.len()} of $wanted tracks." }
+        let more = if wanted == 0 { " “Try other settings” takes the number of tracks, which finds shorter ones." } else { "" }
+        v.leaf("p", [("id", "few"), ("class", "soft")], "$found$more")
+    }
+    if all.len() == 0 { return }
+    v.el("table", [("id", "tracks")]) { mut v =>
+        v.el("thead", []) { mut v => v.el("tr", []) { mut v => for name in ["Track", "Start", "Length", "Download"] { v.leaf("th", [("scope", "col")], name) } } }
+        v.el("tbody", []) { mut v =>
+            for i in 0..all.len() {
+                v.el("tr", []) { mut v =>
+                    v.leaf("th", [("scope", "row")], "${i + 1}")
+                    v.leaf("td", [], moroi_cli.duration(all[i].from_s))
+                    v.leaf("td", [], moroi_cli.duration(all[i].seconds))
+                    v.el("td", []) { mut v => v.leaf("a", [("href", "/api/jobs/${job.id}/tracks/${i + 1}"), ("download", ""), ("aria-label", "Download track ${i + 1}, ${megabytes(all[i].size)}")], megabytes(all[i].size)) }
+                }
+            }
+        }
+    }
 }
 
 priv fn note_of(job: Status) -> str {
@@ -637,6 +671,7 @@ th, td { padding: .7rem 0 .7rem 1rem; border-bottom: 1px solid var(--line); text
 th:first-child { padding-left: 0; text-align: left; }
 thead th { color: var(--soft); font-size: .9375rem; }
 td:last-child { font-weight: 700; }
+td a { color: var(--mark); white-space: nowrap; }
 .same td { color: var(--soft); font-weight: 400; }
 .soft { color: var(--soft); font-size: .9375rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1.75rem; }

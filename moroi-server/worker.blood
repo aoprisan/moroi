@@ -12,7 +12,13 @@ pub struct Outcome {
     pub summary: str
     /// For drawing. `.None` in reports of older versions.
     pub shape: Option<Shape>
+    /// The tracks that were saved. `.None` when nobody asked for them, empty when there was nothing to split.
+    pub tracks: Option<Vec<Cut>>
 }
+
+/// One track of the result, saved as `track-1` and so on.
+@derive(Copy, std.Json)
+pub struct Cut { pub from_s: f64, pub seconds: f64, pub size: u64 }
 
 /// The outline of a recording before and after: the loudest sample in each of up to `SLICES` equal parts, in
 /// percent of the loudest of all.
@@ -129,6 +135,11 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     let container: moroi_cli.Container = if order.format == "wav" { .Wav } else { .Flac }
     let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
+    let tracks: Option<Vec<Cut>> = .None
+    if order.tracks is .Some(n) {
+        show(dir, id, "Splitting it into tracks", 90, began)
+        tracks = .Some(save_tracks(dir, id, after, if n == 0 { .None } else { .Some(n) }, container)?)
+    }
     show(dir, id, "Measuring the result", 92, began)
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
     let taken = moroi_cli.removed_track(before, after, settings, repairs) catch { e => fail unusable(e) }
@@ -136,8 +147,22 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
         let sound = moroi_cli.encode(gone, .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "removed"), sound) catch { e => fail storage_fault(e) }
     }
-    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)) }
+    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)), tracks }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
+}
+
+/// A recording in one piece has its track already: the result.
+priv fn save_tracks(dir: str, id: str, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> Vec<Cut> needs { std.sys.Fs } fails { Refused } {
+    let found = moroi_cli.tracks_in("the result", whole, count) catch { e => fail unusable(e) }
+    let out: Vec<Cut> = []
+    if found.len() < 2 { return out }
+    let rate = whole.sample_rate.to_f64()
+    for p in found {
+        let bytes = moroi_cli.encode(moroi_cli.cut(whole, p), container) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
+        out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
+    }
+    out
 }
 
 priv fn unusable(e: moroi_cli.Fault) -> Refused { refuse(422, "unusable", e.msg) }

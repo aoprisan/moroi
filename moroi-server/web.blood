@@ -5,6 +5,7 @@
 ///     GET    /api/jobs/{id}                Status
 ///     GET    /api/jobs/{id}/report         the grades before and after
 ///     GET    /api/jobs/{id}/output         the restored recording
+///     GET    /api/jobs/{id}/tracks/{n}     one track, from 1, if the order asked for them; the report lists them
 ///     GET    /api/jobs/{id}/removed        what the repairs took out, unless they corrected the speed
 ///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done
 ///     DELETE /api/jobs/{id}
@@ -25,6 +26,7 @@ priv const REPORT: u32 = 9
 priv const OUTPUT: u32 = 10
 priv const ORIGINAL: u32 = 11
 priv const REMOVED: u32 = 12
+priv const TRACK: u32 = 13
 
 @derive(std.Json)
 pub struct CurveName { pub name: str, pub label: str }
@@ -51,6 +53,7 @@ pub layer Api(limits: Limits): http.App needs { std.sys.Stdio, std.sys.Fs, std.s
         b.add(.Get, "/api/jobs/{id}/output", OUTPUT)?
         b.add(.Get, "/api/jobs/{id}/input", ORIGINAL)?
         b.add(.Get, "/api/jobs/{id}/removed", REMOVED)?
+        b.add(.Get, "/api/jobs/{id}/tracks/{n}", TRACK)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -96,6 +99,13 @@ priv fn answer(l: Limits, req: http.Request) -> http.Response needs { std.sys.St
             let (order, _) = result_of(l.dir, id)?
             if size_of(l.dir, id, "removed") == 0 { fail refuse(404, "not_found", "there is no recording of what was removed") }
             dreyri.send_file(path_of(l.dir, id, "removed"), result_name(order, "removed", "flac"), audio_type("flac")) catch { e => fail storage_fault(e) }
+        }
+        TRACK => {
+            let (order, _) = result_of(l.dir, id)?
+            let none = refuse(404, "not_found", "there is no such track")
+            let n = std.num.parse_u64(req.param(1) ?? "") catch { _ => fail none }
+            if size_of(l.dir, id, "track-$n") == 0 { fail none }
+            dreyri.send_file(path_of(l.dir, id, "track-$n"), result_name(order, moroi_cli.two_digits(n), order.format), audio_type(order.format)) catch { e => fail storage_fault(e) }
         }
         ORIGINAL => {
             let (order, _) = result_of(l.dir, id)?

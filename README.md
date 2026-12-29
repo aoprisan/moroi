@@ -116,6 +116,17 @@ RIAA is within 0.2 dB of the published table from 20 Hz to 20 kHz at 44.1, 48 an
 table follows IASA TC-04, section 5.2.6; treat its curves as starting points, because labels were not
 consistent.
 
+## What `split` does
+
+`moroi split SIDE.flac FOLDER` saves each track of a record side as `SIDE 01.flac` and so on. Restore the side first.
+On the page, and with `tracks` in a server order, the split follows the restoration.
+
+A gap is where the level stays near the quietest there is for a second or more, at least 20 dB below the music.
+Clicks don't matter. Tracks last at least 20 seconds. Each file starts 0.3 seconds before the music and ends up to a second after it.
+
+`--tracks NUMBER` helps when that goes wrong: it takes the longest gaps, and accepts shorter ones, from 0.4 seconds.
+Live records and medleys have no gaps, and a long pause within a piece looks like one.
+
 ## What the report means
 
 | Field | Meaning |

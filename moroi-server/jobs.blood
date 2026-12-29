@@ -2,7 +2,7 @@
 /// and the worker, a separate process, needs no other channel to report on.
 ///
 /// `DATA/ID/` holds `job.json` (what was asked), `state.json` (how far it is), `input`, and later
-/// `output` and `report.json`. `pid` exists while a worker process is on it.
+/// `output`, `removed`, `track-1` and so on, and `report.json`. `pid` exists while a worker process is on it.
 namespace moroi_server
 
 pub struct Limits {
@@ -36,6 +36,8 @@ pub struct Order {
     pub declip: bool = false
     pub denoise: Option<f64>
     pub reference: Option<f64>
+    /// Save the tracks too: this many, or 0 for one between every two clear silences.
+    pub tracks: Option<u64> = .None
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -117,6 +119,7 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     if o.reference is .Some(hz) {
         s.reference = .Some(moroi.ReferenceHz.check(hz) ?? { fail refuse(422, "reference", "the reference tone must be 20 to 20000 Hz") })
     }
+    if o.tracks is .Some(n) && n > moroi.MOST_TRACKS { fail refuse(422, "tracks", "the number of tracks must be at most ${moroi.MOST_TRACKS}") }
     s
 }
 
@@ -131,12 +134,12 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     let ids = list(l.dir)?
     if ids.len() >= l.max_jobs { fail refuse(503, "busy", "the server has too many jobs; try again later") }
     // The result can be bigger than a compressed original, and what was removed takes room too, so each recording
-    // counts four times.
+    // counts four times, and once more for its tracks.
     let used: u64 = 0
     for id in ids {
-        if read_order(l.dir, id) is .Some(other) { used += 4 * std.num.min(other.size, l.max_upload) }
+        if read_order(l.dir, id) is .Some(other) { used += room_for(other) * std.num.min(other.size, l.max_upload) }
     }
-    if used + 4 * o.size > l.max_stored { fail refuse(503, "full", "the server's storage is full; try again later") }
+    if used + room_for(o) * o.size > l.max_stored { fail refuse(503, "full", "the server's storage is full; try again later") }
 
     let id = new_id()?
     try {
@@ -147,6 +150,8 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     } catch { e => fail storage_fault(e) }
     id
 }
+
+priv fn room_for(o: Order) -> u64 { if o.tracks is .Some(_) { 5 } else { 4 } }
 
 /// Creates a job from a recording that is already on this disk, at `path`, and puts it in the queue.
 pub fn adopt(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {

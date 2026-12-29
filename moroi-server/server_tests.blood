@@ -334,7 +334,7 @@ test "the outline of any recording can be drawn" {
     assert bars([0, 100], []) == "M0 49h2v2h-2zM3 0h2v100h-2z"
     // Only what sticks out, and nothing where the result is as loud.
     assert bars([50, 100, 10], [50, 40, 90]) == "M3 0h2v30h-2zM3 100h2v-30h-2z"
-    assert duration(0.0) == "0:00" && duration(65.4) == "1:05" && duration(3725.0) == "62:05"
+    assert moroi_cli.duration(0.0) == "0:00" && moroi_cli.duration(65.4) == "1:05" && moroi_cli.duration(3725.0) == "62:05"
 }
 
 priv fn fx_from(k: Option<moroi.Threshold>, want: f64) -> bool {
@@ -411,5 +411,51 @@ test "a finished recording can be restored again with other settings" {
         let full = Limits { max_jobs: 1, ..l.clone() }
         assert (try again(full, id, fx_order(1))) is .Err(e) && e.code == "busy"
         assert list(l.dir)?.len() == 1
+    }
+}
+
+test "the tracks of a side can be downloaded" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // Two tracks of 6 s with 1 s of quiet around them, at a low rate.
+        let x: Vec<f32> = []
+        for i in 0..120_000u64 {
+            let s = i.to_f64() / 8000.0
+            let on = (s >= 1.0 && s < 7.0) || (s >= 8.0 && s < 14.0)
+            let loud: f64 = if on { 0.3 } else { 0.0003 }
+            x.push((loud * std.f64.sin(0.3 * i.to_f64()) + 0.0003 * std.f64.sin(0.001 * (i % 9_973).to_f64() * i.to_f64())).to_f32())
+        }
+        let wav = moroi_cli.encode(moroi_cli.Track { sample_rate: 8000, stereo: false, samples: move x }, .Wav)?
+        let l = Limits { max_upload: 1_000_000, max_stored: 20_000_000, ..fx_limits(tmp.path()) }
+        provide { Api(l.clone()), http.Exchange.FromApp } {
+            for (asked_for, count) in [(2u64, 2u64), (0, 0), (3, 2)] {
+                let id = create(l, Order { tracks: .Some(asked_for), ..fx_order(wav.len()) })?
+                let _ = append(l, id, 0, wav)?
+                work(l.dir, id, l.max_upload)?
+                let tracks = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<Outcome>()?.tracks ?? { assert false; return }
+                assert tracks.len() == count
+                for n in 1..=count {
+                    let file = http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks/$n"))
+                    assert file.status == 200 && (file.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ 0$n.wav\"")
+                    let made = std.sys.Fs.read(path_of(l.dir, id, "track-$n"))?
+                    let seconds = moroi_cli.decode(made)?.samples.len().to_f64() / 8000.0
+                    assert made.len() == tracks[n - 1].size && seconds == tracks[n - 1].seconds && seconds >= 6.0 && seconds <= 7.5
+                }
+                for bad in ["0", "9", "x", "-1", "99999999999999999999"] { assert http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks/$bad")).status == 404 }
+                assert http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks/1%2F..%2Finput")).status >= 400
+
+                let page: Page = std.Default.default()
+                assert fx_go(mut page, "/jobs/$id")
+                fx_tell(mut page, fx_ask(l, Msg.Look { id: id.clone() }))
+                let html = fx_html(page)
+                assert html.contains("/api/jobs/$id/tracks/2") == (count == 2)
+                assert html.contains("no silences to split it at") == (count == 0)
+                assert html.contains("only 2 of 3 tracks") == (asked_for == 3)
+                remove(l.dir, id)?
+            }
+            let many = http.call_exchange(fx_post(Order { tracks: .Some(41), ..fx_order(10) }))
+            assert many.status == 422 && fx_code(many) == "tracks"
+        }
     }
 }
