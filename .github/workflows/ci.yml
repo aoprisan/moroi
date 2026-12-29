@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: pip install --break-system-packages playwright==1.63.0
+      - run: playwright install --with-deps chromium
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg lock
+      - run: git diff --exit-code # The lock file is up to date.
+      - run: blood check --all-errors
+      - run: blood lint
+      - run: blood test
+      - run: blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
+      - run: blood build moroi_cli.main -o build/moroi
+      - run: blood build moroi_server.main -o build/moroi-server
+      - run: python3 tools/make_fixture.py build/fixture
+      - name: Restore a recording with the command
+        run: |
+          build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac
+          build/moroi analyze build/worn.flac
+      - run: python3 tools/check_page.py build/fixture
