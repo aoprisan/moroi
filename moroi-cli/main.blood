@@ -1,0 +1,255 @@
+/// Grade and restore vinyl, shellac and tape transfers
+namespace moroi_cli
+
+@derive(cli.Command)
+@cli.Command(name: "moroi", version: "0.1.0")
+pub enum Command {
+    /// Report what is wrong with a recording
+    Analyze {
+        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        input: str,
+        @cli.Command(help: "Print the report as JSON")
+        json: bool,
+    }
+    /// Repair a recording: clicks, hum, DC offset and rumble
+    Restore {
+        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        input: str,
+        @cli.Command(positional: true, help: "Where to write it: .wav or .flac, 24 bit")
+        output: str,
+        @cli.Command(help: "vinyl, shellac or tape", default: "vinyl", value_name: "NAME")
+        preset: str,
+        @cli.Command(help: "Apply a playback curve, for transfers made without one", value_name: "NAME")
+        curve: Option<str>,
+        @cli.Command(help: "First undo an RIAA curve that should not have been used")
+        undo_riaa: bool,
+        @cli.Command(help: "Turn steady hiss down by up to this many dB (1 to 40; 12 is a good start)", value_name: "DB")
+        denoise: Option<f64>,
+        @cli.Command(help: "Seconds that hold only noise, such as 0.2-1.5. Otherwise the noise is estimated", value_name: "FROM-TO")
+        noise_sample: Option<str>,
+        @cli.Command(help: "Correct wow and flutter from a steady tone recorded near this frequency", value_name: "HZ")
+        reference: Option<f64>,
+    }
+    /// List the playback curves
+    Curves
+}
+
+priv fn read_track(path: str) -> Track needs { std.sys.Fs } fails { Fault } {
+    let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
+    }
+    decode(data) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+}
+
+/// Grades `t`; `path` only names it in errors.
+pub fn grade_track(path: str, t: Track) -> moroi.Report fails { Fault } {
+    let result = if t.stereo {
+        try moroi.analyze(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() })
+    } else {
+        try moroi.analyze_mono(t.samples, t.sample_rate)
+    }
+    match result {
+        .Ok(a) => a.report
+        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
+    }
+}
+
+/// `x` with `places` digits after the point.
+pub fn fixed(x: f64, places: u32) -> str { audio.fmt_fixed(x.to_f32(), places) }
+
+/// The report as aligned lines.
+pub fn report_text(path: str, t: Track, r: moroi.Report) -> str {
+    let frames = if t.stereo { t.samples.len() / 2 } else { t.samples.len() }
+    let layout = if t.stereo { "stereo" } else { "mono" }
+    let hum = if r.hum_hz is .Some(hz) { "$hz Hz at ${fixed(r.hum_level_db, 1)} dBFS" } else { "none" }
+    let out = "$path: ${t.sample_rate} Hz, $layout, ${fixed(frames.to_f64() / t.sample_rate.to_f64(), 1)} s\n"
+    out.push("  clicks           ${fixed(r.clicks_per_minute, 1)} per minute\n")
+    out.push("  crackle          ${fixed(r.crackle_density, 1)} per second\n")
+    out.push("  noise floor      ${fixed(r.noise_floor_db, 1)} dBFS\n")
+    out.push("  hum              $hum\n")
+    out.push("  loudness         ${fixed(r.lufs, 1)} LUFS\n")
+    out.push("  true peak        ${fixed(r.true_peak_db, 1)} dBTP\n")
+    out.push("  DC offset        ${fixed(r.dc_offset, 5)}\n")
+    out.push("  clipped samples  ${r.clipped_samples}\n")
+    out.push("  channel balance  ${fixed(r.channel_balance_db, 1)} dB (left - right)\n")
+    out
+}
+
+priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    match command {
+        .Analyze { input, json } => {
+            let track = read_track(input)?
+            let report = grade_track(input, track)?
+            let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
+            say(text)?
+        }
+        .Restore { input, output, preset, curve, undo_riaa, denoise, noise_sample, reference } => {
+            let settings = settings_of(preset, curve, undo_riaa)?
+            settings.denoise = reduction_of(denoise, noise_sample.is_some())?
+            settings.noise_sample = span_of(noise_sample)?
+            settings.reference = reference_of(reference)?
+            let container = container_of(output)?
+            if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
+            let before = read_track(input)?
+            let (after, did) = restore_track(input, before, settings, { _ => () })?
+            write_file(output, encode(after, container)?)?
+            say(repairs_text(did, settings))?
+            say(change_text(grade_track(input, before)?, grade_track(output, after)?))?
+        }
+        .Curves => say(curves_text())?
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }
+}
+
+priv fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.write(path, data) catch {
+        std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
+    }
+}
+
+/// Whether both paths lead to one file. An output that does not exist yet cannot.
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let x = std.sys.Fs.resolve(a) catch { std.sys.IoError { .. } => return false }
+    let y = std.sys.Fs.resolve(b) catch { std.sys.IoError { .. } => return false }
+    x == y
+}
+
+priv fn settings_of(preset: str, curve: Option<str>, undo_riaa: bool) -> moroi.Settings fails { Fault } {
+    let s = moroi.Settings.preset(preset) ?? { fail Fault { msg: "unknown preset '$preset': use vinyl, shellac or tape" } }
+    s.undo_riaa = undo_riaa
+    if curve is .Some(name) {
+        s.curve = .Some(moroi.find_curve(name) ?? { fail Fault { msg: "unknown curve '$name': see 'moroi curves'" } })
+    }
+    s
+}
+
+priv fn reduction_of(db: Option<f64>, sampled: bool) -> Option<moroi.Reduction> fails { Fault } {
+    if db is .Some(v) {
+        return .Some(moroi.Reduction.check(v) ?? { fail Fault { msg: "--denoise takes 1 to 40 dB" } })
+    }
+    if sampled { fail Fault { msg: "--noise-sample needs --denoise" } }
+    .None
+}
+
+priv fn reference_of(hz: Option<f64>) -> Option<moroi.ReferenceHz> fails { Fault } {
+    if hz is .Some(v) {
+        return .Some(moroi.ReferenceHz.check(v) ?? { fail Fault { msg: "--reference takes 20 to 20000 Hz" } })
+    }
+    .None
+}
+
+/// Reads `FROM-TO` in seconds.
+priv fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
+    if text is .Some(t) {
+        let bad = Fault { msg: "--noise-sample takes seconds as FROM-TO, such as 0.2-1.5" }
+        let dash = t.find("-") ?? { fail bad }
+        let from = std.num.parse_f64(t[0..dash]) ?? { fail bad }
+        let to = std.num.parse_f64(t[dash + 1..t.len()]) ?? { fail bad }
+        return .Some(moroi.Span { from, to })
+    }
+    .None
+}
+
+/// The repaired track, scaled to fit the output format, and a line on what was done.
+/// What a restoration did.
+@derive(Copy, Show, std.Json)
+pub struct Repairs {
+    pub clicks: u64
+    pub crackles: u64
+    pub hum_hz: Option<u32>
+    pub denoised: bool
+    pub wow_percent: Option<f64>
+    /// Level change in dB, including what it took to fit full scale.
+    pub gain_db: f64
+}
+
+/// Restores `t`, ready for `encode`. `path` only names it in errors, and `on_stage` follows along.
+pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Stage -> ()) -> (Track, Repairs) fails { Fault } {
+    let result = if t.stereo {
+        try moroi.restore_watched(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() }, s, on_stage)
+    } else {
+        try moroi.restore_mono_watched(t.samples, t.sample_rate, s, on_stage)
+    }
+    match move result {
+        .Ok(r) => {
+            let samples = r.samples.clone()
+            let gain_db = r.gain_db + fit_scale(mut samples)
+            let did = Repairs { clicks: r.clicks, crackles: r.crackles, hum_hz: r.hum_hz, denoised: r.denoised, wow_percent: r.wow_percent, gain_db }
+            (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, did)
+        }
+        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
+    }
+}
+
+/// One line on what was done, given what was asked for.
+pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
+    let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
+    let hiss = if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
+    let speed = if r.wow_percent is .Some(p) {
+        ", evened out speed errors of up to ${fixed(p, 2)}%"
+    } else if s.reference is .Some(_) {
+        ", left the speed alone (no usable reference tone, or no wobble)"
+    } else { "" }
+    "repaired ${r.clicks} clicks and ${r.crackles} crackles, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
+}
+
+priv fn hum_text(r: moroi.Report) -> str {
+    if r.hum_hz is .Some(_) { fixed(r.hum_level_db, 1) } else { "none" }
+}
+
+/// What was measured, before and after.
+pub fn comparison(a: moroi.Report, b: moroi.Report) -> Vec<(str, str, str)> {
+    [
+        ("clicks per minute", fixed(a.clicks_per_minute, 1), fixed(b.clicks_per_minute, 1))
+        ("crackle per second", fixed(a.crackle_density, 1), fixed(b.crackle_density, 1))
+        ("noise floor, dBFS", fixed(a.noise_floor_db, 1), fixed(b.noise_floor_db, 1))
+        ("hum, dBFS", hum_text(a), hum_text(b))
+        ("loudness, LUFS", fixed(a.lufs, 1), fixed(b.lufs, 1))
+        ("true peak, dBTP", fixed(a.true_peak_db, 1), fixed(b.true_peak_db, 1))
+        ("DC offset", fixed(a.dc_offset, 5), fixed(b.dc_offset, 5))
+        ("clipped samples", "${a.clipped_samples}", "${b.clipped_samples}")
+        ("channel balance, dB", fixed(a.channel_balance_db, 1), fixed(b.channel_balance_db, 1))
+    ]
+}
+
+/// Before and after, side by side.
+pub fn change_text(a: moroi.Report, b: moroi.Report) -> str {
+    let out = "  ${pad_to("", 20)}${pad_to("before", 10)}after\n"
+    for (name, x, y) in comparison(a, b) { out.push("  ${pad_to(name, 20)}${pad_to(x, 10)}$y\n") }
+    out
+}
+
+priv fn pad_to(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// The curve table as aligned lines.
+pub fn curves_text() -> str {
+    let out = "name           turnover  at 10 kHz  label\nriaa           500 Hz    -13.7 dB   RIAA, from 1954\n"
+    for c in moroi.curves_78() {
+        let hz = "${fixed(c.turnover_hz, 0)} Hz"
+        let db = "${fixed(c.rolloff_db, 1)} dB"
+        out.push("${pad_to(c.name, 15)}${pad_to(hz, 10)}${pad_to(db, 11)}${c.label}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(cli.parse<Command>(std.os.args())?)?
+            0
+        } catch {
+            Fault { msg } => {
+                std.sys.Stdio.eprintln("moroi: $msg")
+                1
+            }
+            u => cli.report(u)
+        }
+    }
+}

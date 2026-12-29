@@ -1,0 +1,167 @@
+/// Synthetic recordings with damage at known places and levels.
+namespace moroi
+
+priv const FS: u32 = 48000
+priv const FS_OK: SampleRate = SampleRate(48000)
+
+priv fn fx_gauss(mut state: u64) -> f64 {
+    let acc: f64 = 0.0
+    for _ in 0..12 { acc += audio.rng_u01(mut state).to_f64() }
+    acc - 6.0
+}
+
+priv fn fx_white(n: u64, rms: f64, seed: u64) -> Vec<f32> {
+    let st = seed
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { out.push((rms * fx_gauss(mut st)).to_f32()) }
+    out
+}
+
+/// Pink noise: one-pole low-passes an octave apart, summed with equal power each.
+priv fn fx_pink(n: u64, rms: f64, seed: u64) -> Vec<f32> {
+    let st = seed
+    let z: [f64; 10] = [0.0; 10]
+    let raw: Vec<f64> = Vec.with_capacity(n)
+    let energy: f64 = 0.0
+    for _ in 0..n {
+        let sum: f64 = 0.0
+        let pole = 0.5
+        for k in 0..10 {
+            z[k] = (1.0 - pole) * z[k] + std.f64.sqrt(pole) * fx_gauss(mut st)
+            sum += z[k]
+            pole = pole * 0.5
+        }
+        raw.push(sum)
+        energy += sum * sum
+    }
+    let gain = rms / std.f64.sqrt(energy / n.to_f64())
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for v in raw { out.push((v * gain).to_f32()) }
+    out
+}
+
+/// Exponential sine sweep from 40 Hz to 16 kHz.
+priv fn fx_sweep(n: u64, amp: f64) -> Vec<f32> {
+    let secs = n.to_f64() / FS.to_f64()
+    let ratio = std.f64.ln(400.0)
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let u = i.to_f64() / n.to_f64()
+        let phase = std.f64.TAU * 40.0 * secs / ratio * (std.f64.exp(u * ratio) - 1.0)
+        out.push((amp * std.f64.sin(phase)).to_f32())
+    }
+    out
+}
+
+/// Plucked notes with hard onsets, four a second, over a quiet pink bed.
+priv fn fx_music(n: u64, seed: u64) -> Vec<f32> {
+    let out = fx_pink(n, 0.002, seed)
+    let st = seed ^ 0x5bd1
+    let gap = FS.to_u64() / 4
+    let at: u64 = 0
+    while at < n {
+        let f0 = 110.0 * std.f64.exp2((audio.rng_u01(mut st).to_f64() * 36.0).to_u64().to_f64() / 12.0)
+        for i in 0..std.num.min(3 * gap, n - at) {
+            let t = i.to_f64() / FS.to_f64()
+            let v: f64 = 0.0
+            for h in 1..=8 {
+                let hf = h.to_f64()
+                v += std.f64.sin(std.f64.TAU * f0 * hf * t) * std.f64.exp(-(3.0 + hf) * t) / hf
+            }
+            let attack = std.f64.min(t / 0.002, 1.0)
+            out[at + i] = out[at + i] + (0.15 * attack * v).to_f32()
+        }
+        at += gap
+    }
+    out
+}
+
+/// Adds one decaying burst of 1 to 24 samples in every 10 ms-guarded slot, peaking between `lo`
+/// and `hi`. Returns where they are.
+priv fn fx_clicks(mut x: Vec<f32>, count: u64, lo: f64, hi: f64, seed: u64) -> Vec<Click> {
+    let st = seed
+    let slot = x.len() / count
+    let out: Vec<Click> = Vec.with_capacity(count)
+    for c in 0..count {
+        let room = slot - 960
+        let start = c * slot + 480 + (audio.rng_u01(mut st).to_f64() * room.to_f64()).to_u64()
+        let len = 1 + (audio.rng_u01(mut st).to_f64() * 24.0).to_u64()
+        let amp = lo + (hi - lo) * audio.rng_u01(mut st).to_f64()
+        for i in 0..len {
+            let shape = if i == 0 { 1.0 } else { audio.rng_bipolar(mut st).to_f64() * std.f64.exp(-3.0 * i.to_f64() / len.to_f64()) }
+            x[start + i] = x[start + i] + (amp * shape).to_f32()
+        }
+        out.push(Click { start, len, strength: amp })
+    }
+    out
+}
+
+priv fn fx_add_hum(mut x: Vec<f32>, base: f64, amp: f64) {
+    for i in 0..x.len() {
+        let p = std.f64.TAU * base * i.to_f64() / FS.to_f64()
+        let v = amp * (std.f64.sin(p) + 0.5 * std.f64.sin(2.0 * p + 1.0) + 0.3 * std.f64.sin(3.0 * p + 2.0))
+        x[i] = x[i] + v.to_f32()
+    }
+}
+
+priv fn fx_add(mut x: Vec<f32>, y: [f32]) {
+    for i in 0..x.len() { x[i] = x[i] + y[i] }
+}
+
+@derive(Copy, Show)
+priv struct Score { recall: f64, precision: f64, covered: f64 }
+
+/// Matches detections to the truth. `covered` is the share of damaged samples inside a detection.
+priv fn fx_score(truth: [Click], found: [Click]) -> Score {
+    let hit: u64 = 0
+    let good: u64 = 0
+    let bad_samples: u64 = 0
+    let covered: u64 = 0
+    for t in truth {
+        let seen = false
+        bad_samples += t.len
+        for f in found {
+            let lo = std.num.max(f.start, t.start)
+            let hi = std.num.min(f.start + f.len, t.start + t.len)
+            if lo < hi {
+                seen = true
+                covered += hi - lo
+            }
+        }
+        if seen { hit += 1 }
+    }
+    for f in found {
+        for t in truth {
+            if f.start < t.start + t.len && t.start < f.start + f.len {
+                good += 1
+                break
+            }
+        }
+    }
+    Score {
+        recall: hit.to_f64() / truth.len().to_f64()
+        precision: if found.len() == 0 { 0.0 } else { good.to_f64() / found.len().to_f64() }
+        covered: covered.to_f64() / bad_samples.to_f64()
+    }
+}
+
+/// `per_s` weak impulses a second of 1 to 3 samples, `lo..hi` peak, random sign.
+priv fn fx_crackle(mut x: Vec<f32>, per_s: f64, lo: f64, hi: f64, seed: u64) -> Vec<Click> {
+    let st = seed
+    let out: Vec<Click> = []
+    let at = 200.0
+    while true {
+        at += -std.f64.ln(audio.rng_u01(mut st).to_f64() + 1.0e-9) * FS.to_f64() / per_s
+        let s = at.to_u64()
+        if s + 200 >= x.len() { break }
+        let len = 1 + (audio.rng_u01(mut st).to_f64() * 3.0).to_u64()
+        let amp = lo + (hi - lo) * audio.rng_u01(mut st).to_f64()
+        if audio.rng_bipolar(mut st) < 0.0 { amp = -amp }
+        for i in 0..len {
+            let shape = if i == 0 { 1.0 } else { 0.6 * audio.rng_bipolar(mut st).to_f64() }
+            x[s + i] = x[s + i] + (amp * shape).to_f32()
+        }
+        out.push(Click { start: s, len, strength: amp })
+    }
+    out
+}

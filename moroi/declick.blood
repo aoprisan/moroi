@@ -1,0 +1,214 @@
+/// Click repair by least-squares autoregressive interpolation.
+///
+/// The music around a click gives an AR model, and the replacement is the set of values that makes
+/// the model's prediction error across the gap as small as possible: one symmetric positive
+/// definite system per click.
+///
+/// Plain interpolation treats the damaged samples as missing. That does harm where the click is
+/// weak and the music hard to predict, such as just after a note onset, because the guess is then
+/// worse than the damage. So the damaged samples count too, as the music plus Gaussian noise of
+/// the click's own variance. A strong click makes that term vanish, which leaves the plain method.
+/// Reference: Godsill & Rayner, "Digital Audio Restoration", on AR interpolation and on additive
+/// models of clicks.
+namespace moroi
+
+/// The model is refitted on its own repair this many times.
+priv const REPAIR_SWEEPS: u64 = 3
+
+/// Rebuilds every click in one channel and leaves all other samples exactly as they were. Clicks
+/// that reach outside `x` are ignored.
+pub fn repair_clicks(x: [f32], rate: SampleRate, clicks: [Click]) -> Vec<f32> {
+    let y: Vec<f32> = x.to_vec()
+    let g = layout_of(x.len(), rate)
+    if g.n < 4 * g.order { return y }
+    let gaps = pad_clicks(clicks, g)
+    // A straight line keeps the click itself out of the first model.
+    for k in gaps { draw_line(mut y, k) }
+    for _ in 0..REPAIR_SWEEPS {
+        let near = Local { block: std.u64.MAX, from: 0, a: [], energy: [] }
+        for k in gaps {
+            // Dense crackle has many gaps per block, and one model serves them all.
+            let block = (k.start + k.len / 2) / (g.hop / 2)
+            if block != near.block { near = local_model(y, block, g) }
+            solve_gap(mut y, x, k, near.a, trust(x, y, k, near))
+        }
+    }
+    for k in gaps { cap_repair(mut y, x, k, g) }
+    y
+}
+
+/// Keeps a repair from rising above everything within a hop of it. A gap across
+/// a steep wave front can overshoot, and one overshoot would turn the whole recording down.
+priv fn cap_repair(mut y: Vec<f32>, x: [f32], k: Click, g: Layout) {
+    let top: f32 = 0.0
+    for i in k.start - std.num.min(k.start, g.hop)..std.num.min(k.start + k.len + g.hop, g.n) {
+        if i < k.start || i >= k.start + k.len { top = std.f32.max(top, x[i].abs()) }
+    }
+    for i in k.start..k.start + k.len {
+        let limit = std.f32.max(top, x[i].abs())
+        y[i] = std.f32.clamp(y[i], -limit, limit)
+    }
+}
+
+/// Impulses down to this many deviations count as crackle. Hiss alone rarely gets there, because
+/// both prediction directions have to agree.
+pub const DECRACKLE: Threshold = Threshold(3.5)
+
+/// Repairs dense, weak impulses, and returns how many. Run it after `repair_clicks`, since loud
+/// clicks hide the crackle around them; the second look here is for the same reason. The weighted
+/// repair is what makes such a low threshold safe: a false detection barely changes the sound.
+pub fn decrackle(x: [f32], rate: SampleRate, threshold: Threshold) -> (Vec<f32>, u64) {
+    let first = detect_clicks(x, rate, threshold)
+    let y = repair_clicks(x, rate, first)
+    let second = detect_clicks(y, rate, threshold)
+    (repair_clicks(y, rate, second), first.len() + second.len())
+}
+
+/// Widens each click a little, since its edges sink into the music, and joins those that touch.
+priv fn pad_clicks(clicks: [Click], g: Layout) -> Vec<Click> {
+    let pad = std.num.max(g.hop / 500, 1)
+    let out: Vec<Click> = Vec.with_capacity(clicks.len())
+    for c in clicks {
+        if c.len == 0 || c.start >= g.n || c.len > g.n - c.start { continue }
+        let start = c.start - std.num.min(c.start, pad)
+        let end = std.num.min(c.start + c.len + pad, g.n)
+        let last = out.len()
+        if last > 0 && start >= out[last - 1].start && start <= out[last - 1].start + out[last - 1].len {
+            let p = out[last - 1]
+            out[last - 1] = Click { start: p.start, len: std.num.max(end, p.start + p.len) - p.start, strength: p.strength }
+        } else {
+            out.push(Click { start, len: end - start, strength: c.strength })
+        }
+    }
+    out
+}
+
+priv fn draw_line(mut y: Vec<f32>, k: Click) {
+    let end = k.start + k.len
+    let left: f64 = if k.start > 0 { y[k.start - 1].to_f64() } else { 0.0 }
+    let right: f64 = if end < y.len() { y[end].to_f64() } else { 0.0 }
+    for i in 0..k.len {
+        let t = (i + 1).to_f64() / (k.len + 1).to_f64()
+        y[k.start + i] = (left + t * (right - left)).to_f32()
+    }
+}
+
+/// The model for one block of half a hop, fitted on that block and a hop either side.
+priv struct Local {
+    block: u64
+    from: u64
+    a: Vec<f64>
+    /// Running sum of the squared prediction error, `energy[i]` covering `y[from, from + i)`. The
+    /// first `a.len()` samples have no prediction and add nothing.
+    energy: Vec<f64>
+}
+
+priv fn local_model(y: [f32], block: u64, g: Layout) -> Local {
+    let at = block * (g.hop / 2)
+    let from = at - std.num.min(at, g.hop)
+    let to = std.num.min(at + g.hop / 2 + g.hop, g.n)
+    let a = ar_fit(y, from, to, g.order)
+    let energy: Vec<f64> = Vec.with_capacity(to - from + 1)
+    let sum: f64 = 0.0
+    energy.push(sum)
+    for i in from..to {
+        if i >= from + g.order {
+            let e = y[i].to_f64() - predict_forward(y, i, a)
+            sum += e * e
+        }
+        energy.push(sum)
+    }
+    Local { block, from, a: move a, energy: move energy }
+}
+
+/// How far to believe the damaged samples of `k`: the variance of the prediction error around the
+/// click over the variance of the click itself, as the last repair `y` has it.
+priv fn trust(x: [f32], y: [f32], k: Click, near: Local) -> f64 {
+    let click: f64 = 0.0
+    for i in k.start..k.start + k.len {
+        let d = x[i].to_f64() - y[i].to_f64()
+        click += d * d
+    }
+    // Errors in the gap, and for one model order after it, involve the repair itself.
+    let p = near.a.len()
+    let n = near.energy.len() - 1
+    let lo = std.num.clamp(k.start - std.num.min(k.start, near.from), p, n)
+    let hi = std.num.clamp(k.start + k.len + p - near.from, lo, n)
+    let count = (lo - p) + (n - hi)
+    let error = near.energy[lo] + near.energy[n] - near.energy[hi]
+    if count == 0 || !(click > 0.0) { return 0.0 }
+    (error / count.to_f64()) / (click / k.len.to_f64())
+}
+
+/// Minimises `sum e[n]^2 + weight * sum (y[i] - x[i])^2` over the samples of `k`, where `e[n] = sum b[j] y[n-j]`, `b[0] = 1` and
+/// `b[j] = -a[j-1]`. Every error that involves an unknown counts, except where the file ends. The
+/// normal matrix is banded, so a banded Cholesky factorisation solves it. Leaves `y` alone when
+/// there are too few equations.
+priv fn solve_gap(mut y: Vec<f32>, x: [f32], k: Click, a: [f64], weight: f64) {
+    let p = a.len()
+    let end = k.start + k.len
+    let band = std.num.min(p, k.len - 1)
+    let w = band + 1
+    let b: Vec<f64> = Vec.with_capacity(p + 1)
+    b.push(1.0)
+    for v in a { b.push(-v) }
+
+    // m[i * w + d] holds element (i, i - d).
+    let m: Vec<f64> = Vec.filled(k.len * w, 0.0)
+    let r: Vec<f64> = Vec.filled(k.len, 0.0)
+    for n in std.num.max(k.start, p)..std.num.min(end + p, y.len()) {
+        // The unknowns in e[n] are y[n - j] for j in lo..=hi.
+        let lo: u64 = if n >= end { n - end + 1 } else { 0 }
+        let hi = std.num.min(p, n - k.start)
+        let known: f64 = 0.0
+        for j in 0..lo { known += b[j] * y[n - j].to_f64() }
+        for j in (hi + 1)..(p + 1) { known += b[j] * y[n - j].to_f64() }
+        for j in lo..=hi {
+            let i = n - j - k.start
+            r[i] = r[i] - b[j] * known
+            for q in j..=hi { m[i * w + q - j] = m[i * w + q - j] + b[j] * b[q] }
+        }
+    }
+
+    for i in 0..k.len {
+        m[i * w] = m[i * w] + weight
+        r[i] = r[i] + weight * x[k.start + i].to_f64()
+    }
+
+    for i in 0..k.len {
+        for back in 0..=std.num.min(i, band) {
+            let d = std.num.min(i, band) - back
+            let c = i - d
+            let acc = m[i * w + d]
+            for t in 1..=band {
+                if d + t > band || t > c { break }
+                acc -= m[i * w + d + t] * m[c * w + t]
+            }
+            if d == 0 {
+                if !(acc > 1.0e-12) { return }
+                m[i * w] = std.f64.sqrt(acc)
+            } else {
+                m[i * w + d] = acc / m[c * w]
+            }
+        }
+    }
+    for i in 0..k.len {
+        let acc = r[i]
+        for d in 1..=band {
+            if d > i { break }
+            acc -= m[i * w + d] * r[i - d]
+        }
+        r[i] = acc / m[i * w]
+    }
+    for back in 0..k.len {
+        let i = k.len - 1 - back
+        let acc = r[i]
+        for d in 1..=band {
+            if i + d >= k.len { break }
+            acc -= m[(i + d) * w + d] * r[i + d]
+        }
+        r[i] = acc / m[i * w]
+    }
+    for v in r { if !(v.abs() <= MAX_SAMPLE.to_f64()) { return } }
+    for i in 0..k.len { y[k.start + i] = r[i].to_f32() }
+}

@@ -1,0 +1,269 @@
+/// Wow and flutter correction from a pitch reference.
+///
+/// The reference is a tone that was steady when the recording was made and has been on it since:
+/// mains hum picked up by the original recorder, a pilot or test tone, tape bias whistle. Its
+/// phase counts how much original time has passed, so the phase itself is the time map, and no
+/// error builds up as it would from adding up speeds. Resampling along the map undoes the
+/// speed changes. Hum added by the playback machine is of no use: it does not wobble with the
+/// recording.
+namespace moroi
+
+/// Frequency of the reference in Hz.
+pub type ReferenceHz = f64 where self >= 20.0 && self <= 20000.0
+
+/// The tone must beat its surroundings by this power ratio (10 dB).
+priv const REFERENCE_PROMINENCE: f64 = 10.0
+/// It must do so in this share of the recording.
+priv const REFERENCE_SHARE: f64 = 0.8
+/// Speed errors beyond 3% are taken for losing the tone. The window and the hop depend on it.
+priv const MAX_SPEED_ERROR: f64 = 0.03
+/// Speed error the correction itself may add: half of what a trained ear notices, about 0.1%.
+priv const SPEED_TOLERANCE: f64 = 0.0005
+/// A reference that needs more smoothing than this many seconds is refused: at that point the
+/// correction would no longer follow the 0.55 Hz wow of a 33 rpm disc.
+priv const MAX_SMOOTHING: f64 = 0.8
+/// Trust in a single reading stops here (40 dB), so that a few perfect ones cannot outvote all.
+priv const MAX_TRUST: f64 = 10000.0
+/// Speed is judged over this many seconds, since single readings are noisy.
+priv const SPEED_SPAN: f64 = 0.02
+
+/// Where each moment of a recording belongs in original time.
+pub struct TimeMap {
+    /// Matching instants, in samples, both strictly increasing.
+    priv recorded: Vec<f64>
+    priv original: Vec<f64>
+    /// Largest deviation from the average speed, in percent.
+    pub peak_percent: f64
+    /// Noise power over tone power, to choose between channels.
+    priv noise: f64
+}
+
+/// Follows the reference near `hz`. `.None` when no such tone stands out steadily enough to beat
+/// the wobble it should correct, or when there is no wobble to tell from the tone's own noise. The average speed counts as right, since the tone's true pitch is not known.
+pub fn track_reference(x: [f32], rate: SampleRate, hz: ReferenceHz) -> Option<TimeMap> {
+    let r: u32 = rate
+    let sr = r.to_f64()
+    let f: f64 = hz
+    if f >= 0.45 * sr { return .None }
+    // At least 8 cycles, to tell the tone from the bass below it, and 20 ms where that fits. At
+    // most 60 cycles, or a 3% speed error would leave the window's main lobe. An eighth of that
+    // moves the phase by less than a quarter turn at 3%, so it cannot wrap.
+    let seconds = std.f64.min(std.f64.max(8.0 / f, 0.02), 60.0 / f)
+    let len = std.f64.ceil(sr * seconds).to_u64()
+    let hop = std.num.max(len / 8, 1)
+    if x.len() < 8 * len { return .None }
+
+    // The first round finds the average pitch and the second follows it from there.
+    let first = follow(x, sr, f, len, hop)
+    if first is .Some(mean) {
+        if follow(x, sr, mean.pitch, len, hop) is .Some(t) { return time_map(t, x.len(), sr, len) }
+    }
+    .None
+}
+
+priv struct Track {
+    /// Sample position of each reading.
+    at: Vec<f64>
+    /// Cycles of the reference since the first reading.
+    cycles: Vec<f64>
+    /// Tone power over noise power around it, for each reading.
+    trust: Vec<f64>
+    pitch: f64
+}
+
+priv fn follow(x: [f32], sr: f64, f: f64, len: u64, hop: u64) -> Option<Track> {
+    let win: Vec<f64> = Vec.with_capacity(len)
+    // Blackman-Harris: side lobes at -92 dB, because music is far louder than the reference.
+    for i in 0..len {
+        let p = std.f64.TAU * (i.to_f64() + 0.5) / len.to_f64()
+        win.push(0.35875 - 0.48829 * std.f64.cos(p) + 0.14128 * std.f64.cos(2.0 * p) - 0.01168 * std.f64.cos(3.0 * p))
+    }
+    let count = (x.len() - len) / hop + 1
+    // Just outside the main lobe of the window.
+    let gap = 5.0 / len.to_f64()
+    let turns = f / sr
+    let own: Vec<f64> = Vec.with_capacity(count)
+    let around: Vec<f64> = Vec.with_capacity(count)
+    let phase: Vec<f64> = Vec.with_capacity(count)
+    for k in 0..count {
+        let block = x[k * hop..k * hop + len]
+        let (c, s) = correlate(block, win, turns)
+        let (cl, sl) = correlate(block, win, std.f64.max(turns - gap, 0.0))
+        let (cr, sr2) = correlate(block, win, turns + gap)
+        own.push(c * c + s * s)
+        around.push(0.5 * (cl * cl + sl * sl + cr * cr + sr2 * sr2))
+        // Phase at the block's start, less what a tone at exactly `f` would show.
+        phase.push(std.f64.atan2(-s, c) / std.f64.TAU - std.f64.fract(turns * (k * hop).to_f64()))
+    }
+    let scratch = own.clone()
+    let usual = select_kth(mut scratch, count / 2)
+    if !(usual > 1.0e-12) { return .None }
+
+    let at: Vec<f64> = []
+    let cycles: Vec<f64> = []
+    let trust: Vec<f64> = []
+    let total: f64 = 0.0
+    // Cycles per sample by which the tone is currently off `turns`.
+    let drift: f64 = 0.0
+    let last: u64 = 0
+    for k in 0..count {
+        // The level of a reference is steady. A note on top of it is not.
+        if own[k] < 0.5 * usual || own[k] > 2.0 * usual { continue }
+        if own[k] < REFERENCE_PROMINENCE * around[k] { continue }
+        if at.len() > 0 {
+            let samples = ((k - last) * hop).to_f64()
+            // Across a gap whole cycles can be miscounted once the speed may have moved by 0.5%.
+            if k > last + 1 && 0.005 * turns * samples > 0.5 { return .None }
+            let step = phase[k] - phase[last] - drift * samples
+            step = step - std.f64.floor(step + 0.5) + drift * samples
+            if step.abs() > MAX_SPEED_ERROR * turns * samples { continue }
+            total += turns * samples + step
+            drift = 0.7 * drift + 0.3 * step / samples
+        }
+        last = k
+        at.push((k * hop).to_f64() + 0.5 * len.to_f64())
+        cycles.push(total)
+        trust.push(own[k] / std.f64.max(around[k], own[k] / MAX_TRUST))
+    }
+    let n = at.len()
+    if n < 4 || n.to_f64() < REFERENCE_SHARE * count.to_f64() { return .None }
+    let pitch = cycles[n - 1] / (at[n - 1] - at[0]) * sr
+    .Some(Track { at: move at, cycles: move cycles, trust: move trust, pitch })
+}
+
+/// How far each reading lies from steady speed, in samples of original time, smoothed as much as
+/// the noise around the tone calls for, and whether it was. `.None` when that is too much.
+priv fn deviations(t: Track, sr: f64, len: u64, noise: f64) -> Option<(Vec<f64>, bool)> {
+    let n = t.at.len()
+    let raw: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { raw.push(t.at[0] + t.cycles[i] * sr / t.pitch - t.at[i]) }
+    // Noise at this share of the tone's power moves its phase by sqrt(noise / 2) radians.
+    let jitter = std.f64.sqrt(0.5 * noise) / (std.f64.TAU * t.pitch)
+    // Averaging over T seconds holds T / len independent readings, and speed is time over T.
+    let window = len.to_f64() / sr
+    let span = std.f64.pow(4.0 * jitter * std.f64.sqrt(window) / SPEED_TOLERANCE, 2.0 / 3.0)
+    if span > MAX_SMOOTHING { return .None }
+    if span < window { return .Some((raw, false)) }
+    // Smoothing what the first round removed and adding it back keeps the slow wow intact.
+    let smooth = local_line(t, raw, span * sr)
+    let rest: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n { rest.push(raw[i] - smooth[i]) }
+    let more = local_line(t, rest, span * sr)
+    for i in 0..n { smooth[i] = smooth[i] + more[i] }
+    .Some((smooth, true))
+}
+
+/// Fits a line to `v` around each reading, under a Hann window `width` samples wide and weighted by
+/// trust, and takes its value there. A plain average would be pulled towards whichever side has
+/// the better readings.
+priv fn local_line(t: Track, v: [f64], width: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(v.len())
+    let from: u64 = 0
+    for i in 0..v.len() {
+        while t.at[from] < t.at[i] - 0.5 * width { from += 1 }
+        let w0: f64 = 0.0
+        let w1: f64 = 0.0
+        let w2: f64 = 0.0
+        let v0: f64 = 0.0
+        let v1: f64 = 0.0
+        for k in from..v.len() {
+            let d = (t.at[k] - t.at[i]) / width
+            if d > 0.5 { break }
+            let w = t.trust[k] * (0.5 + 0.5 * std.f64.cos(std.f64.TAU * d))
+            w0 += w
+            w1 += w * d
+            w2 += w * d * d
+            v0 += w * v[k]
+            v1 += w * d * v[k]
+        }
+        let det = w0 * w2 - w1 * w1
+        out.push(if det > 1.0e-9 * w0 * w0 { (w2 * v0 - w1 * v1) / det } else { v[i] })
+    }
+    out
+}
+
+/// Correlates the windowed block with a sinusoid of `turns` cycles per sample.
+priv fn correlate(block: [f32], win: [f64], turns: f64) -> (f64, f64) {
+    let (ds, dc) = std.f64.sin_cos(std.f64.TAU * turns)
+    let c = 1.0
+    let s = 0.0
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    for i in 0..block.len() {
+        let v = block[i].to_f64() * win[i]
+        re += v * c
+        im += v * s
+        let next = c * dc - s * ds
+        s = s * dc + c * ds
+        c = next
+    }
+    (re, im)
+}
+
+priv fn time_map(t: Track, n: u64, sr: f64, len: u64) -> Option<TimeMap> {
+    // Average the noise, not the trust: note onsets disturb a few readings badly, and the clean
+    // ones in between must not hide that.
+    let noise: f64 = 0.0
+    for v in t.trust { noise += 1.0 / (v * t.trust.len().to_f64()) }
+    let (off, smoothed) = deviations(t, sr, len, noise) ?? { return .None }
+    let count = t.at.len()
+    // Before the first reading and after the last one the nearest known speed goes on.
+    let reach = std.f64.max(len.to_f64(), SPEED_SPAN * sr)
+    let head: u64 = 1
+    while head + 1 < count && t.at[head] - t.at[0] < reach { head += 1 }
+    let tail = count - 2
+    while tail > 0 && t.at[count - 1] - t.at[tail] < reach { tail -= 1 }
+    let start_error = (off[head] - off[0]) / (t.at[head] - t.at[0])
+    let end_error = (off[count - 1] - off[tail]) / (t.at[count - 1] - t.at[tail])
+    let recorded: Vec<f64> = [0.0]
+    let original: Vec<f64> = [off[0] - start_error * t.at[0]]
+    let peak: f64 = 0.0
+    let back: u64 = 1
+    for i in 0..count {
+        let place = t.at[i] + off[i]
+        // Point 0 is the start of the file; reading `i` becomes point `i + 1`.
+        if !(place > original[i]) { return .None }
+        while back + 1 < recorded.len() && t.at[i] - recorded[back + 1] >= SPEED_SPAN * sr { back += 1 }
+        if i > back && t.at[i] - recorded[back] >= SPEED_SPAN * sr {
+            peak = std.f64.max(peak, ((place - original[back]) / (t.at[i] - recorded[back]) - 1.0).abs())
+        }
+        recorded.push(t.at[i])
+        original.push(place)
+    }
+    // Noise of the tolerated size peaks at about three times that.
+    if smoothed && peak < 4.0 * SPEED_TOLERANCE { return .None }
+    recorded.push(n.to_f64())
+    original.push(n.to_f64() + off[count - 1] + end_error * (n.to_f64() - t.at[count - 1]))
+    .Some(TimeMap { recorded: move recorded, original: move original, peak_percent: 100.0 * peak, noise })
+}
+
+/// Resamples an interleaved stereo signal to steady speed. The length stays the same.
+pub fn correct_speed(stereo: [f32], map: TimeMap) -> Vec<f32> {
+    let frames = stereo.len() / 2
+    let out: Vec<f32> = Vec.with_capacity(stereo.len())
+    let xs = map.original[..]
+    let ys = map.recorded[..]
+    let k: u64 = 0
+    for i in 0..frames {
+        let t = i.to_f64()
+        while k + 2 < xs.len() && xs[k + 1] <= t { k += 1 }
+        // A cubic through the points keeps the speed itself continuous.
+        let h = xs[k + 1] - xs[k]
+        let u = (t - xs[k]) / h
+        let m0 = slope(xs, ys, k) * h
+        let m1 = slope(xs, ys, k + 1) * h
+        let v = 1.0 - u
+        let at = ys[k] * v * v * (1.0 + 2.0 * u) + ys[k + 1] * u * u * (3.0 - 2.0 * u) + u * v * (m0 * v - m1 * u)
+        let (l, r) = audio.sinc_stereo_bandlimited(stereo, frames, std.f64.clamp(at, 0.0, (frames - 1).to_f64()), 1.0)
+        out.push(l)
+        out.push(r)
+    }
+    out
+}
+
+/// Slope of the map at point `k`, from its neighbours.
+priv fn slope(xs: [f64], ys: [f64], k: u64) -> f64 {
+    let lo = k - std.num.min(k, 1)
+    let hi = std.num.min(k + 1, xs.len() - 1)
+    (ys[hi] - ys[lo]) / (xs[hi] - xs[lo])
+}

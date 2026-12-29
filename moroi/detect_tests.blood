@@ -1,0 +1,131 @@
+namespace moroi
+
+priv const TEN_S: u64 = 480_000
+
+/// Damages `clean` with 100 clicks and checks both detection levels.
+priv fn check_clicks(clean: Vec<f32>, lo: f64, hi: f64) needs { std.test.Asserts } {
+    assert detect_clicks(clean, FS_OK, CRACKLE_SIGMAS).len() == 0
+    let x = clean.clone()
+    let truth = fx_clicks(mut x, 100, lo, hi, 9)
+    let strong = fx_score(truth, detect_clicks(x, FS_OK, CLICK_SIGMAS))
+    let all = fx_score(truth, detect_clicks(x, FS_OK, CRACKLE_SIGMAS))
+    assert strong.recall >= 0.95 && strong.precision >= 0.98
+    assert all.recall >= 0.99 && all.precision >= 0.98
+}
+
+test "clicks in plucked notes" { check_clicks(fx_music(TEN_S, 3), 0.1, 0.5) }
+
+test "quiet clicks in plucked notes" { check_clicks(fx_music(TEN_S, 77), 0.02, 0.2) }
+
+test "clicks in pink noise" { check_clicks(fx_pink(TEN_S, 0.02, 1), 0.1, 0.5) }
+
+test "clicks in a sine sweep" { check_clicks(fx_sweep(TEN_S, 0.3), 0.02, 0.5) }
+
+test "clicks at 44.1 and 96 kHz" {
+    for r in [44_100u32, 96_000u32] {
+        let rate = SampleRate.check(r) ?? { return }
+        let x = fx_pink(240_000, 0.02, 21)
+        assert detect_clicks(x, rate, CRACKLE_SIGMAS).len() == 0
+        let truth = fx_clicks(mut x, 50, 0.2, 0.5, 22)
+        let s = fx_score(truth, detect_clicks(x, rate, CRACKLE_SIGMAS))
+        assert s.recall >= 0.98 && s.precision >= 0.98
+    }
+}
+
+test "a click is placed to the sample" {
+    let x = fx_pink(48_000, 0.01, 4)
+    x[20_000] = 0.6
+    let found = detect_clicks(x, FS_OK, CLICK_SIGMAS)
+    assert found.len() == 1
+    assert found[0].start <= 20_000 && found[0].start >= 19_999
+    assert found[0].len <= 3
+}
+
+test "nothing to find in silence or a few samples" {
+    let zeros: Vec<f32> = Vec.filled(48_000, 0.0)
+    assert detect_clicks(zeros, FS_OK, CRACKLE_SIGMAS).len() == 0
+    assert detect_clicks([0.5, -0.5], FS_OK, CRACKLE_SIGMAS).len() == 0
+    assert detect_hum(zeros, FS_OK) is .None
+    assert noise_floor_db(zeros, FS_OK) == SILENCE_DB
+}
+
+test "hum frequency and level" {
+    for base in [50.0f64, 60.0f64] {
+        let x = fx_music(TEN_S, 5)
+        assert detect_hum(x, FS_OK) is .None
+        fx_add_hum(mut x, base, 0.01)
+        let .Some(h) = detect_hum(x, FS_OK) else { assert false; return }
+        let hz: u32 = h.mains
+        assert hz.to_f64() == base
+        // 0.01 with harmonics at 0.5 and 0.3: power 0.01^2 * 1.34 / 2.
+        assert (h.level_db - power_db(0.0001 * 1.34 / 2.0)).abs() < 0.5
+    }
+}
+
+test "noise and sweeps are not hum" {
+    assert detect_hum(fx_pink(TEN_S, 0.1, 6), FS_OK) is .None
+    assert detect_hum(fx_white(TEN_S, 0.1, 6), FS_OK) is .None
+    assert detect_hum(fx_sweep(TEN_S, 0.5), FS_OK) is .None
+}
+
+test "hiss level alone and under music" {
+    for db in [-40.0f64, -60.0f64, -80.0f64] {
+        let hiss = fx_white(TEN_S, std.f64.sqrt(db_power(db)), 5)
+        assert (noise_floor_db(hiss, FS_OK) - db).abs() < 0.5
+    }
+    let x = fx_music(TEN_S, 4)
+    fx_add(mut x, fx_white(TEN_S, 0.01, 8))
+    assert (noise_floor_db(x, FS_OK) + 40.0).abs() < 1.5
+}
+
+test "digital silence around hiss does not hide it" {
+    let x: Vec<f32> = Vec.filled(240_000, 0.0)
+    let hiss = fx_white(240_000, 0.001, 5)
+    x.append_copy(hiss)
+    assert (noise_floor_db(x, FS_OK) + 60.0).abs() < 1.0
+}
+
+test "Levinson recovers a known AR(2) process" {
+    // x[n] = 1.5 x[n-1] - 0.8 x[n-2] + e[n]
+    let st: u64 = 12
+    let x: Vec<f32> = Vec.with_capacity(48_000)
+    let p1: f64 = 0.0
+    let p2: f64 = 0.0
+    for _ in 0..48_000 {
+        let v = 1.5 * p1 - 0.8 * p2 + 0.01 * fx_gauss(mut st)
+        p2 = p1
+        p1 = v
+        x.push(v.to_f32())
+    }
+    let a = ar_fit(x, 0, x.len(), 2)
+    assert (a[0] - 1.5).abs() < 0.02 && (a[1] + 0.8).abs() < 0.02
+}
+
+test "quickselect agrees with sorting" {
+    verify.property(seed: 31, trials: 300) { mut t =>
+        let v = t.vec<f64>(40) { mut t => t.pick(12).to_f64() }
+        if v.len() == 0 { return true }
+        let k = t.pick(v.len())
+        let sorted = v.clone()
+        std.slice.sort_f64(mut sorted)
+        select_kth(mut v, k) == sorted[k]
+    }
+}
+
+test "detected clicks are ordered, disjoint and in range" {
+    verify.property(seed: 32, trials: 60) { mut t =>
+        let n = 1 + t.pick(6000)
+        let x = fx_pink(n, 0.05, t.pick(1_000_000) + 1)
+        for _ in 0..t.pick(30) {
+            let at = t.pick(n)
+            x[at] = (t.pick(2001).to_f64() / 1000.0 - 1.0).to_f32()
+        }
+        let last: u64 = 0
+        for c in detect_clicks(x, FS_OK, CRACKLE_SIGMAS) {
+            if c.start < last || c.len == 0 || c.start + c.len > n { return false }
+            if !std.f64.is_finite(c.strength) { return false }
+            last = c.start + c.len
+        }
+        true
+    }
+}

@@ -1,0 +1,139 @@
+/// Mains hum detection.
+///
+/// Hum differs from bass notes by never stopping. Each harmonic of 50 and 60 Hz is measured in
+/// one-second windows, and only the level it holds in at least 80 % of them counts. That level
+/// must stand clear of the spectrum a few hertz away. A bass drone held for the whole recording
+/// at a mains frequency cannot be told apart from hum.
+namespace moroi
+
+/// Hum found in one channel.
+@derive(Eq, Show)
+pub struct Hum {
+    pub mains: Mains
+    /// The measured fundamental in Hz. Tape speed errors move it off the nominal value.
+    pub freq: f64
+    /// The harmonics found, 1 being the fundamental, in ascending order.
+    pub harmonics: Vec<u32>
+    /// RMS level of the detected harmonics together, in dBFS.
+    pub level_db: f64
+}
+
+priv const HZ50: Mains = Mains(50)
+priv const HZ60: Mains = Mains(60)
+priv const HUM_RATE: u32 = 2000
+priv const HUM_WINDOW: u64 = 2000
+/// The highest harmonic looked for, 720 Hz at most.
+priv const HUM_HARMONICS: u64 = 12
+/// Only the first few decide whether it is hum, since music has plenty of partials further up.
+priv const HUM_DECIDING: u64 = 5
+/// How far a harmonic must stand above its surroundings, as a power ratio (12 dB).
+priv const HUM_PROMINENCE: f64 = 16.0
+/// Harmonics below -90 dBFS are ignored.
+priv const HUM_MIN_POWER: f64 = 1.0e-9
+
+/// Looks for hum in one channel. Needs two seconds of audio; shorter input answers `.None`.
+pub fn detect_hum(x: [f32], rate: SampleRate) -> Option<Hum> {
+    let low = decimate(x, rate)
+    if low.len() < 2 * HUM_WINDOW { return .None }
+    let at50 = scan(low, 50.0)
+    let at60 = scan(low, 60.0)
+    if at50.power <= 0.0 && at60.power <= 0.0 { return .None }
+    let (best, mains) = if at50.power >= at60.power { (move at50, HZ50) } else { (move at60, HZ60) }
+    let nominal: u32 = mains
+    let freq = nominal.to_f64() + pull(low, nominal.to_f64() * best.strongest.to_f64()) / best.strongest.to_f64()
+    // Off-nominal hum drifts away from the higher multiples, so look again where it really is.
+    let exact = scan(low, freq)
+    if exact.power > best.power { best = move exact }
+    .Some(Hum { mains, freq, harmonics: move best.harmonics, level_db: power_db(best.power) })
+}
+
+priv struct Scan {
+    /// Total power of the harmonics found, or 0 when they do not look like hum.
+    power: f64
+    harmonics: Vec<u32>
+    strongest: u32
+}
+
+/// How far the line near `f` really is from it, within 0.75 Hz: a parabola through the log power
+/// around the best of a coarse grid.
+priv fn pull(x: [f32], f: f64) -> f64 {
+    let step = 0.25
+    let level: Vec<f64> = []
+    for i in 0..9 { level.push(std.f64.ln(steady_power(x, f + (i.to_f64() - 4.0) * step) + 1.0e-30)) }
+    let top: u64 = 4
+    for i in 1..8 { if level[i] > level[top] { top = i } }
+    let bend = level[top - 1] - 2.0 * level[top] + level[top + 1]
+    let shift = if bend < 0.0 { 0.5 * (level[top - 1] - level[top + 1]) / bend } else { 0.0 }
+    (top.to_f64() - 4.0 + std.f64.clamp(shift, -0.5, 0.5)) * step
+}
+
+priv fn decimate(x: [f32], rate: SampleRate) -> Vec<f32> {
+    let r: u32 = rate
+    let cap = audio.resampled_frames(x.len(), r, HUM_RATE)
+    let out: Vec<f32> = Vec.filled(cap, 0.0)
+    let rs = audio.MonoResampler.new(r, HUM_RATE)
+    let counts = rs.process(x, mut out)
+    out.truncate(counts.written)
+    out
+}
+
+/// Looks for the steady harmonics of `base`.
+priv fn scan(x: [f32], base: f64) -> Scan {
+    let out = Scan { power: 0.0, harmonics: [], strongest: 1 }
+    let fundamental = false
+    let overtones: u64 = 0
+    let best: f64 = 0.0
+    for h in 1..=HUM_HARMONICS {
+        let f = base * h.to_f64()
+        let line = steady_power(x, f)
+        if line < HUM_MIN_POWER { continue }
+        let around: f64 = 0.0
+        for d in 0..3 {
+            // Outside the 2 Hz half-width of the window's main lobe.
+            let gap = 4.0 + 1.5 * d.to_f64()
+            around += steady_power(x, f - gap) + steady_power(x, f + gap)
+        }
+        if line < HUM_PROMINENCE * around / 6.0 { continue }
+        out.power = out.power + line
+        out.harmonics.push(h.to_u32())
+        if line > best {
+            best = line
+            out.strongest = h.to_u32()
+        }
+        if h == 1 { fundamental = true } else if h <= HUM_DECIDING { overtones += 1 }
+    }
+    if !fundamental && overtones < 2 { out.power = 0.0 }
+    out
+}
+
+/// The sine power at `freq` that at least 80 % of half-overlapped one-second windows reach.
+priv fn steady_power(x: [f32], freq: f64) -> f64 {
+    let hop = HUM_WINDOW / 2
+    let frames = (x.len() - HUM_WINDOW) / hop + 1
+    let powers: Vec<f64> = Vec.with_capacity(frames)
+    let n = HUM_WINDOW.to_f64()
+    let (dws, dwc) = std.f64.sin_cos(std.f64.TAU / n)
+    let (dps, dpc) = std.f64.sin_cos(std.f64.TAU * freq / HUM_RATE.to_f64())
+    for f in 0..frames {
+        let re: f64 = 0.0
+        let im: f64 = 0.0
+        let ws: f64 = 0.0
+        let wc: f64 = 1.0
+        let ps: f64 = 0.0
+        let pc: f64 = 1.0
+        for i in 0..HUM_WINDOW {
+            let v = x[f * hop + i].to_f64() * (0.5 - 0.5 * wc)
+            re += v * pc
+            im += v * ps
+            let wn = wc * dwc - ws * dws
+            ws = ws * dwc + wc * dws
+            wc = wn
+            let pn = pc * dpc - ps * dps
+            ps = ps * dpc + pc * dps
+            pc = pn
+        }
+        // A sine of amplitude A gives |X| = A n / 4, and its power is A^2 / 2.
+        powers.push(8.0 * (re * re + im * im) / (n * n))
+    }
+    select_kth(mut powers, frames / 5)
+}

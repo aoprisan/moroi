@@ -1,0 +1,112 @@
+/// A small JSON interface to the jobs, for scripts. The page only uses it for the download.
+///
+///     POST   /api/jobs                     an Order; answers with the new job's Status
+///     PUT    /api/jobs/{id}/input?offset=N one part of the upload, at most PART_BYTES
+///     GET    /api/jobs/{id}                Status
+///     GET    /api/jobs/{id}/report         the grades before and after
+///     GET    /api/jobs/{id}/output         the restored recording
+///     DELETE /api/jobs/{id}
+///     GET    /api/info                     limits and curves
+///
+/// A trap here would end the server, so everything taken from a request goes through calls that
+/// can fail instead.
+namespace moroi_server
+
+pub const PART_BYTES: u64 = 4_194_304
+
+priv const INFO: u32 = 4
+priv const CREATE: u32 = 5
+priv const STATUS: u32 = 6
+priv const DELETE: u32 = 7
+priv const INPUT: u32 = 8
+priv const REPORT: u32 = 9
+priv const OUTPUT: u32 = 10
+
+@derive(std.Json)
+pub struct CurveName { pub name: str, pub label: str }
+
+@derive(std.Json)
+pub struct Info {
+    pub max_bytes: u64
+    pub part_bytes: u64
+    pub keep_hours: f64
+    pub curves: Vec<CurveName>
+}
+
+@derive(Copy, std.Json)
+priv struct Received { received: u64 }
+
+pub layer Api(limits: Limits): http.App needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/info", INFO)?
+        b.add(.Post, "/api/jobs", CREATE)?
+        b.add(.Get, "/api/jobs/{id}", STATUS)?
+        b.add(.Delete, "/api/jobs/{id}", DELETE)?
+        b.add(.Put, "/api/jobs/{id}/input", INPUT)?
+        b.add(.Get, "/api/jobs/{id}/report", REPORT)?
+        b.add(.Get, "/api/jobs/{id}/output", OUTPUT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(a) { return move a }
+        let made = answer(limits, req) catch { Refused { status, code, msg } => http.Response.error_json(status, code, msg) }
+        made.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+    }
+}
+
+priv fn result_of(dir: str, id: str) -> (Order, u64) needs { std.sys.Fs } fails { Refused } {
+    let (order, state) = find(dir, id)?
+    if !(state.phase is .Done) { fail refuse(409, "not_ready", "there is no result yet") }
+    (move order, size_of(dir, id, "output"))
+}
+
+priv fn answer(l: Limits, req: http.Request) -> http.Response needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    let id = req.param(0) ?? ""
+    match req.route_id {
+        INFO => http.Response.json(200, info(l))
+        CREATE => {
+            // Asking for JSON makes browsers check with the server before another site may post.
+            let kind = req.header("content-type") ?? ""
+            if !std.text.ascii_lower_str(kind).starts_with("application/json") { fail refuse(415, "content_type", "send the order as application/json") }
+            let order = std.json.decode_bytes<Order>(req.body_bytes()) catch { _ => fail refuse(400, "bad_order", "the order is not valid JSON or lacks a field") }
+            http.Response.json(201, status(l.dir, create(l, order)?)?)
+        }
+        INPUT => http.Response.json(200, Received { received: append(l, id, offset_of(req)?, req.body_bytes())? })
+        STATUS => http.Response.json(200, status(l.dir, id)?)
+        DELETE => {
+            remove(l.dir, id)?
+            http.Response.no_content()
+        }
+        REPORT => {
+            let _ = result_of(l.dir, id)?
+            let text = std.sys.Fs.read_text(path_of(l.dir, id, "report.json")) catch { _ => fail refuse(500, "storage", "the report is missing") }
+            http.Response.text(200, move text).with_content_type("application/json")
+        }
+        OUTPUT => {
+            let (order, _) = result_of(l.dir, id)?
+            let kind = if order.format == "wav" { "audio/wav" } else { "audio/flac" }
+            dreyri.send_file(path_of(l.dir, id, "output"), result_name(order), kind) catch { e => fail storage_fault(e) }
+        }
+        _ => http.Response.status(404)
+    }
+}
+
+priv fn offset_of(req: http.Request) -> u64 fails { Refused } {
+    let bad = refuse(400, "offset", "give the part's offset, as in ?offset=0")
+    let text = std.bytes.to_str(req.query()) catch { _ => fail bad }
+    let pairs = http.parse_query_pairs(text) catch { _ => fail bad }
+    for (name, value) in pairs {
+        if name == "offset" { return std.num.parse_u64(value) catch { _ => fail bad } }
+    }
+    fail bad
+}
+
+priv fn info(l: Limits) -> Info {
+    Info { max_bytes: l.max_upload, part_bytes: PART_BYTES, keep_hours: l.keep_ms.to_f64() / 3_600_000.0, curves: curves() }
+}
+
+priv fn curves() -> Vec<CurveName> {
+    let out: Vec<CurveName> = [CurveName { name: "riaa", label: "RIAA, from 1954" }]
+    for c in moroi.curves_78() { out.push(CurveName { name: c.name.clone(), label: c.label.clone() }) }
+    out
+}

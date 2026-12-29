@@ -1,0 +1,45 @@
+/// The C and WebAssembly entry points. They give the wasm32 module something to export; Blood
+/// callers use `analyze` and `restore` directly.
+namespace moroi
+
+/// Writes the report on `samples` as UTF-8 JSON to `out` and returns its length in bytes.
+/// `channels` is 1, or 2 for interleaved stereo. Returns -1 for input `analyze` refuses and -2 when
+/// `out` is too small.
+@export("moroi_analyze_json")
+pub fn moroi_analyze_json(samples: [f32], channels: u32, sample_rate: u32, mut out: [u8]) -> i32 {
+    if channels != 1 && channels != 2 { return -1 }
+    let json = report_json(samples, channels == 2, sample_rate) ?? { return -1 }
+    let bytes = std.bytes.of_str(json)
+    if bytes.len() > out.len() { return -2 }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i32()
+}
+
+/// Restores `samples` in place. `preset` is 0 for vinyl, 1 for shellac and 2 for tape; `channels`
+/// is as above. Returns 0, or -1 for input `restore` refuses, which stays unchanged.
+@export("moroi_restore")
+pub fn moroi_restore(mut samples: [f32], channels: u32, sample_rate: u32, preset: u32) -> i32 {
+    if (channels != 1 && channels != 2) || preset > 2 { return -1 }
+    let s = if preset == 0 { Settings.vinyl() } else if preset == 1 { Settings.shellac() } else { Settings.tape() }
+    let done = if channels == 2 {
+        try restore(audio.Buffer { sample_rate, samples: samples.to_vec() }, s)
+    } else {
+        try restore_mono(samples, sample_rate, s)
+    }
+    match done {
+        .Ok(r) => {
+            for i in 0..samples.len() { samples[i] = r.samples[i] }
+            0
+        }
+        .Err(_) => -1
+    }
+}
+
+priv fn report_json(samples: [f32], stereo: bool, sample_rate: u32) -> str fails { Error } {
+    let a = if stereo {
+        analyze(audio.Buffer { sample_rate, samples: samples.to_vec() })?
+    } else {
+        analyze_mono(samples, sample_rate)?
+    }
+    std.json.encode(a.report)
+}

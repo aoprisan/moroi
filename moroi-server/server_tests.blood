@@ -1,0 +1,306 @@
+namespace moroi_server
+
+priv fn fx_limits(dir: str) -> Limits {
+    Limits { dir: dir.clone(), max_upload: 100_000, max_stored: 1_000_000, max_jobs: 3, keep_ms: 60_000, stall_ms: 30_000 }
+}
+
+priv fn fx_order(size: u64) -> Order {
+    Order { name: "Side \"A\".wav", size, preset: "vinyl", format: "wav", curve: .None, undo_riaa: false, denoise: .None, reference: .None }
+}
+
+/// Half a second of a mono 16-bit tone with one click.
+priv fn fx_wav() -> Vec<u8> {
+    let x: Vec<f32> = []
+    for i in 0..22_050 { x.push((0.3 * std.f64.sin(0.06 * i.to_f64()) + 0.001 * std.f64.sin(2.1 * i.to_f64() * i.to_f64())).to_f32()) }
+    x[9000] = 0.9
+    let w = std.bytes.Writer.new()
+    w.push_bytes(b"RIFF")
+    w.push_u32_le((36 + 2 * x.len()).to_u32())
+    w.push_bytes(b"WAVEfmt ")
+    w.push_u32_le(16)
+    w.push_u16_le(1)
+    w.push_u16_le(1)
+    w.push_u32_le(44_100)
+    w.push_u32_le(88_200)
+    w.push_u16_le(2)
+    w.push_u16_le(16)
+    w.push_bytes(b"data")
+    w.push_u32_le((2 * x.len()).to_u32())
+    for v in x { w.push_u16_le((v.to_f64() * 32767.0).to_i32().to_u16()) }
+    std.bytes.Writer.into_vec(move w)
+}
+
+/// The page shows `message`, so its place in the answer matters too.
+@derive(std.Json)
+priv struct FxError { code: str, message: str }
+
+priv fn fx_code(r: http.TestRes) -> str {
+    let body = r.json<FxError>() catch { std.Malformed { .. } | std.json.Bad { .. } => return "none" }
+    if body.message.len() > 0 { body.code.clone() } else { "none" }
+}
+
+priv fn fx_post(o: Order) -> http.TestReq { http.TestReq.post("/api/jobs").json(o) }
+
+test "a recording goes through upload, restoration and download" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = fx_limits(tmp.path())
+        provide { Api(l.clone()), http.Exchange.FromApp } {
+            let wav = fx_wav()
+            let made = http.call_exchange(fx_post(fx_order(wav.len())))
+            assert made.status == 201
+            let id = made.json<Status>()?.id
+            assert is_id(id)
+
+            let half = wav.len() / 2
+            let first = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes(wav[0..half]))
+            assert first.status == 200
+            // The same part again, and a part from the wrong place, change nothing.
+            let twice = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes(wav[0..half]))
+            assert twice.status == 409 && fx_code(twice) == "offset"
+            assert next_queued(l.dir) is .None
+            assert http.call_exchange(http.TestReq.get("/api/jobs/$id/output")).status == 409
+            let rest = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=$half").body_bytes(wav[half..wav.len()]))
+            assert rest.status == 200
+            assert next_queued(l.dir) == .Some(id.clone())
+            let late = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=${wav.len()}").body_bytes([0u8]))
+            assert late.status == 409 && fx_code(late) == "complete"
+
+            work(l.dir, id, l.max_upload)?
+            let s = http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<Status>()?
+            assert s.phase is .Done && s.percent == 100
+            let report = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<Outcome>()?
+            assert report.repairs.clicks == 1 && report.before.clicks_per_minute > report.after.clicks_per_minute
+
+            let file = http.call_exchange(http.TestReq.get("/api/jobs/$id/output"))
+            // dreyri sends the file itself; its own tests cover that.
+            assert file.status == 200 && file.header("content-type") == .Some("audio/wav")
+            assert (file.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ restored.wav\"")
+            let made = std.sys.Fs.read(path_of(l.dir, id, "output"))?
+            assert made.len() == s.output_size && moroi_cli.decode(made)?.samples.len() == 22_050
+
+            assert http.call_exchange(http.TestReq.delete("/api/jobs/$id")).status == 204
+            assert http.call_exchange(http.TestReq.get("/api/jobs/$id")).status == 404
+            assert list(l.dir)?.len() == 0
+        }
+    }
+}
+
+test "bad requests are refused and leave nothing behind" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = fx_limits(tmp.path())
+        provide { Api(l.clone()), http.Exchange.FromApp } {
+            let cases: Vec<(Order, u16, str)> = [
+                (Order { preset: "wax", ..fx_order(10) }, 422, "preset")
+                (Order { format: "mp3", ..fx_order(10) }, 422, "format")
+                (Order { curve: .Some("no-such"), ..fx_order(10) }, 422, "curve")
+                (Order { denoise: .Some(41.0), ..fx_order(10) }, 422, "denoise")
+                (Order { reference: .Some(1.0), ..fx_order(10) }, 422, "reference")
+                (Order { name: std.text.repeat("x", 300), ..fx_order(10) }, 422, "name")
+                (fx_order(0), 422, "empty")
+                (fx_order(100_001), 413, "too_large")
+                (fx_order(std.u64.MAX), 413, "too_large")
+            ]
+            for (order, code, name) in cases {
+                let r = http.call_exchange(fx_post(order))
+                assert r.status == code && fx_code(r) == name
+            }
+            for body in ["", "{}", "[1,2", "{\"size\":-1}"] {
+                assert http.call_exchange(http.TestReq.post("/api/jobs").body_json(body)).status == 400
+            }
+            let plain = http.TestReq.post("/api/jobs").body_text(std.json.encode(fx_order(10))).header("Content-Type", "text/plain")
+            assert http.call_exchange(plain).status == 415
+            for id in ["..", "%2e%2e", "0", "0123456789abcdef0123456789abcdeF", "0123456789abcdef0123456789abcdef"] {
+                assert http.call_exchange(http.TestReq.get("/api/jobs/$id")).status >= 400
+                assert http.call_exchange(http.TestReq.delete("/api/jobs/$id")).status >= 400
+                assert http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes([1u8])).status >= 400
+            }
+            assert list(l.dir)?.len() == 0
+
+            let id = create(l, fx_order(4))?
+            for q in ["", "?offset=", "?offset=-1", "?offset=x", "?offset=99999999999999999999999", "?other=1", "?offset=%zz"] {
+                assert http.call_exchange(http.TestReq.put("/api/jobs/$id/input$q").body_bytes([1u8])).status == 400
+            }
+            let more = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=0").body_bytes([1u8, 2, 3, 4, 5]))
+            assert more.status == 413
+            assert status(l.dir, id)?.received == 0
+        }
+    }
+}
+
+test "the server holds only so many jobs and bytes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Limits { max_stored: 3_000, ..fx_limits(tmp.path()) }
+        let _ = create(l, fx_order(600))?
+        assert (try create(l, fx_order(401))) is .Err(e) && e.code == "full"
+        let _ = create(l, fx_order(1))?
+        let _ = create(l, fx_order(1))?
+        assert (try create(l, fx_order(1))) is .Err(e) && e.code == "busy"
+    }
+}
+
+test "jobs run in order, survive a restart, and go when their time is up" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = fx_limits(tmp.path())
+        let a = create(l, fx_order(1))?
+        let b = create(l, fx_order(1))?
+        let c = create(l, fx_order(1))?
+        let now = now_ms()
+        write_state(l.dir, b, State { phase: .Queued, note: "", percent: 0, since_ms: now - 200_000 })?
+        write_state(l.dir, a, State { phase: .Queued, note: "", percent: 0, since_ms: now - 100_000 })?
+        assert next_queued(l.dir) == .Some(b.clone())
+        assert status(l.dir, a)?.ahead == 1 && status(l.dir, b)?.ahead == 0
+
+        // The server stopped while it worked on b, which goes first again.
+        write_state(l.dir, b, State { phase: .Working, note: "", percent: 50, since_ms: now - 200_000 })?
+        assert next_queued(l.dir) == .Some(a.clone())
+        requeue_interrupted(l.dir)
+        assert next_queued(l.dir) == .Some(b.clone())
+
+        // Waiting jobs never expire, nor does an upload that just began.
+        assert tidy(l) == 0
+        write_state(l.dir, a, State { phase: .Done, note: "", percent: 100, since_ms: now - 61_000 })?
+        write_state(l.dir, b, State { phase: .Failed, note: "", percent: 0, since_ms: now - 59_000 })?
+        std.sys.Fs.create_dir("${l.dir}/keep me")?
+        assert tidy(l) == 1
+        assert list(l.dir)?.len() == 2 && std.sys.Fs.exists("${l.dir}/keep me")?
+        assert tidy(Limits { stall_ms: 0, ..l.clone() }) <= 1
+        assert read_state(l.dir, b) is .Some(_)
+        let _ = c
+    }
+}
+
+test "files that are not audio fail with a reason" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = fx_limits(tmp.path())
+        let wav = fx_wav()
+        for bytes in [std.bytes.of_str("hello").clone(), wav[0..30].to_vec(), wav[0..44].to_vec()] {
+            let id = create(l, fx_order(bytes.len()))?
+            let _ = append(l, id, 0, bytes)?
+            work(l.dir, id, l.max_upload)?
+            let s = status(l.dir, id)?
+            assert s.phase is .Failed && s.note.len() > 0
+        }
+    }
+}
+
+/// What `Desk` answers to a message of the page.
+priv fn fx_ask(l: Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    provide { Desk(l.clone()) } {
+        std.json.decode<Msg>(dreyri.Work.work(std.json.encode<Msg>(msg)) ?? "") catch { std.json.Bad { .. } => Msg.Busy }
+    }
+}
+
+priv fn fx_tell(mut m: Page, msg: Msg, input: dreyri.Input = dreyri.Input {}) {
+    let fx: dreyri.Effects<Msg> = dreyri.Effects.new()
+    dreyri.Live.update(mut m, msg, input, mut fx)
+}
+
+priv fn fx_go(mut m: Page, path: str) -> bool {
+    let fx: dreyri.Effects<Msg> = dreyri.Effects.new()
+    dreyri.Live.visit(mut m, dreyri.Url.parse(path) ?? dreyri.Url { path: "" }, mut fx)
+}
+
+priv fn fx_html(m: Page) -> str {
+    let v: dreyri.View<Msg> = dreyri.View.new()
+    dreyri.Live.view(m, mut v)
+    v.finish()
+}
+
+priv fn fx_form(path: str, size: u64, more: Vec<(str, str)>) -> dreyri.Input {
+    let fields: Vec<dreyri.Field> = []
+    for (name, value) in [("preset", "vinyl"), ("format", "wav"), ("curve", ""), ("denoise", ""), ("reference", "")] {
+        let given = value.clone()
+        for one in more { if one.0 == name { given = one.1.clone() } }
+        fields.push(dreyri.Field { name: name.clone(), value: given })
+    }
+    dreyri.Input { fields, files: [dreyri.File { field: "recording", name: "<b>Side</b> A.wav", size, path: path.clone() }] }
+}
+
+test "the page takes a recording, follows it and shows the result" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = fx_limits(tmp.path())
+        let m: Page = std.Default.default()
+        fx_tell(mut m, fx_ask(l, Msg.Hello))
+        assert fx_go(mut m, "/") && fx_html(m).contains("type=\"file\"")
+        let wav = fx_wav()
+        let path = tmp.join("sent")?
+        std.sys.Fs.write(path, wav)?
+        let input = fx_form(path, wav.len(), [])
+        fx_tell(mut m, Msg.Send, input)
+        assert m.sending && m.problem == ""
+        let file = input.file("recording") ?? { assert false; return }
+        let taken = fx_ask(l, Msg.Take { file, order: order_of(m.choices, file)? })
+        let id = if taken is .Taken(id) { id.clone() } else { "" }
+        // dreyri takes the tab to the address, and so to `visit`.
+        fx_tell(mut m, taken)
+        assert fx_go(mut m, "/jobs/$id")
+        assert is_id(m.id) && !m.sending && !std.sys.Fs.exists(path)?
+
+        fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
+        assert m.job is .Some(job) && job.phase is .Queued
+        work(l.dir, m.id, l.max_upload)?
+        fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
+        let html = fx_html(m)
+        assert html.contains("/api/jobs/${m.id}/output") && html.contains("Clicks per minute")
+        assert html.contains("&lt;b&gt;Side") && !html.contains("<b>Side")
+
+        // Another tab opens the job by its address.
+        let other: Page = std.Default.default()
+        assert fx_go(mut other, "/jobs/${m.id}")
+        fx_tell(mut other, fx_ask(l, Msg.Look { id: m.id.clone() }))
+        assert other.outcome is .Some(_)
+
+        // It asks before it deletes.
+        fx_tell(mut m, Msg.AskDelete)
+        assert fx_html(m).contains("Yes, delete")
+        fx_tell(mut m, fx_ask(l, Msg.Erase { id: m.id.clone() }))
+        assert m.job is .None && list(l.dir)?.len() == 0
+        fx_tell(mut other, fx_ask(l, Msg.Look { id: other.id.clone() }))
+        assert other.job is .None && other.problem != ""
+        assert fx_go(mut m, "/") && m.problem == ""
+    }
+}
+
+test "the page refuses what makes no sense, and keeps the choices" {
+    for (path, size, field, value, says) in [
+        ("", 100_000_000u64, "preset", "vinyl", "larger than")
+        ("", 10u64, "preset", "vinyl", "too many")
+        ("p", 10u64, "preset", "wax", "vinyl, shellac or tape")
+        ("p", 10u64, "denoise", "41", "1 to 40")
+        ("p", 10u64, "denoise", "NaN", "")
+        ("p", 10u64, "reference", "x", "must be a number")
+        ("p", 10u64, "curve", "none-such", "curve")
+    ] {
+        let m = Page { max_mb: 50, ..std.Default.default() }
+        fx_tell(mut m, Msg.Send, fx_form(path, size, [(field.clone(), value.clone())]))
+        assert !m.sending && m.problem != "" && m.problem.contains(says)
+        if field == "denoise" { assert fx_html(m).contains("value=\"$value\"") }
+    }
+    let m: Page = std.Default.default()
+    fx_tell(mut m, Msg.Send)
+    assert !m.sending && m.problem != ""
+    for path in ["/jobs/", "/jobs/x", "/jobs/../server", "/other"] { assert !fx_go(mut m, path) }
+}
+
+test "a client can only send what the page has buttons for" {
+    let m: Page = std.Default.default()
+    let file = dreyri.File { field: "recording", name: "a", size: 1, path: "/etc/passwd" }
+    let forged: Vec<Msg> = [
+        Msg.Hello, Msg.Take { file, order: fx_order(1) }, Msg.Look { id: "x" }, Msg.Erase { id: "x" }, Msg.Welcome { max_mb: 1, keep_hours: 1 }
+        Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
+    ]
+    for msg in forged { assert !dreyri.Live.accepts(m, msg) }
+    for msg in [Msg.Send, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
+}
