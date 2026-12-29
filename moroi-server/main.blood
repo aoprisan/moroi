@@ -20,6 +20,8 @@ pub enum Command {
         keep: u64,
         @cli.Command(help: "Stop a restoration after this many minutes", default: "60", value_name: "MINUTES")
         time_limit: u64,
+        @cli.Command(help: "Request header in which your proxy writes the client's address, such as X-Forwarded-For", default: "", value_name: "HEADER")
+        address_header: str,
     }
     /// Restore one job; the server runs this itself
     Work {
@@ -46,7 +48,7 @@ priv fn why(e: std.sys.IoError) -> str { if e.path.len() > 0 { "${e.path}: ${e.k
 priv fn run(command: Command) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     match command {
         .Work { data, id, max_pcm } => work(data, id, max_pcm) catch { Refused { msg, .. } => fail Stop { msg: msg.clone() } }
-        .Serve { data, port, max_upload, max_stored, max_jobs, keep, time_limit } => {
+        .Serve { data, port, max_upload, max_stored, max_jobs, keep, time_limit, address_header } => {
             std.sys.Fs.make_dir_all(data) catch { e => fail Stop { msg: why(e) } }
             // The worker processes must find it whatever their folder is.
             let dir = std.sys.Fs.resolve(data) catch { e => fail Stop { msg: why(e) } }
@@ -59,37 +61,61 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
                 stall_ms: 3_600_000
             }
             let budget_ns = scaled("time-limit", time_limit, 60_000_000_000, 10_000)?
-            serve(limits, port, budget_ns)?
+            serve(limits, port, budget_ns, address_header)?
         }
     }
 }
 
-priv fn serve(limits: Limits, port: u16, budget_ns: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+@derive(dreyri.KeptApp)
+priv struct App { model: Page, msg: Msg }
+
+/// What one page may do. The rest are dreyri's defaults.
+priv fn page_limits(l: Limits) -> dreyri.Limits {
+    dreyri.Limits {
+        max_upload: l.max_upload
+        max_uploads: 1
+        // Recordings on their way, on top of `max_stored`.
+        max_uploads_in_all: std.num.max(l.max_upload, l.max_stored / 4)
+        // An upload comes in pieces of 256 KB, so this allows 100 MB a second.
+        max_messages: 400
+    }
+}
+
+priv fn serve(limits: Limits, port: u16, budget_ns: u64, address_header: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     let lock = (std.sys.Fs.try_lock_path("${limits.dir}/server") catch { e => fail Stop { msg: why(e) } })
         ?? { fail Stop { msg: "${limits.dir} is in use by another moroi-server" } }
     defer std.sys.Fs.Lock.release(move lock)
     requeue_interrupted(limits.dir)
-    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => fail Stop { msg: why(e) } }
-    let options = http.ServerConfig {
-        port
-        max_conns: 64
-        tick_ms: .Some(10_000)
-        config: http.Config { max_body: 65_536 }
+    // From here on SIGTERM and Ctrl-C end `serve_with`, not the process.
+    let lane = dreyri.Lane.new()
+    defer lane.release()
+    let options = dreyri.Options {
+        keep: "${limits.dir}/pages.json"
+        uploads: "${limits.dir}/uploads"
+        api: "/api"
+        api_max_body: PART_BYTES
+        address_header: address_header.clone()
     }
     let ended = scope {
         let worker = fork { work_through(limits, budget_ns) }
+        let tidier = fork { keep_tidy(limits) }
+        let desk = fork {
+            defer lane.abandon()
+            run_desk(lane, limits)
+        }
+        let api = fork { run_api(lane, limits) }
+        std.sys.Stdio.eprintln("moroi-server: http://127.0.0.1:$port/ with data in ${limits.dir}")
         let ended = try {
-            provide { Site(limits.clone()), Tidy(limits.clone()), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
-                let (server, handle) = http.BoundServer.bind(options)?
-                std.sys.Stdio.eprintln("moroi-server: http://127.0.0.1:${handle.port()}/ with data in ${limits.dir}")
-                http.ServerHandle.release(move handle)
-                http.BoundServer.run_on_signals(move server, signals)?
-            }
+            provide { App.Live(dreyri.Store.with_limits<Page>(page_limits(limits))) } { dreyri.serve_with(port, lane, options)? }
             ""
         } catch {
             std.sys.IoError { path, kind } => why(std.sys.IoError { path, kind })
             e => "cannot set up the routes: $e"
         }
+        lane.close()
+        std.tasks.Task.join_ok(move desk)
+        std.tasks.Task.join_ok(move api)
+        std.tasks.Task.cancel(move tidier)
         std.tasks.Task.cancel(move worker)
         // The scope waits for the worker task, which waits for its process.
         for id in list(limits.dir) ?? [] {
@@ -97,8 +123,25 @@ priv fn serve(limits: Limits, port: u16, budget_ns: u64) needs { std.sys.Fs, std
         }
         ended
     }
-    std.sys.Signals.close(move signals) catch { e => report("closing", e) }
     if ended.len() > 0 { fail Stop { msg: ended } }
+}
+
+priv fn run_desk(lane: dreyri.Lane, l: Limits) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    provide { Desk(l.clone()) } { lane.run() }
+}
+
+priv fn run_api(lane: dreyri.Lane, l: Limits) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    provide { Api(l.clone()) } {
+        lane.run_api() catch { e => std.sys.Stdio.eprintln("moroi-server: the API does not run: $e") }
+    }
+}
+
+/// Clears old jobs until the task is cancelled.
+priv fn keep_tidy(l: Limits) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let _ = tidy(l)
+        std.tasks.sleep(std.time.seconds(10)) catch { std.tasks.Cancelled { .. } => return }
+    }
 }
 
 pub fn main() -> u8 {

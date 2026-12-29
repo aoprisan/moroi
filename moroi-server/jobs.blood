@@ -139,6 +139,22 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     id
 }
 
+/// Creates a job from a recording that is already on this disk, at `path`, and puts it in the queue.
+pub fn adopt(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let id = create(l, o)?
+    try {
+        std.sys.Fs.rename(path, path_of(l.dir, id, "input"))?
+        write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+    } catch {
+        e => {
+            // Without this the folder would count against the limits until `tidy` finds it.
+            std.sys.Fs.remove_tree("${l.dir}/$id") catch { more => fail storage_fault(more) }
+            fail storage_fault(e)
+        }
+    }
+    id
+}
+
 /// Adds the bytes at `offset` to the upload and returns how many bytes have arrived. The last part
 /// puts the job in the queue. A client that lost track learns the right offset from `Status`.
 pub fn append(l: Limits, id: str, offset: u64, part: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Refused } {

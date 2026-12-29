@@ -1,75 +1,376 @@
-/// The page: plain HTML, one style sheet and one script, all from this server.
+/// The page, as a dreyri app: a model for each open tab, messages, and one view for the form and one for a job.
+/// It runs on the server. `Desk`, on a thread of its own, does what needs the disk.
 namespace moroi_server
 
-priv const PAGE_HTML: str = r#"<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>moroi</title>
-<link rel="stylesheet" href="/style.css">
-<link rel="icon" href="data:,">
-<main>
-  <header>
-    <h1>moroi</h1>
-    <p>Repairs clicks, crackle, hum and rumble in transfers of vinyl, shellac and tape.</p>
-  </header>
+@derive(Default, std.Json)
+pub struct Page {
+    /// The choices in the form. They stay for the next recording.
+    choices: Choices
+    /// What the server takes. Empty until `Desk` has said so.
+    max_mb: u64
+    keep_hours: u64
+    /// The job on screen, or `""` for the form.
+    id: str
+    /// Whether the address bar shows the job too. A tab that just sent a recording is still at `/`.
+    at_job: bool
+    job: Option<Status>
+    outcome: Option<Outcome>
+    /// Between the end of the upload and the answer of `Desk`.
+    sending: bool
+    /// A question to `Desk` about the job is still open.
+    asking: bool
+    /// Seconds since the last question.
+    quiet: u64
+    /// Whether to show "Delete it?".
+    sure: bool
+    problem: str
+}
 
-  <form id="order">
-    <label class="drop" id="drop">
-      <input type="file" id="file" accept=".wav,.flac,audio/wav,audio/flac" required>
-      <span id="picked">Choose a WAV or FLAC file, or drop it here</span>
-      <small id="limit"></small>
-    </label>
+/// The fields of the form, as typed, so that a refused form can show them again.
+@derive(std.Json)
+pub struct Choices { preset: str, format: str, curve: str, undo: bool, denoise: str, reference: str }
 
-    <fieldset>
-      <legend>What is it a recording of?</legend>
-      <label><input type="radio" name="preset" value="vinyl" checked> <b>Vinyl</b> <span>Clicks, hum and rumble</span></label>
-      <label><input type="radio" name="preset" value="shellac"> <b>Shellac</b> <span>The same, and dense crackle</span></label>
-      <label><input type="radio" name="preset" value="tape"> <b>Tape</b> <span>Hum, rumble and only the clearest clicks</span></label>
-    </fieldset>
+impl std.Default for Choices {
+    fn default() -> Choices { Choices { preset: "vinyl", format: "flac", curve: "", undo: false, denoise: "", reference: "" } }
+}
 
-    <details>
-      <summary>More options</summary>
-      <div class="options">
-        <label for="format">Save as</label>
-        <select id="format"><option value="flac">FLAC, 24 bit</option><option value="wav">WAV, 24 bit</option></select>
-        <label for="denoise">Turn hiss down by</label>
-        <span><input type="number" id="denoise" min="1" max="40" step="1" placeholder="off"> dB</span>
-        <label for="curve">Playback curve</label>
-        <select id="curve"><option value="">Already applied</option></select>
-        <label for="undo">Wrong RIAA curve</label>
-        <span><input type="checkbox" id="undo"> <label for="undo">Undo it first</label></span>
-        <label for="reference">Steady tone to fix wow and flutter</label>
-        <span><input type="number" id="reference" min="20" max="20000" step="any" placeholder="none"> Hz</span>
-      </div>
-    </details>
+@derive(std.Json)
+pub enum Msg {
+    // From the page.
+    Send
+    AskDelete
+    KeepIt
+    Delete
+    // For `Desk`.
+    Hello
+    Take { file: dreyri.File, order: Order }
+    Look { id: str }
+    Erase { id: str }
+    // Its answers.
+    Welcome { max_mb: u64, keep_hours: u64 }
+    Taken { id: str }
+    Seen { job: Status, outcome: Option<Outcome> }
+    Gone { id: str }
+    Refused { msg: str }
+    /// It had no answer in time, or has too much to do.
+    Busy
+}
 
-    <button type="submit">Restore</button>
-  </form>
+impl dreyri.Live<Msg> for Page {
+    fn title(m: Page) -> str {
+        let .Some(job) = m.job else { return "moroi" }
+        match job.phase {
+            .Working => "${job.percent}% ${job.name}"
+            .Done => "Restored: ${job.name}"
+            .Failed => "Failed: ${job.name}"
+            .Uploading | .Queued => "Waiting: ${job.name}"
+        }
+    }
 
-  <section id="job" hidden>
-    <h2 id="job-name"></h2>
-    <p id="note" role="status"></p>
-    <progress id="bar" max="100" value="0" aria-labelledby="note"></progress>
+    fn style(_m: Page) -> str { PAGE_CSS.clone() }
 
-    <div id="result" hidden>
-      <p id="summary"></p>
-      <a id="download" class="button" download>Download</a>
-      <table>
-        <thead><tr><th scope="col">Measured</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <p id="kept"></p>
-    </div>
+    fn accepts(_m: Page, msg: Msg) -> bool { msg is .Send || msg is .AskDelete || msg is .KeepIt || msg is .Delete }
 
-    <p><button type="button" id="again" class="plain">Restore another</button>
-       <button type="button" id="remove" class="plain">Delete this job</button></p>
-  </section>
-  <noscript><p>This page needs JavaScript to upload in parts.</p></noscript>
-</main>
-<script src="/app.js"></script>
-</html>
-"#
+    fn start(mut _m: Page, mut fx: dreyri.Effects<Msg>) { fx.ask(Msg.Hello, Msg.Busy) }
+
+    fn visit(mut m: Page, url: dreyri.Url, mut fx: dreyri.Effects<Msg>) -> bool {
+        let id = if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
+        if url.path != "/" && !is_id(id) { return false }
+        open_job(mut m, id)
+        m.at_job = id != ""
+        if id != "" { look(mut m, mut fx) }
+        true
+    }
+
+    fn update(mut m: Page, msg: Msg, input: dreyri.Input, mut fx: dreyri.Effects<Msg>) {
+        match msg {
+            .Send => {
+                if m.sending || m.id != "" { return }
+                m.problem = ""
+                m.choices = choices_of(input)
+                let .Some(file) = input.file("recording") else { m.problem = "Choose a recording first."; return }
+                if file.path == "" {
+                    m.problem = if file.size > m.max_mb.saturating_mul(1_000_000) { "The file is larger than ${m.max_mb} MB, the most this server takes." } else { "The server is receiving too many recordings right now. Try again later." }
+                    return
+                }
+                let order = order_of(m.choices, file) catch { Refused { msg: why, .. } => { m.problem = sentence(why); return } }
+                m.sending = true
+                fx.ask(Msg.Take { file, order }, Msg.Busy)
+            }
+            .Taken(id) => {
+                m.sending = false
+                // The tab may have gone to another job meanwhile.
+                if m.id == "" { open_job(mut m, id); look(mut m, mut fx) }
+            }
+            .Seen { job, outcome } => {
+                m.asking = false
+                if job.id == m.id { m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = "" }
+            }
+            .Gone(id) => {
+                m.asking = false
+                if id == m.id { m.job = .None; m.outcome = .None; m.sure = false; m.problem = "There is no such job. It may have been deleted." }
+            }
+            .Refused(text) => { m.sending = false; m.asking = false; m.problem = sentence(text) }
+            .Busy => {
+                // `tick` asks about a job again. Only a recording that was not taken is lost.
+                m.asking = false
+                if m.sending { m.sending = false; m.problem = "The server could not take the recording. Try again." }
+            }
+            .Welcome { max_mb, keep_hours } => { m.max_mb = max_mb; m.keep_hours = keep_hours }
+            .AskDelete => m.sure = m.job is .Some(_)
+            .KeepIt => m.sure = false
+            .Delete => if m.sure && m.id != "" { m.sure = false; fx.ask(Msg.Erase { id: m.id.clone() }, Msg.Busy) }
+            // Only `fx.ask` gets these to `Desk`.
+            .Hello | .Take { .. } | .Look(_) | .Erase(_) => {}
+        }
+    }
+
+    fn tick(mut m: Page, mut fx: dreyri.Effects<Msg>) -> bool {
+        if m.max_mb == 0 { fx.ask(Msg.Hello, Msg.Busy) }
+        if m.id == "" || m.asking { return false }
+        m.quiet = m.quiet.saturating_add(1)
+        // A finished job only changes when it is deleted.
+        let moving = if m.job is .Some(job) { !(job.phase is .Done || job.phase is .Failed) } else { false }
+        if moving || m.quiet >= 15 { look(mut m, mut fx) }
+        false
+    }
+
+    fn view(m: Page, mut v: dreyri.View<Msg>) {
+        v.el("header", [], { mut v =>
+            v.leaf("h1", [], "moroi")
+            v.leaf("p", [], "Repairs clicks, crackle, hum and rumble in transfers of vinyl, shellac and tape.")
+        })
+        if m.problem != "" { v.leaf("p", [("class", "failed"), ("role", "alert")], m.problem) }
+        if m.sending { v.leaf("p", [("role", "status")], "Uploaded. Putting it in the queue") }
+        else if m.id == "" { form(mut v, m) }
+        else { job_view(mut v, m) }
+    }
+}
+
+priv fn open_job(mut m: Page, id: str) {
+    m.id = id.clone()
+    m.at_job = false
+    m.job = .None
+    m.outcome = .None
+    m.sure = false
+    m.asking = false
+    m.problem = ""
+}
+
+priv fn look(mut m: Page, mut fx: dreyri.Effects<Msg>) {
+    m.asking = true
+    m.quiet = 0
+    fx.ask(Msg.Look { id: m.id.clone() }, Msg.Busy)
+}
+
+priv fn choices_of(input: dreyri.Input) -> Choices {
+    Choices {
+        preset: input.get("preset")
+        format: input.get("format")
+        curve: input.get("curve")
+        undo: input.get("undo") != ""
+        denoise: input.get("denoise").trim().clone()
+        reference: input.get("reference").trim().clone()
+    }
+}
+
+priv fn order_of(c: Choices, file: dreyri.File) -> Order fails { Refused } {
+    let order = Order {
+        name: file.name[0..std.text.floor_char_boundary(file.name, std.num.min(file.name.len(), 200))].clone()
+        size: file.size
+        preset: c.preset.clone()
+        format: c.format.clone()
+        curve: if c.curve == "" { .None } else { .Some(c.curve.clone()) }
+        undo_riaa: c.undo
+        denoise: number("the hiss reduction", c.denoise)?
+        reference: number("the steady tone", c.reference)?
+    }
+    let _ = settings_for(order)?
+    order
+}
+
+priv fn number(what: str, text: str) -> Option<f64> fails { Refused } {
+    if text == "" { return .None }
+    .Some(std.num.parse_f64(text) catch { std.Malformed { .. } => fail refuse(422, "number", "$what must be a number") })
+}
+
+priv fn sentence(text: str) -> str {
+    if text == "" { return "" }
+    let end = if text.ends_with(".") { "" } else { "." }
+    "${capital(text)}$end"
+}
+
+priv fn capital(text: str) -> str {
+    let cut = std.text.floor_char_boundary(text, std.num.min(1, text.len()))
+    let first = text[0..cut].clone()
+    let out = std.text.ascii_upper_str(first)
+    out.push(text[cut..text.len()])
+    out
+}
+
+priv fn mark(on: bool, name: str, move attrs: Vec<(str, str)>) -> Vec<(str, str)> {
+    if on { attrs.push((name.clone(), "")) }
+    attrs
+}
+
+priv fn form(mut v: dreyri.View<Msg>, m: Page) {
+    let c = m.choices
+    v.form([("id", "order")], Msg.Send) { mut v =>
+        v.el("label", [("class", "drop"), ("for", "recording")]) { mut v =>
+            v.leaf("b", [], "Choose a WAV or FLAC file, or drop it here")
+            v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", ".wav,.flac,audio/wav,audio/flac"), ("required", "")])
+            v.leaf("small", [], if m.max_mb > 0 { "Up to ${m.max_mb} MB; the original stays as it is" } else { "The original stays as it is" })
+        }
+        v.el("fieldset", []) { mut v =>
+            v.leaf("legend", [], "What is it a recording of?")
+            for (value, name, about) in [
+                ("vinyl", "Vinyl", "Clicks, hum and rumble")
+                ("shellac", "Shellac", "The same, and dense crackle")
+                ("tape", "Tape", "Hum, rumble and only the clearest clicks")
+            ] {
+                v.el("label", []) { mut v =>
+                    v.void("input", mark(c.preset == value, "checked", [("type", "radio"), ("name", "preset"), ("value", value.clone())]))
+                    v.leaf("b", [], name)
+                    v.leaf("span", [], about)
+                }
+            }
+        }
+        // It would close at the next update otherwise, and hide what was refused.
+        let more = c.format != "flac" || c.curve != "" || c.undo || c.denoise != "" || c.reference != ""
+        v.el("details", mark(more, "open", [])) { mut v =>
+            v.leaf("summary", [], "More options")
+            v.el("div", [("class", "options")]) { mut v =>
+                v.leaf("label", [("for", "format")], "Save as")
+                v.el("select", [("id", "format"), ("name", "format")]) { mut v =>
+                    for (value, label) in [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")] {
+                        v.leaf("option", mark(c.format == value, "selected", [("value", value.clone())]), label)
+                    }
+                }
+                v.leaf("label", [("for", "denoise")], "Turn hiss down by")
+                v.el("span", []) { mut v =>
+                    v.void("input", [("type", "number"), ("id", "denoise"), ("name", "denoise"), ("min", "1"), ("max", "40"), ("step", "any"), ("placeholder", "off"), ("value", c.denoise.clone())])
+                    v.text(" dB")
+                }
+                v.leaf("label", [("for", "curve")], "Playback curve")
+                v.el("select", [("id", "curve"), ("name", "curve")]) { mut v =>
+                    for one in curve_names() {
+                        v.leaf("option", mark(c.curve == one.name, "selected", [("value", one.name.clone())]), one.label)
+                    }
+                }
+                v.leaf("span", [], "Wrong RIAA curve")
+                v.el("label", []) { mut v =>
+                    v.void("input", mark(c.undo, "checked", [("type", "checkbox"), ("name", "undo"), ("value", "1")]))
+                    v.text(" Undo it first")
+                }
+                v.leaf("label", [("for", "reference")], "Steady tone to fix wow and flutter")
+                v.el("span", []) { mut v =>
+                    v.void("input", [("type", "number"), ("id", "reference"), ("name", "reference"), ("min", "20"), ("max", "20000"), ("step", "any"), ("placeholder", "none"), ("value", c.reference.clone())])
+                    v.text(" Hz")
+                }
+            }
+        }
+        v.leaf("button", [], "Restore")
+    }
+}
+
+priv fn curve_names() -> Vec<CurveName> {
+    let all: Vec<CurveName> = [CurveName { name: "", label: "Already applied" }]
+    all.append_move(curves())
+    all
+}
+
+priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
+    v.el("section", [("id", "job")]) { mut v =>
+        if m.job is .Some(job) {
+            v.leaf("h2", [], job.name)
+            v.leaf("p", [("id", "note"), ("role", "status"), ("class", if job.phase is .Failed { "failed" } else { "" })], note_of(job))
+            if job.phase is .Working || job.phase is .Queued {
+                v.leaf("progress", [("max", "100"), ("value", "${job.percent}"), ("aria-labelledby", "note")], "")
+            }
+            if m.outcome is .Some(o) { result(mut v, job, o, m.keep_hours) }
+            if !m.at_job {
+                v.el("p", [("class", "soft")]) { mut v =>
+                    v.text("To come back later, keep ")
+                    v.link([("id", "address")], "/jobs/${job.id}", "the address of this job")
+                    v.text(".")
+                }
+            }
+        } else if m.problem == "" { v.leaf("p", [("role", "status")], "Loading") }
+        v.el("p", [("class", "actions")]) { mut v =>
+            v.link([("class", "button plain")], "/", "Restore another")
+            if m.sure {
+                v.leaf("b", [], "Delete the recording and its result?")
+                v.button([("class", "plain"), ("data-dreyri-once", "")], "Yes, delete", Msg.Delete)
+                v.button([("class", "plain")], "No", Msg.KeepIt)
+            } else if m.job is .Some(_) { v.button([("class", "plain")], "Delete this job", Msg.AskDelete) }
+        }
+    }
+}
+
+priv fn note_of(job: Status) -> str {
+    match job.phase {
+        .Uploading => "The recording is still being uploaded."
+        .Queued => if job.ahead == 0 { "Starting" } else if job.ahead == 1 { "Waiting: 1 job before this one" } else { "Waiting: ${job.ahead} jobs before this one" }
+        .Working => {
+            let s = job.busy_s
+            if s < 10 { job.note.clone() } else if s < 60 { "${job.note} ($s s so far)" } else { "${job.note} (${s / 60} min ${s % 60} s so far)" }
+        }
+        .Done => "Finished"
+        .Failed => sentence(job.note)
+    }
+}
+
+/// Decimal megabytes, as in `--max-upload`.
+priv fn megabytes(bytes: u64) -> str { "${moroi_cli.fixed(bytes.to_f64() / 1_000_000.0, if bytes < 10_000_000 { 1 } else { 0 })} MB" }
+
+priv fn result(mut v: dreyri.View<Msg>, job: Status, o: Outcome, keep_hours: u64) {
+    v.leaf("p", [("id", "summary")], sentence(o.summary))
+    v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${megabytes(job.output_size)})")
+    v.el("table", []) { mut v =>
+        v.el("thead", []) { mut v => v.el("tr", []) { mut v => for name in ["Measured", "Before", "After"] { v.leaf("th", [("scope", "col")], name) } } }
+        v.el("tbody", []) { mut v =>
+            for row in moroi_cli.comparison(o.before, o.after) {
+                v.el("tr", []) { mut v =>
+                    v.leaf("th", [("scope", "row")], capital(row.0))
+                    v.leaf("td", [], row.1)
+                    v.leaf("td", [], row.2)
+                }
+            }
+        }
+    }
+    v.leaf("p", [("class", "soft")], "Kept for $keep_hours hours. Anyone with this job’s address can open it.")
+}
+
+/// Does what the page asks for. The messages came through `Page.update`, never straight from a client.
+pub layer Desk(limits: Limits): dreyri.Work needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    fn work(job: str) -> Option<str> {
+        let msg = std.json.decode<Msg>(job) catch { std.json.Bad { .. } => return .None }
+        let answer = attend(limits, msg) catch { Refused { msg, .. } => Msg.Refused { msg: msg.clone() } }
+        .Some(std.json.encode<Msg>(answer))
+    }
+}
+
+priv fn attend(l: Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Refused } {
+    match msg {
+        .Hello => Msg.Welcome { max_mb: l.max_upload / 1_000_000, keep_hours: l.keep_ms / 3_600_000 }
+        .Take { file, order } => Msg.Taken { id: adopt(l, order, file.path)? }
+        .Look(id) => {
+            let job = status(l.dir, id) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
+            let outcome: Option<Outcome> = if job.phase is .Done { read_outcome(l.dir, id) } else { .None }
+            Msg.Seen { job, outcome }
+        }
+        .Erase(id) => {
+            remove(l.dir, id) catch { Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e }
+            Msg.Gone { id: id.clone() }
+        }
+        _ => Msg.Busy
+    }
+}
+
+priv fn read_outcome(dir: str, id: str) -> Option<Outcome> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path_of(dir, id, "report.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    (try std.json.decode<Outcome>(text)).ok()
+}
 
 priv const PAGE_CSS: str = r#":root {
   color-scheme: light dark;
@@ -82,15 +383,14 @@ priv const PAGE_CSS: str = r#":root {
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
-main { max-width: 40rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+#dreyri { max-width: 40rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
 h1 { margin: 0; font-size: 1.75rem; }
 h2 { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
 header p { margin: .25rem 0 2rem; color: var(--soft); }
-[hidden] { display: none !important; }
-.drop { display: block; padding: 2rem 1rem; border: 2px dashed var(--line); border-radius: .5rem; text-align: center; cursor: pointer; overflow-wrap: anywhere; }
-.drop:hover, .drop.over, .drop:focus-within { border-color: var(--mark); }
-.drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.drop small { display: block; color: var(--soft); }
+.drop { display: block; }
+.drop input { display: block; width: 100%; margin: .5rem 0; padding: 2rem 1rem; border: 2px dashed var(--line); border-radius: .5rem; font: inherit; color: inherit; cursor: pointer; }
+.drop input:hover, .drop input:focus-visible { border-color: var(--mark); }
+.drop small, .soft { color: var(--soft); }
 fieldset { margin: 1.5rem 0; padding: 0; border: 0; }
 legend { padding: 0; margin-bottom: .5rem; font-weight: 600; }
 fieldset label { display: flex; gap: .5rem; align-items: baseline; padding: .4rem 0; }
@@ -103,6 +403,7 @@ option { background: var(--page); color: var(--ink); }
 input[type=number] { width: 7rem; }
 input[type=radio], input[type=checkbox], progress { accent-color: var(--mark); }
 button, .button { display: inline-block; font: inherit; font-weight: 600; padding: .6rem 1.4rem; border: 1px solid var(--mark); border-radius: .4rem; background: var(--mark); color: var(--on-mark); text-decoration: none; cursor: pointer; }
+a:not(.button) { color: var(--mark); }
 form > button { margin-top: 1.5rem; }
 button:disabled { opacity: .5; cursor: default; }
 .plain { background: transparent; color: var(--ink); border-color: var(--line); font-weight: 400; }
@@ -113,221 +414,12 @@ table { width: 100%; margin: 1.5rem 0; border-collapse: collapse; font-variant-n
 th, td { padding: .45rem .25rem; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
 thead th { color: var(--soft); }
 th:first-child { text-align: left; }
-#kept { color: var(--soft); }
 @media (max-width: 30rem) { .options { grid-template-columns: 1fr; gap: .25rem; } .options > :nth-child(even) { margin-bottom: .75rem; } }
-"#
-
-priv const PAGE_JS: str = r#"'use strict';
-const $ = id => document.getElementById(id);
-const wait = ms => new Promise(done => setTimeout(done, ms));
-let info = null;
-let current = null;   // the job on screen; anything still running for another one gives up
-
-class Refusal extends Error {}
-
-async function ask(method, url, body, type) {
-  const answer = await fetch(url, { method, body, headers: type ? { 'Content-Type': type } : {} });
-  if (answer.ok) return answer.status === 204 ? null : answer.json();
-  let text = 'The server answered with error ' + answer.status + '.';
-  try { text = (await answer.json()).message || text; } catch {}
-  const refusal = new Refusal(text);
-  refusal.status = answer.status;
-  throw refusal;
-}
-
-const sentence = s => s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.') : '';
-const elapsed = s => s < 10 ? '' : ' (' + (s < 60 ? '' : Math.floor(s / 60) + ' min ') + s % 60 + ' s so far)';
-const megabytes = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB';
-
-function show(note, percent) {
-  $('note').textContent = note;
-  $('note').classList.remove('failed');
-  $('bar').hidden = false;
-  $('bar').value = percent;
-}
-
-function fail(text) {
-  $('note').textContent = sentence(text);
-  $('note').classList.add('failed');
-  $('bar').hidden = true;
-}
-
-function open(id, name) {
-  current = id;
-  $('order').hidden = true;
-  $('job').hidden = false;
-  $('result').hidden = true;
-  $('remove').hidden = !id;
-  $('job-name').textContent = name;
-}
-
-function reset() {
-  current = null;
-  history.replaceState(null, '', location.pathname);
-  $('order').reset();
-  $('order').hidden = false;
-  $('job').hidden = true;
-  pick();
-}
-
-function pick() {
-  const file = $('file').files[0];
-  $('picked').textContent = file ? file.name + ' (' + megabytes(file.size) + ')' : 'Choose a WAV or FLAC file, or drop it here';
-}
-
-function number(id) {
-  const text = $(id).value.trim();
-  return text === '' ? null : Number(text);
-}
-
-async function upload(id, file) {
-  let at = 0;
-  let tries = 0;
-  while (at < file.size && current === id) {
-    show('Uploading: ' + megabytes(at) + ' of ' + megabytes(file.size), 100 * at / file.size);
-    try {
-      const part = file.slice(at, at + info.part_bytes);
-      at = (await ask('PUT', '/api/jobs/' + id + '/input?offset=' + at, part)).received;
-      tries = 0;
-    } catch (problem) {
-      // A lost answer or a proxy hiccup: ask how much arrived and go on from there.
-      const lasting = problem instanceof Refusal && problem.status < 500 && problem.status !== 409;
-      if (lasting || ++tries > 6) throw problem;
-      show('Connection lost, trying again', 100 * at / file.size);
-      await wait(500 * 2 ** tries);
-      const job = await ask('GET', '/api/jobs/' + id).catch(() => null);
-      if (job && job.phase !== 'Uploading') return;
-      if (job) at = job.received;
-    }
-  }
-}
-
-async function follow(id) {
-  let misses = 0;
-  while (current === id) {
-    let job;
-    try {
-      job = await ask('GET', '/api/jobs/' + id);
-      misses = 0;
-    } catch (problem) {
-      if (problem instanceof Refusal && problem.status === 404) throw problem;
-      if (++misses > 30) throw problem;
-      await wait(2000);
-      continue;
-    }
-    if (current !== id) return;
-    $('job-name').textContent = job.name;
-    if (job.phase === 'Uploading') return fail('The upload was interrupted. Delete this job and start again.');
-    if (job.phase === 'Failed') return fail(job.note);
-    if (job.phase === 'Done') return finish(id, job);
-    if (job.phase === 'Queued') show(job.ahead ? 'Waiting: ' + job.ahead + (job.ahead === 1 ? ' job' : ' jobs') + ' before this one' : 'Starting', 0);
-    else show(job.note + elapsed(job.busy_s), job.percent);
-    await wait(700);
-  }
-}
-
-const rows = [
-  ['Clicks per minute', r => r.clicks_per_minute.toFixed(1)],
-  ['Crackle per second', r => r.crackle_density.toFixed(1)],
-  ['Noise floor', r => r.noise_floor_db.toFixed(1) + ' dBFS'],
-  ['Hum', r => r.hum_hz ? r.hum_hz + ' Hz, ' + r.hum_level_db.toFixed(1) + ' dBFS' : 'none'],
-  ['Loudness', r => r.lufs.toFixed(1) + ' LUFS'],
-  ['True peak', r => r.true_peak_db.toFixed(1) + ' dBTP'],
-  ['DC offset', r => r.dc_offset.toFixed(5)],
-  ['Clipped samples', r => String(r.clipped_samples)],
-  ['Balance, left minus right', r => r.channel_balance_db.toFixed(1) + ' dB'],
-];
-
-async function finish(id, job) {
-  const report = await ask('GET', '/api/jobs/' + id + '/report');
-  if (current !== id) return;
-  $('note').textContent = 'Finished';
-  $('bar').hidden = true;
-  $('summary').textContent = sentence(report.summary);
-  $('download').href = '/api/jobs/' + id + '/output';
-  $('download').textContent = 'Download (' + megabytes(job.output_size) + ')';
-  $('rows').replaceChildren(...rows.map(([name, text]) => {
-    const row = document.createElement('tr');
-    const head = document.createElement('th');
-    head.scope = 'row';
-    head.textContent = name;
-    row.append(head);
-    for (const side of [report.before, report.after]) {
-      const cell = document.createElement('td');
-      cell.textContent = text(side);
-      row.append(cell);
-    }
-    return row;
-  }));
-  $('kept').textContent = 'Kept for ' + info.keep_hours + ' hours. Anyone with this page\u2019s address can open it.';
-  $('result').hidden = false;
-}
-
-$('order').addEventListener('submit', async event => {
-  event.preventDefault();
-  const file = $('file').files[0];
-  if (!file) return;
-  open(null, file.name);
-  show('Starting the upload', 0);
-  try {
-    if (file.size > info.max_bytes) throw new Refusal('The file is larger than ' + megabytes(info.max_bytes) + ', the most this server takes.');
-    const job = await ask('POST', '/api/jobs', JSON.stringify({
-      name: file.name.slice(-100),
-      size: file.size,
-      preset: document.querySelector('input[name=preset]:checked').value,
-      format: $('format').value,
-      curve: $('curve').value || null,
-      undo_riaa: $('undo').checked,
-      denoise: number('denoise'),
-      reference: number('reference'),
-    }), 'application/json');
-    open(job.id, file.name);
-    history.replaceState(null, '', '#' + job.id);
-    await upload(job.id, file);
-    await follow(job.id);
-  } catch (problem) {
-    fail(problem instanceof Refusal ? problem.message : 'The server cannot be reached.');
-  }
-});
-
-$('again').addEventListener('click', reset);
-$('remove').addEventListener('click', async () => {
-  const id = current;
-  if (!id || !confirm('Delete the recording and its result from the server?')) return;
-  try {
-    await ask('DELETE', '/api/jobs/' + id);
-  } catch (problem) {
-    if (problem.status !== 404) return fail(problem.message);
-  }
-  reset();
-});
-
-$('file').addEventListener('change', pick);
-for (const name of ['dragover', 'dragleave', 'drop']) {
-  $('drop').addEventListener(name, event => {
-    event.preventDefault();
-    $('drop').classList.toggle('over', name === 'dragover');
-    if (name === 'drop' && event.dataTransfer.files.length) {
-      $('file').files = event.dataTransfer.files;
-      pick();
-    }
-  });
-}
-
-(async () => {
-  try {
-    info = await ask('GET', '/api/info');
-    $('limit').textContent = 'Up to ' + megabytes(info.max_bytes) + '; the original stays as it is';
-    for (const curve of info.curves) $('curve').append(new Option(curve.label, curve.name));
-    const id = location.hash.slice(1);
-    if (/^[0-9a-f]{32}$/.test(id)) {
-      open(id, '');
-      show('Loading', 0);
-      await follow(id);
-    }
-  } catch (problem) {
-    open(current, '');
-    fail(problem instanceof Refusal ? problem.message : 'The server cannot be reached. Reload the page to try again.');
-  }
-})();
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 2rem; }
+/* The browser sends the file by itself and writes how far it is into `data-uploading`. */
+#dreyri[data-uploading] #order { display: none; }
+#dreyri[data-uploading]::after { content: "Uploading: " attr(data-uploading) "%"; }
+#dreyri[data-failed]::after { content: "That could not be sent. Try again."; color: var(--mark); }
+#dreyri:not([data-online])::before { content: "Connection lost, trying again"; display: block; color: var(--mark); opacity: 0; animation: late 0s 3s forwards; }
+@keyframes late { to { opacity: 1; } }
 "#

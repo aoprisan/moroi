@@ -30,9 +30,11 @@ $ blood build moroi_server.main -o build/moroi-server
 $ build/moroi-server serve build/data            # then open http://127.0.0.1:8080/
 ```
 
-The page uploads a recording in parts of 4 MiB, shows progress and the measurements before and after, and offers the result for download. If the connection drops, the upload continues where it stopped. `serve --help` lists the limits: upload size, total disk space, number of jobs, time per job, and how long results are kept (24 hours).
+The page is a [dreyri](https://github.com/aoprisan/dreyri) app: it runs on the server, which sends each change to the browser. It uploads a recording in parts of 256 KB, shows progress and the measurements before and after, and offers the result for download. If the connection drops or the server restarts, the upload continues where it stopped. `serve --help` lists the limits: upload size, total disk space, number of jobs, time per job, and how long results are kept (24 hours).
 
 - Jobs run one at a time, each in a process of its own, so a file that breaks the restoration cannot take the server down. Jobs are folders in the data folder. After a restart, the queue goes on where it was.
+- Each job has an address of its own, `/jobs/…`, linked on the page. Keep it to come back later.
+- Uploads on their way take room on top of `--max-stored`: up to a quarter of it.
 - The size limit also applies to the uncompressed audio in a FLAC file.
 - A job is only protected by its random 128-bit address, and anyone may upload. Add a password in the proxy if the server is reachable from the internet.
 
@@ -50,6 +52,8 @@ moroi.example.org {
 }
 ```
 
+Start the server with `--address-header X-Forwarded-For` then, so that one client cannot take all places. Do that only behind a proxy that writes this header itself, as both of these do.
+
 For nginx, inside a `server` block with your certificate:
 
 ```
@@ -58,11 +62,17 @@ location / {
     auth_basic_user_file /etc/nginx/moroi.htpasswd;
     client_max_body_size 5m;
     proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_buffering off;
     proxy_pass http://127.0.0.1:8080;
 }
 ```
 
-The page uses a small JSON interface, described at the top of `moroi-server/web.blood`.
+Use HTTP/2 (`listen 443 ssl http2`), because each open page keeps a connection. The query of `/_dreyri/stream` holds the id of an open page, and whoever has it can act as that page. So don't write queries to the access log: [dreyri's guide](https://github.com/aoprisan/dreyri/blob/main/docs/DEPLOY.md) shows how, for both proxies.
+
+Scripts can use the JSON interface described at the top of `moroi-server/web.blood`. It takes uploads in parts of up to 4 MiB.
 
 ## What `restore` does
 

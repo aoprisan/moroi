@@ -22,6 +22,16 @@ Lock {
       caps: [.Fs]
     }
     LockedDep {
+      name: "dreyri"
+      url: "https://github.com/aoprisan/dreyri.git"
+      version: "0.6.0"
+      commit: "6ed4428fd717fdd31c8af83eef05a787ddc0e4e1"
+      hash: "blake3:ea5f155d0b7006abf64f973cb84b60310fc327bcf1d2298660c65c774254f941"
+      path: "dreyri"
+      deps: ["html", "http"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
       name: "flac"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -34,6 +44,7 @@ Lock {
       name: "html"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
       commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
       hash: "blake3:e81883eccacc6e33d32738ae484c0ca77c5849687976d7fe8bc678f8ce5fa0f7"
       path: "pkg/html"
