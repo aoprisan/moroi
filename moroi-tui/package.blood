@@ -1,7 +1,7 @@
 /// The terminal version of the page: the same jobs, choices and results on a full screen of text.
 Package {
     name: "moroi_tui"
-    version: "0.9.0"
+    version: "0.10.0"
     entry: "moroi_tui.main"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     ffi: Ffi {}

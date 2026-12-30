@@ -105,9 +105,35 @@ pub fn few_tracks(found: u64, wanted: u64) -> str {
     if found < wanted { "There are silences for only $found of $wanted tracks." } else { "" }
 }
 
-/// Whether to point out that a recording was too loud. A few clipped samples are the peaks of clicks, or music that
-/// just reaches the top.
-pub fn was_too_loud(o: Outcome, asked_for: Order) -> bool { o.before.clipped_samples >= 100 && !asked_for.declip }
+/// One more thing to do to a finished recording.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Extra { Peaks, Hiss, Tracks }
+
+/// Why to do it, and what to call doing it.
+pub struct Advice { pub extra: Extra, pub why: str, pub label: str }
+
+/// What else would help a result, given what was asked for.
+pub fn advice(o: Outcome, asked_for: Order) -> Vec<Advice> {
+    let out: Vec<Advice> = []
+    // A few clipped samples are the peaks of clicks, or music that just reaches the top.
+    if o.before.clipped_samples >= 100 && !asked_for.declip {
+        out.push(Advice { extra: .Peaks, why: "This was recorded too loud: ${o.before.clipped_samples} samples are cut off.", label: "rebuild the peaks" })
+    }
+    if o.after.is_hissy() && asked_for.denoise is .None { out.push(Advice { extra: .Hiss, why: "There is hiss behind the music.", label: "turn down the hiss" }) }
+    if o.pieces is .Some(n) && n > 1 { out.push(Advice { extra: .Tracks, why: "This seems to hold $n tracks.", label: "split it into tracks" }) }
+    out
+}
+
+/// The choices behind `o`, with one more thing.
+pub fn choices_with(o: Order, extra: Extra) -> Choices {
+    let c = choices_from(o)
+    match extra {
+        .Peaks => c.declip = true
+        .Hiss => c.denoise = "12"
+        .Tracks => c.tracks = "0"
+    }
+    c
+}
 
 /// 6 and not 6.0, as in the form.
 pub fn plain(x: f64) -> str { if x == std.f64.floor(x) && x.abs() < 1.0e9 { "${x.to_i64()}" } else { "$x" } }

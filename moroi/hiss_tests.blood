@@ -1,0 +1,79 @@
+namespace moroi
+
+/// `fx_music` without its bed of noise, which would count as hiss.
+priv fn fx_notes(n: u64, seed: u64) -> Vec<f32> {
+    let x = fx_music(n, seed)
+    let bed = fx_pink(n, 0.002, seed)
+    for i in 0..n { x[i] = x[i] - bed[i] }
+    x
+}
+
+/// Music of `n` samples whose cymbals hide the hiss, all but in a pause of a second in the middle if `pause`.
+priv fn fx_dense(n: u64, pause: bool, seed: u64) -> Vec<f32> {
+    let x = fx_notes(n, seed)
+    let hits = fx_white(n, 0.05, seed + 1)
+    for i in 0..n { x[i] = x[i] + hits[i] * std.f64.exp(-(i % 12_000).to_f64() / 6_000.0).to_f32() }
+    if pause { for i in n / 2..n / 2 + 48_000 { x[i] = 0.0 } }
+    x
+}
+
+test "hiss is found where the music pauses" {
+    for (db, seed) in [(-66.0f64, 1u64), (-54.0, 2), (-42.0, 3)] {
+        let x = fx_dense(480_000, true, seed)
+        fx_add(mut x, fx_white(480_000, std.f64.sqrt(db_power(db)), seed + 50))
+        let h = find_hiss(x, FS_OK) ?? { assert false; return }
+        // 3 to 12 kHz is 9 of the 24 kHz.
+        assert (h.level_db - (db + power_db(9.0 / 24.0))).abs() < 1.0
+        assert h.from >= 230_000 && h.to <= 290_000 && h.from < h.to
+    }
+}
+
+test "music is not hiss" {
+    assert find_hiss(fx_notes(480_000, 4), FS_OK) is .None
+    assert find_hiss(fx_dense(480_000, false, 4), FS_OK) is .None
+    assert find_hiss(fx_dense(480_000, true, 4), FS_OK) is .None
+    assert find_hiss(fx_sweep(480_000, 0.5), FS_OK) is .None
+    // The rounding of 16-bit files, silence, scraps, and too low a rate.
+    assert find_hiss(fx_white(480_000, 0.00001, 4), FS_OK) is .None
+    assert find_hiss(Vec.filled(480_000, 0.0f32), FS_OK) is .None
+    assert find_hiss([], FS_OK) is .None && find_hiss([0.5, -0.5], FS_OK) is .None
+    assert find_hiss(fx_white(80_000, 0.01, 4), SampleRate.check(8000) ?? { assert false; return }) is .None
+}
+
+test "every sample rate finds the same hiss" {
+    // At high rates the bands hold few bins, so the quietest moment is a little below the rest.
+    for hz in [16_000u32, 22_050, 32_000, 44_100, 96_000, 192_000] {
+        let rate = SampleRate.check(hz) ?? { assert false; return }
+        let h = find_hiss(fx_white(2 * hz.to_u64(), 0.01, 7), rate) ?? { assert false; return }
+        let share = (std.f64.min(12_000.0, 0.45 * hz.to_f64()) - 3000.0) / (hz.to_f64() / 2.0)
+        assert (h.level_db - (-40.0 + power_db(share))).abs() < 1.5
+        assert h.to <= 2 * hz.to_u64()
+    }
+}
+
+test "one pause is enough to turn hiss down without harm to dense music" {
+    let clean = fx_dense(480_000, true, 6)
+    let x = clean.clone()
+    fx_add(mut x, fx_white(480_000, 0.002, 60))
+    let noise = estimate_noise(x, FS_OK) ?? { assert false; return }
+    let better = snr(clean, denoise(x, noise, Reduction(12.0))) - snr(clean, x)
+    let _ = dbg("dense music with a pause: $better dB")
+    assert !noise.guessed && better > 0.0
+    // Without a pause it's a guess, and says so.
+    let on = fx_dense(480_000, false, 6)
+    fx_add(mut on, fx_white(480_000, 0.002, 60))
+    assert estimate_noise(on, FS_OK) is .Some(guess) && guess.guessed
+}
+
+test "a report tells hiss that can be heard" {
+    let x = fx_notes(480_000, 3)
+    assert !analyze_mono(x, FS)?.report.is_hissy()
+    let faint = x.clone()
+    fx_add(mut faint, fx_white(480_000, 0.0002, 8))
+    let quiet = analyze_mono(faint, FS)?.report
+    assert quiet.hiss_db is .Some(_) && !quiet.is_hissy()
+    let loud = x.clone()
+    fx_add(mut loud, fx_white(480_000, 0.005, 8))
+    // One channel is enough.
+    assert analyze(weave(x, loud))?.report.is_hissy()
+}

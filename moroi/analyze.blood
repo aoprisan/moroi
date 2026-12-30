@@ -31,7 +31,16 @@ pub struct Report {
     pub clipped_samples: u64
     /// Left level minus right level, 0 for mono.
     pub channel_balance_db: f64
+    /// Level of the hiss, where the music pauses and shows it; see `find_hiss`. `.None` without hiss or a pause.
+    pub hiss_db: Option<f64> = .None
 }
+
+/// Hiss is worth turning down when it is less than this below the loudness. A good cassette without noise reduction is
+/// about there. Further down it hides behind the music and the noise of the room.
+priv const HISS_BELOW_DB: f64 = 45.0
+
+/// Whether there is hiss that people hear behind the music.
+pub fn Report.is_hissy(r: Report) -> bool { r.hiss_db is .Some(db) && db > r.lufs - HISS_BELOW_DB }
 
 /// The report, plus the impulses behind it for the repair step.
 pub struct Analysis {
@@ -59,6 +68,7 @@ pub fn analyze(buf: audio.Buffer) -> Analysis fails { Error } {
         dc_offset: if dc_l.abs() >= dc_r.abs() { dc_l } else { dc_r }
         clipped_samples: count_clipped(buf.samples)
         channel_balance_db: power_db(rms_l) - power_db(rms_r)
+        hiss_db: louder_hiss(find_hiss(l, rate), find_hiss(r, rate))
         ..grade(merge_clicks(left, right), hum, audio.measure_lufs(buf.samples, rate), l.len(), rate)
     }
     Analysis { report, left: move left, right: move right }
@@ -74,9 +84,15 @@ pub fn analyze_mono(x: [f32], sample_rate: u32) -> Analysis fails { Error } {
         noise_floor_db: noise_floor_db(x, rate)
         dc_offset: dc
         clipped_samples: count_clipped(x)
+        hiss_db: louder_hiss(find_hiss(x, rate), .None)
         ..grade(left, detect_hum(x, rate), audio.measure_lufs(with_silence(x), rate), x.len(), rate)
     }
     Analysis { report, left: move left, right: [] }
+}
+
+priv fn louder_hiss(a: Option<Hiss>, b: Option<Hiss>) -> Option<f64> {
+    let first = a ?? { return if b is .Some(only) { .Some(only.level_db) } else { .None } }
+    if b is .Some(second) && second.level_db > first.level_db { .Some(second.level_db) } else { .Some(first.level_db) }
 }
 
 /// The fields that do not depend on the channel layout.

@@ -263,4 +263,16 @@ test "late news about an earlier sound changes nothing" {
     assert !s.playing && s.spot == 7.1
     let _ = key(mut s, terminal.KEY_RIGHT, 0)
     assert s.spot == 12.1 && !s.starting
+    // A key follows advice only when there is some. It keeps the other settings.
+    let order = moroi_jobs.order_of(moroi_jobs.Choices { preset: "tape", volume: "full", ..std.Default.default() }, "a.wav", 9)?
+    s.order = .Some(order)
+    s.asks.clear()
+    assert key(mut s, 116, 0) is .None && s.asks.len() == 0
+    let .Some(o) = s.outcome else { assert false; return }
+    o.pieces = .Some(5)
+    s.outcome = .Some(move o)
+    let _ = key(mut s, 116, 0)
+    let _ = key(mut s, 116, 0)
+    assert s.asks.len() == 1 && s.sending
+    assert s.asks[0] is .Again { id: "a", choices } && choices.tracks == "0" && choices.preset == "tape" && choices.volume == "full"
 }

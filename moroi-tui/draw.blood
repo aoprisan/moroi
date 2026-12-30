@@ -337,8 +337,12 @@ priv fn player(mut v: tui.View<Msg>, s: State) {
 
 priv fn summary(mut v: tui.View<Msg>, s: State, o: moroi_jobs.Outcome) {
     v.text("${moroi_jobs.asked(s.order)}${moroi_jobs.sentence(o.summary)}", wrap: true, width: .Fill)
-    if s.order is .Some(asked_for) && moroi_jobs.was_too_loud(o, asked_for) {
-        v.text("This was recorded too loud: ${o.before.clipped_samples} samples are cut off. “Try other settings” can rebuild the peaks.", wrap: true, width: .Fill, foreground: v.theme().warn.foreground)
+    if s.order is .Some(asked_for) {
+        for a in moroi_jobs.advice(o, asked_for) {
+            let (code, letter) = advice_key(a.extra)
+            v.row_keyed("advice$letter", width: .Fill) { mut v => v.text("${a.why} Press $letter to ${a.label}.", wrap: true, width: .Fill, foreground: v.theme().warn.foreground) }
+            v.on_click(Msg.Press { code })
+        }
     }
     if s.order is .Some(asked_for) && asked_for.tracks is .Some(wanted) && o.tracks is .Some(all) {
         let few = moroi_jobs.few_tracks(all.len(), wanted)

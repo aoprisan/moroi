@@ -182,16 +182,13 @@ def rebuilds_peaks(page, data, fixtures):
     page.set_input_files("#recording", loud)
     page.get_by_role("button", name="Restore", exact=True).click()
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
-    expect(page.locator("#clipped")).to_contain_text("recorded too loud")
+    expect(page.locator(".advice", has_text="recorded too loud")).to_be_visible()
     first = page.url
-    page.get_by_role("link", name="Try other settings").click()
-    expect(page.locator("#declip")).not_to_be_checked()
-    page.check("#declip")
-    page.get_by_role("button", name="Restore again").click()
-    page.wait_for_url(lambda url: "/again" not in url and url != first)
+    page.get_by_role("button", name="Rebuild the peaks").click()
+    page.wait_for_url(lambda url: "/jobs/" in url and url != first)
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
     expect(page.locator("#summary")).to_contain_text("clipped peaks")
-    expect(page.locator("#clipped")).to_have_count(0)
+    expect(page.locator(".advice", has_text="recorded too loud")).to_have_count(0)
     ok("a recording that was too loud says so, and its peaks can be rebuilt")
 
 
@@ -204,15 +201,24 @@ def splits(page, data, fixtures):
             params = f.getparams()
             parts.append(f.readframes(f.getnframes()))
     noise = random.Random(1)
-    gap = array.array("h", (round(noise.gauss(0, 20)) for _ in range(2 * 2 * params.framerate))).tobytes()
+    gap = array.array("h", (round(noise.gauss(0, 60)) for _ in range(2 * 2 * params.framerate))).tobytes()
     with wave.open(str(side), "wb") as f:
         f.setparams(params)
         f.writeframes(gap + parts[0] + gap + parts[1] + gap)
     page.goto(URL)
     page.set_input_files("#recording", side)
-    page.select_option("#tracks", "2")
+    page.check("input[value=tape]")
     page.get_by_role("button", name="Restore", exact=True).click()
+    # Nobody asked for either, so the page suggests both, one after the other.
+    for label, left in (("Turn down the hiss", 1), ("Split it into tracks", 0)):
+        expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+        expect(page.locator(".advice")).to_have_count(left + 1)
+        before = page.url
+        page.get_by_role("button", name=label).click()
+        page.wait_for_url(lambda url: url != before)
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator(".advice")).to_have_count(0)
+    expect(page.locator("#summary")).to_contain_text("Settings: tape, clicks normal, hiss 12 dB")
     rows = page.locator("#tracks tbody tr")
     expect(rows).to_have_count(2)
     with page.expect_download() as file:
@@ -220,7 +226,7 @@ def splits(page, data, fixtures):
     assert file.value.suggested_filename == "side 02.flac", file.value.suggested_filename
     job = page.url.split("/")[-1]
     assert Path(file.value.path()).read_bytes() == (data / job / "track-2").read_bytes()
-    ok("the tracks of a side are found, and each downloads")
+    ok("hiss and tracks are pointed out, a button deals with each, and each track downloads")
 
 
 def deletes(page, data, job):

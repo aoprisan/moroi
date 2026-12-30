@@ -2,7 +2,7 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.9.0")
+@cli.Command(name: "moroi", version: "0.10.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
@@ -79,10 +79,12 @@ pub fn report_text(path: str, t: Track, r: moroi.Report) -> str {
     let frames = if t.stereo { t.samples.len() / 2 } else { t.samples.len() }
     let layout = if t.stereo { "stereo" } else { "mono" }
     let hum = if r.hum_hz is .Some(hz) { "$hz Hz at ${fixed(r.hum_level_db, 1)} dBFS" } else { "none" }
+    let hiss = if r.hiss_db is .Some(db) { "${fixed(db, 1)} dBFS" } else { "none found" }
     let out = "$path: ${t.sample_rate} Hz, $layout, ${fixed(frames.to_f64() / t.sample_rate.to_f64(), 1)} s\n"
     out.push("  clicks           ${fixed(r.clicks_per_minute, 1)} per minute\n")
     out.push("  crackle          ${fixed(r.crackle_density, 1)} per second\n")
     out.push("  noise floor      ${fixed(r.noise_floor_db, 1)} dBFS\n")
+    out.push("  hiss             $hiss\n")
     out.push("  hum              $hum\n")
     out.push("  loudness         ${fixed(r.lufs, 1)} LUFS\n")
     out.push("  true peak        ${fixed(r.true_peak_db, 1)} dBTP\n")
@@ -114,7 +116,9 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let (after, rise) = raise_track(input, repaired, how)?
             write_file(output, encode(after, container)?)?
             say("${repairs_text(did, settings)}${rise_text(rise)}\n")?
-            say(change_text(grade_track(input, before)?, grade_track(output, after)?))?
+            let graded = grade_track(output, after)?
+            say(change_text(grade_track(input, before)?, graded))?
+            say(advice(output, graded, settings, tracks_in(output, after, .None)?.len()))?
         }
         .Split { input, folder, tracks, format } => split(input, folder, tracks, format)?
         .Curves => say(curves_text())?
@@ -240,6 +244,8 @@ pub struct Repairs {
     pub crackles: u64
     pub hum_hz: Option<u32>
     pub denoised: bool
+    /// The music never paused to show its hiss.
+    pub hiss_guessed: bool = false
     pub wow_percent: Option<f64>
     /// Level change in dB, including what it took to fit full scale.
     pub gain_db: f64
@@ -256,7 +262,7 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
         .Ok(r) => {
             let samples = r.samples.clone()
             let gain_db = r.gain_db + fit_scale(mut samples)
-            let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, hum_hz: r.hum_hz, denoised: r.denoised, wow_percent: r.wow_percent, gain_db }
+            let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, hum_hz: r.hum_hz, denoised: r.denoised, hiss_guessed: r.hiss_guessed, wow_percent: r.wow_percent, gain_db }
             (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, did)
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
@@ -307,7 +313,7 @@ pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs)
 /// What was done, without an end to the line, given what was asked for.
 pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
     let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
-    let hiss = if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
+    let hiss = if r.hiss_guessed { ", turned down what seems to be hiss (the music never pauses to show it alone)" } else if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
     let speed = if r.wow_percent is .Some(p) {
         ", evened out speed errors of up to ${fixed(p, 2)}%"
     } else if s.reference is .Some(_) {
@@ -347,6 +353,14 @@ pub fn change_text(a: moroi.Report, b: moroi.Report) -> str {
 priv fn pad_to(s: str, width: u64) -> str {
     let out = s.clone()
     while out.len() < width { out.push(" ") }
+    out
+}
+
+/// What else would help the result, given how many tracks it seems to hold.
+pub fn advice(output: str, after: moroi.Report, s: moroi.Settings, tracks: u64) -> str {
+    let out = ""
+    if after.is_hissy() && s.denoise is .None { out.push("There is hiss behind the music: --denoise 12 turns it down.\n") }
+    if tracks > 1 { out.push("This seems to hold $tracks tracks: moroi split \"$output\" FOLDER saves each.\n") }
     out
 }
 

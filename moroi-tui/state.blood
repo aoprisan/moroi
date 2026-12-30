@@ -452,6 +452,17 @@ pub fn seek(mut s: State, to: f64) {
     if s.playing || s.starting { s.playing = false; play(mut s) }
 }
 
+/// The key that follows a piece of advice, and its name.
+pub fn advice_key(extra: moroi_jobs.Extra) -> (u32, str) { match extra { .Peaks => (112, "P"), .Hiss => (104, "H"), .Tracks => (116, "T") } }
+
+/// The advice on the screen that a key follows.
+priv fn extra_of(s: State, code: u32) -> Option<moroi_jobs.Extra> {
+    let .Some(o) = s.outcome else { return .None }
+    let .Some(asked_for) = s.order else { return .None }
+    for a in moroi_jobs.advice(o, asked_for) { if advice_key(a.extra).0 == code { return .Some(a.extra) } }
+    .None
+}
+
 priv fn key_job(mut s: State, code: u32) -> tui.Action {
     let done = ready(s)
     let count = panels(s).len()
@@ -501,7 +512,17 @@ priv fn key_job(mut s: State, code: u32) -> tui.Action {
         c if c == terminal.KEY_UP || c == terminal.KEY_DOWN || c == terminal.KEY_PAGE_UP || c == terminal.KEY_PAGE_DOWN || c == terminal.KEY_HOME || c == terminal.KEY_END => {
             s.top = step(s.top, c, panel_lines(s), 5)
         }
-        _ => return .None
+        _ => {
+            let .Some(extra) = extra_of(s, code) else { return .None }
+            let .Some(o) = s.order else { return .None }
+            if s.sending { return .None }
+            stop(mut s)
+            s.choices = moroi_jobs.choices_with(o, extra)
+            let tone = s.choices.reference.clone()
+            s.tone.set_text(move tone)
+            s.again = current(s)
+            go(mut s)
+        }
     }
     .Redraw
 }

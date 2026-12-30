@@ -320,7 +320,7 @@ test "a client can only send what the page has buttons for" {
         Msg.Again { id: "x", order: fx_order(1) }, Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
     ]
     for msg in forged { assert !dreyri.Live.accepts(m, msg) }
-    for msg in [Msg.Send, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
+    for msg in [Msg.Send, Msg.Also { extra: .Hiss }, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
 }
 
 priv fn fx_track(x: [f32]) -> moroi_cli.Track { moroi_cli.Track { sample_rate: 44_100, stereo: true, samples: x.to_vec() } }
