@@ -52,18 +52,19 @@ test "the form changes with keys and clicks, and sends what was chosen" {
     assert s.choices.preset == "shellac"
     let _ = update(mut s, Msg.Row { n: DECLIP })
     let _ = update(mut s, Msg.Row { n: UNDO })
-    assert s.choices.declip && s.choices.undo
+    let _ = update(mut s, Msg.Row { n: DROPOUTS })
+    assert s.choices.declip && s.choices.undo && !s.choices.dropouts
     s.line = TRACKS
     let _ = key(mut s, 32, 0)
     assert s.choices.tracks == "0"
     s.line = TONE
     fx_type(mut s, "31x50")
     let screen = fx_screen(mut s, 80, 24)
-    assert screen.contains("Side A.wav") && screen.contains("Shellac") && screen.contains("Split it at the silences") && screen.contains("[x] Rebuild them") && screen.contains("3150")
+    assert screen.contains("Side A.wav") && screen.contains("Shellac") && screen.contains("Split it at the silences") && screen.contains("[x] Rebuild them") && screen.contains("[ ] Fill them") && screen.contains("3150")
     s.line = GO
     let _ = key(mut s, terminal.KEY_ENTER, 0)
     assert s.sending && s.asks.len() == 1 && s.asks[0] is .Take { path, choices } && path == "/music/Side A.wav"
-        && choices.reference == "3150" && choices.preset == "shellac" && choices.tracks == "0" && choices.declip && choices.undo
+        && choices.reference == "3150" && choices.preset == "shellac" && choices.tracks == "0" && choices.declip && choices.undo && !choices.dropouts
 }
 
 test "every choice of the page is in the form" {

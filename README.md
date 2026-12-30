@@ -130,19 +130,23 @@ In this order:
    damaged samples keep a say in proportion to how weak the click is. On the test signals this beats
    `audio.declick`, so `moroi` uses its own; the comparison is in `moroi/restore_tests.blood`.
 4. **Decrackle** (`shellac` preset) does the same for dense, weak impulses, in two rounds.
-5. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
-6. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
-7. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. It learns
+5. **Dropouts** (`tape` preset, stereo only): moments of up to 0.4 seconds where one channel sinks, because dirt or a
+   crease lifted the tape off the head. The other channel shows what is missing. The weak one is turned up by as much
+   as that explains, more in the treble than in the bass, so it keeps its own music, and its hiss comes up with it.
+   A dip in both channels looks like a short pause in the music, so it stays. `--keep-dropouts` leaves them all alone.
+6. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
+7. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
+8. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. It learns
    the hiss from a moment where the music pauses, a third of a second is enough, and from the quietest tenth of
    each frequency. If the music never pauses, `moroi` says that it guesses. A guess runs high and can take more
    from cymbals and guitars than from the hiss, so listen to what was removed. `--noise-sample FROM-TO` points
    at a stretch without music by hand.
-8. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
+9. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
    made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
    pilot tone works far better than 50 Hz hum, which can only follow slow wow.
-9. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
-10. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
+10. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+11. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
     `--volume 14` aims for −14 LUFS, about what streaming services play at, and holds back peaks that
     would not fit, by 6 dB at most; it may stay below the target then. Neither makes a recording quieter.
     Hiss and leftover clicks get louder too, so repair those first. Tracks of a side are raised by the same
@@ -153,7 +157,7 @@ In this order:
 |---|---|
 | `vinyl` | 6 deviations |
 | `shellac` | 6 deviations, then crackle from 3.5 |
-| `tape` | 8 deviations |
+| `tape` | 8 deviations, and fills dropouts |
 
 On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.

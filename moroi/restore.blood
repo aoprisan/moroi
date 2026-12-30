@@ -1,7 +1,8 @@
-/// The repair chain: rebuild clipped peaks, undo a wrong curve, declick, decrackle, dehum, remove rumble, denoise,
+/// The repair chain: rebuild clipped peaks, undo a wrong curve, declick, decrackle, fill dropouts, dehum, remove rumble, denoise,
 /// correct the speed, apply the right curve.
 ///
-/// Clipping happened last, in the recorder, so it goes first. Clicks go before everything that would smear them. Hum and hiss go before the speed correction,
+/// Clipping happened last, in the recorder, so it goes first. Clicks go before everything that would smear them. Dropouts come
+/// before hiss is reduced, which would take what is left there for noise. Hum and hiss go before the speed correction,
 /// which would make steady noise wobble. The curve comes last so that its bass boost never sees DC
 /// or rumble.
 namespace moroi
@@ -15,6 +16,8 @@ pub struct Settings {
     pub declick: Option<Threshold>
     /// Then repair the weaker impulses, down to this many deviations.
     pub decrackle: Option<Threshold> = .None
+    /// Fill moments where one channel sinks. Only for tape, and only in stereo.
+    pub dropouts: bool = false
     /// Notch out mains hum, when some is found.
     pub dehum: Option<NotchQ>
     /// Remove DC and everything below this corner.
@@ -49,9 +52,9 @@ pub fn Settings.shellac() -> Settings {
     Settings { decrackle: .Some(DECRACKLE), ..Settings.vinyl() }
 }
 
-/// Tape: only clear faults, since tape hardly clicks.
+/// Tape: only clear clicks, since tape has few, and dropouts.
 pub fn Settings.tape() -> Settings {
-    Settings { declick: .Some(CLICK_SIGMAS), ..Settings.vinyl() }
+    Settings { declick: .Some(CLICK_SIGMAS), dropouts: true, ..Settings.vinyl() }
 }
 
 /// Finds a preset by name: `vinyl`, `shellac` or `tape`.
@@ -94,7 +97,7 @@ priv fn scaled(from: Option<Threshold>, much: Strength) -> Option<Threshold> {
 
 /// The parts of a restoration, for showing progress. `Clicks` and `Crackle` repeat for each channel.
 @derive(Copy, Eq, Show)
-pub enum Stage { Peaks, Clicks, Crackle, Listening, Filters, Finishing }
+pub enum Stage { Peaks, Clicks, Crackle, Dropouts, Listening, Filters, Finishing }
 
 /// Restored audio and what was done to it.
 pub struct Restored {
@@ -106,6 +109,8 @@ pub struct Restored {
     pub clicks: u64
     /// Repaired crackle impulses, over all channels.
     pub crackles: u64
+    /// Filled dropouts, over both channels.
+    pub dropouts: u64
     /// The hum that was removed.
     pub hum_hz: Option<u32>
     /// Whether noise was turned down. There may be none to find.
@@ -174,6 +179,12 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
         }
     }
 
+    let dropouts: u64 = 0
+    if s.dropouts && sides.len() == 2 {
+        on_stage(.Dropouts)
+        dropouts = refill(mut sides, rate)
+    }
+
     on_stage(.Listening)
     // The reference may be the very hum that goes next, so follow it now. Both channels were on
     // one tape or disc and share a mains supply, so the better channel decides for both.
@@ -209,12 +220,21 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
     let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[1]) }
     let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))
     let wow_percent: Option<f64> = if map is .Some(m) { .Some(m.peak_percent) } else { .None }
-    Restored { samples: move out, peaks, clicks, crackles, hum_hz: hum_number(hum), denoised, hiss_guessed, wow_percent, gain_db }
+    Restored { samples: move out, peaks, clicks, crackles, dropouts, hum_hz: hum_number(hum), denoised, hiss_guessed, wow_percent, gain_db }
+}
+
+priv fn refill(mut sides: Vec<Vec<f32>>, rate: SampleRate) -> u64 {
+    let right = sides.pop() ?? { return 0 }
+    let left = sides.pop() ?? { return 0 }
+    let found = fill_dropouts(mut left, mut right, rate)
+    sides.push(move left)
+    sides.push(move right)
+    found.len()
 }
 
 /// What the repairs took out of `input` to give `output`, both in the same layout: clicks, hum, rumble and hiss. Music
 /// in it means that a repair was too strong. A playback curve and a change of level, `gain_db`, aren't repairs, so
-/// they don't show, and neither does DC. It says nothing about a recording whose speed was corrected, because the
+/// they don't show, and neither does DC. Filled dropouts don't either, because that is music which was put back. It says nothing about a recording whose speed was corrected, because the
 /// two no longer line up.
 pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64) -> Vec<f32> fails { Error } {
     let rate = check_samples(input, sample_rate)?
@@ -222,6 +242,7 @@ pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: S
     let gain = std.f64.sqrt(db_power(gain_db))
     let sides: Vec<Vec<f32>> = if stereo { [take_side(input, 0), take_side(input, 1)] } else { [input.to_vec()] }
     let step = sides.len()
+    if s.dropouts && stereo { let _ = refill(mut sides, rate) }
     for c in 0..step {
         // The curves are linear, so what they did to the music cancels out.
         if s.undo_riaa { sides[c] = equalize(sides[c], rate, RIAA, .Recording) }

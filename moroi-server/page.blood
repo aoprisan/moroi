@@ -206,6 +206,7 @@ priv fn choices_of(input: dreyri.Input) -> moroi_jobs.Choices {
         curve: input.get("curve")
         undo: input.get("undo") != ""
         declip: input.get("declip") != ""
+        dropouts: input.get("dropouts") != ""
         denoise: input.get("denoise")
         reference: input.get("reference").trim().clone()
         tracks: input.get("tracks")
@@ -265,6 +266,10 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
         v.el("label", [("class", "check")]) { mut v =>
             v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
             v.leaf("span", [], "Rebuild peaks that were recorded too loud. The result gets quieter.")
+        }
+        v.el("label", [("class", "check")]) { mut v =>
+            v.void("input", mark(c.dropouts, "checked", [("type", "checkbox"), ("id", "dropouts"), ("name", "dropouts"), ("value", "1")]))
+            v.leaf("span", [], "On a tape, fill moments where one channel sinks.")
         }
         v.leaf("h2", [], "Is it a whole side of a record?")
         v.el("div", [("class", "options")]) { mut v =>

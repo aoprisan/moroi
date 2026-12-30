@@ -1,0 +1,380 @@
+/// Fills dropouts: moments where one channel of a tape sinks, because dirt or a crease lifted that track off the head.
+///
+/// The other channel shows what should be there. Both channels are measured in bands. Where one of them suddenly falls
+/// against the other in nearly all bands, and more in the treble than in the bass, that is a dropout: distance from the
+/// head costs treble first (Wallace, 1951). The repair turns the channel up by a smooth line over frequency, which is
+/// all that distance can do to the sound. The music itself is still that channel's own.
+///
+/// Known limits: a dropout in both channels looks like any short pause or note change, and so does one in a mono file,
+/// so those stay. So does a stretch longer than `LONGEST_S`, which may be the mix.
+namespace moroi
+
+/// One dropout.
+@derive(Copy, Eq, Show)
+pub struct Dropout {
+    /// 0 is left, 1 is right.
+    pub side: u64
+    pub start: u64
+    pub end: u64
+    /// How far the channel sank, in the middle of its spectrum.
+    pub depth_db: f64
+}
+
+/// The longest dropout that is filled, in seconds.
+pub const LONGEST_S: f64 = 0.4
+
+/// Edges of the bands, in Hz.
+priv const DROP_EDGES: [f64; 10] = [200.0, 400.0, 700.0, 1100.0, 1700.0, 2600.0, 4000.0, 6000.0, 9000.0, 13000.0]
+
+/// Fewer audible bands than this don't tell a dropout from an instrument on one side.
+priv const DROP_BANDS: u64 = 5
+
+/// A dropout sinks at least this far, in dB, and lasts for as long as `DROP_EDGE_DB` are missing.
+priv const DROP_DB: f64 = 4.0
+priv const DROP_EDGE_DB: f64 = 2.0
+
+/// How far the channels may be from their usual balance next to a dropout, in dB.
+priv const DROP_UNEVEN_DB: f64 = 3.2
+
+/// Quieter bands are left out, in dBFS.
+priv const DROP_FLOOR_DB: f64 = -85.0
+
+/// The most a channel is turned up, in dB. Below that there is only hiss.
+priv const DROP_MOST_DB: f64 = 24.0
+
+/// Frames on either side that show what is usual: a third of a second.
+priv const DROP_AROUND: u64 = 60
+
+/// Levels of both channels in dB, by frame and band. Frame `t` is centred on sample `t * hop`.
+priv struct Bands {
+    size: u64
+    hop: u64
+    /// Edges of the bands in bins, and their centres in kHz.
+    bins: Vec<u64>
+    centres: Vec<f64>
+    frames: u64
+    levels: Vec<Vec<f32>>
+    /// The usual lead of the left channel over the right.
+    lead: Vec<f32>
+}
+
+/// What a frame says about one channel.
+priv struct Sunk { depth: f64, by: Vec<f64>, heard: Vec<bool>, count: u64 }
+
+/// The missing level as a line over frequency: `flat + slope * kHz`.
+@derive(Copy)
+priv struct Loss { flat: f64, slope: f64, misfit: f64 }
+
+/// Dropouts of one channel, in order for each side.
+pub fn find_dropouts(left: [f32], right: [f32], rate: SampleRate) -> Vec<Dropout> {
+    let m = measure_bands(left, right, rate) ?? { return [] }
+    let out: Vec<Dropout> = []
+    for (side, first, last, depth) in sunken(m, rate) { out.push(placed(m, side, first, last, depth, left.len())) }
+    out
+}
+
+/// Fills the dropouts of either channel, and says where they were. Everything else stays as it is.
+pub fn fill_dropouts(mut left: Vec<f32>, mut right: Vec<f32>, rate: SampleRate) -> Vec<Dropout> {
+    let out: Vec<Dropout> = []
+    let m = measure_bands(left, right, rate) ?? { return out }
+    for (side, first, last, depth) in sunken(m, rate) {
+        out.push(placed(m, side, first, last, depth, left.len()))
+        if side == 0 { fill(mut left, m, side, first, last, rate) } else { fill(mut right, m, side, first, last, rate) }
+    }
+    out
+}
+
+priv fn placed(m: Bands, side: u64, first: u64, last: u64, depth: f64, n: u64) -> Dropout {
+    Dropout { side, start: first * m.hop, end: std.num.min((last + 1) * m.hop, n), depth_db: depth }
+}
+
+/// `.None` when the recording is too short or its rate too low.
+priv fn measure_bands(left: [f32], right: [f32], rate: SampleRate) -> Option<Bands> {
+    let r: u32 = rate
+    let hz = r.to_f64()
+    let size: u64 = 128
+    while size * 64 < r.to_u64() { size = size * 2 }
+    let hop = size / 4
+    let n = std.num.min(left.len(), right.len())
+    if n < 4 * size { return .None }
+    let bins: Vec<u64> = []
+    let centres: Vec<f64> = []
+    for e in 0..DROP_EDGES.len() {
+        if DROP_EDGES[e] > hz / 2.0 { break }
+        bins.push(std.f64.ceil(DROP_EDGES[e] * size.to_f64() / hz).to_u64())
+        if e > 0 { centres.push(std.f64.sqrt(DROP_EDGES[e - 1] * DROP_EDGES[e]) / 1000.0) }
+    }
+    let bands = centres.len()
+    if bands < DROP_BANDS { return .None }
+
+    let win = audio.hann_window(size)
+    let weight: f64 = 0.0
+    for w in win { weight += w.to_f64() * w.to_f64() }
+    let scale = 2.0 / (weight * size.to_f64())
+    let frames = n / hop + 1
+    let a: Vec<f32> = Vec.with_capacity(frames * bands)
+    let b: Vec<f32> = Vec.with_capacity(frames * bands)
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    for t in 0..frames {
+        // Both channels in one transform, one as the real part and one as the imaginary part.
+        for i in 0..size {
+            let k = t * hop + i
+            let on = k >= size / 2 && k - size / 2 < n
+            re[i] = if on { left[k - size / 2] * win[i] } else { 0.0 }
+            im[i] = if on { right[k - size / 2] * win[i] } else { 0.0 }
+        }
+        audio.fft_radix2_inplace(mut re, mut im, size)
+        for band in 0..bands {
+            let pa: f64 = 0.0
+            let pb: f64 = 0.0
+            for k in bins[band]..bins[band + 1] {
+                let (x, y) = (re[k].to_f64(), im[k].to_f64())
+                let (u, v) = (re[size - k].to_f64(), im[size - k].to_f64())
+                pa += ((x + u) * (x + u) + (y - v) * (y - v)) / 4.0
+                pb += ((y + v) * (y + v) + (x - u) * (x - u)) / 4.0
+            }
+            a.push(power_db(pa * scale).to_f32())
+            b.push(power_db(pb * scale).to_f32())
+        }
+    }
+    let lead: Vec<f32> = Vec.with_capacity(frames * bands)
+    for i in 0..a.len() { lead.push(a[i] - b[i]) }
+    for band in 0..bands { running_median(mut lead, band, bands, frames) }
+    .Some(Bands { size, hop, bins: move bins, centres: move centres, frames, levels: [move a, move b], lead: move lead })
+}
+
+/// Replaces every value of one band by the median of the frames around it. The first and last count again beyond the ends.
+priv fn running_median(mut v: [f32], band: u64, bands: u64, frames: u64) {
+    let all: Vec<f32> = Vec.with_capacity(frames)
+    for t in 0..frames { all.push(v[t * bands + band]) }
+    let sorted: Vec<f32> = []
+    for i in 0..2 * DROP_AROUND + 1 { sorted.push(all[std.num.min(i.saturating_sub(DROP_AROUND), frames - 1)]) }
+    sorted.sort_by({ x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+    for t in 0..frames {
+        v[t * bands + band] = sorted[DROP_AROUND]
+        let old = all[t.saturating_sub(DROP_AROUND)]
+        let new = all[std.num.min(t + DROP_AROUND + 1, frames - 1)]
+        // The old value makes room, and what lies between moves up by one.
+        let i: u64 = 0
+        while i + 1 < sorted.len() && sorted[i] < old { i += 1 }
+        while i + 1 < sorted.len() && sorted[i + 1] < new { sorted[i] = sorted[i + 1]; i += 1 }
+        while i > 0 && sorted[i - 1] > new { sorted[i] = sorted[i - 1]; i -= 1 }
+        sorted[i] = new
+    }
+}
+
+/// How far `side` is below its usual place against the other channel, in dB.
+priv fn below(m: Bands, side: u64, t: u64, band: u64) -> f64 {
+    let i = t * m.centres.len() + band
+    let d = (m.lead[i] - (m.levels[0][i] - m.levels[1][i])).to_f64()
+    if side == 0 { d } else { -d }
+}
+
+/// Whether the band should be audible in `side`, going by the other channel.
+priv fn expected(m: Bands, side: u64, t: u64, band: u64) -> bool {
+    let i = t * m.centres.len() + band
+    let lead = if side == 0 { m.lead[i] } else { -m.lead[i] }
+    (m.levels[1 - side][i] + lead).to_f64() > DROP_FLOOR_DB
+}
+
+priv fn sunk(m: Bands, side: u64, t: u64) -> Sunk {
+    let by: Vec<f64> = []
+    let heard: Vec<bool> = []
+    let known: Vec<f64> = []
+    for band in 0..m.centres.len() {
+        let d = below(m, side, t, band)
+        let on = expected(m, side, t, band)
+        by.push(d)
+        heard.push(on)
+        if on { known.push(d) }
+    }
+    let count = known.len()
+    Sunk { depth: if count < DROP_BANDS { 0.0 } else { typical(mut known) }, by, heard, count }
+}
+
+priv fn typical(mut v: [f64]) -> f64 {
+    let n = v.len()
+    if n == 0 { return 0.0 }
+    let hi = select_kth(mut v, n / 2)
+    if n % 2 == 1 { hi } else { (hi + select_kth(mut v, n / 2 - 1)) / 2.0 }
+}
+
+/// Side, first frame, last frame and depth of each dropout.
+priv fn sunken(m: Bands, rate: SampleRate) -> Vec<(u64, u64, u64, f64)> {
+    let r: u32 = rate
+    let longest = (LONGEST_S * r.to_f64() / m.hop.to_f64()).to_u64()
+    let out: Vec<(u64, u64, u64, f64)> = []
+    for side in 0..2u64 {
+        let depth: Vec<f64> = Vec.with_capacity(m.frames)
+        for t in 0..m.frames { depth.push(sunk(m, side, t).depth) }
+        let t: u64 = 0
+        while t < m.frames {
+            if depth[t] >= DROP_DB && stands_out(m, side, t) {
+                let first = t
+                let last = t
+                while first > 0 && depth[first - 1] >= DROP_EDGE_DB { first -= 1 }
+                while last + 1 < m.frames && depth[last + 1] >= DROP_EDGE_DB { last += 1 }
+                let most: f64 = 0.0
+                for k in first..=last { most = std.f64.max(most, depth[k]) }
+                if last - first <= longest && first > 8 && last + 8 < m.frames && back_to_usual(m, side, first, last) && is_dropout(m, side, first, last, most) { out.push((side, first, last, most)) }
+                t = last
+            }
+            t += 1
+        }
+    }
+    out
+}
+
+/// Whether most bands fall by more than the two channels usually differ, and the channel itself falls too, instead of
+/// the other one getting louder.
+priv fn stands_out(m: Bands, side: u64, t: u64) -> bool {
+    let s = sunk(m, side, t)
+    let from = t.saturating_sub(DROP_AROUND)
+    let to = std.num.min(t + DROP_AROUND + 1, m.frames)
+    let hits: u64 = 0
+    let own: Vec<f64> = []
+    for band in 0..s.by.len() {
+        if !s.heard[band] { continue }
+        let usual: Vec<f64> = []
+        let level: Vec<f64> = []
+        for k in from..to {
+            usual.push(below(m, side, k, band).abs())
+            if k + DROP_AROUND / 2 >= t && k <= t + DROP_AROUND / 2 { level.push(m.levels[side][k * s.by.len() + band].to_f64()) }
+        }
+        let spread = 1.0 + MAD_TO_SIGMA * typical(mut usual)
+        if s.by[band] >= 0.4 * DROP_DB && s.by[band] >= 1.5 * spread { hits += 1 }
+        own.push(typical(mut level) - m.levels[side][t * s.by.len() + band].to_f64())
+    }
+    hits * 10 >= s.count * 6 && typical(mut own) >= 0.6 * DROP_DB
+}
+
+/// Whether the channels stand as usual right before and right after. Where a mix moves its instruments about, they don't.
+priv fn back_to_usual(m: Bands, side: u64, first: u64, last: u64) -> bool {
+    let bands = m.centres.len()
+    let before: f64 = 0.0
+    let after: f64 = 0.0
+    for band in 0..bands {
+        let was: Vec<f64> = []
+        let now: Vec<f64> = []
+        for t in first.saturating_sub(12)..first - 2 { was.push(below(m, side, t, band)) }
+        for t in last + 3..std.num.min(last + 13, m.frames) { now.push(below(m, side, t, band)) }
+        before += typical(mut was).abs() / bands.to_f64()
+        after += typical(mut now).abs() / bands.to_f64()
+    }
+    std.f64.max(before, after) <= DROP_UNEVEN_DB
+}
+
+/// Whether distance from the head explains the whole of it: a smooth loss that doesn't shrink with frequency, while the
+/// other channel goes on as before. An instrument that moves or stops leaves its own spectrum missing instead.
+priv fn is_dropout(m: Bands, side: u64, first: u64, last: u64, depth: f64) -> bool {
+    let bands = m.centres.len()
+    let mean: Vec<f64> = []
+    let top: f64 = 0.0
+    for t in first..=last {
+        let sum: f64 = 0.0
+        for band in 0..bands { sum += below(m, side, t, band) / bands.to_f64() }
+        top = std.f64.max(top, sum)
+        mean.push(sum)
+    }
+    let by: Vec<f64> = []
+    let heard: Vec<bool> = []
+    let mine: Vec<f64> = []
+    let other: Vec<f64> = []
+    for band in 0..bands {
+        let core: Vec<f64> = []
+        let on: u64 = 0
+        for t in first..=last {
+            if mean[t - first] < top / 2.0 { continue }
+            core.push(below(m, side, t, band))
+            if expected(m, side, t, band) { on += 1 }
+        }
+        heard.push(2 * on > core.len())
+        by.push(typical(mut core))
+        mine.push(against_surroundings(m, side, first, last, band))
+        other.push(against_surroundings(m, 1 - side, first, last, band))
+    }
+    let loss = loss_of(by, heard, m.centres) ?? { return false }
+    loss.slope >= -0.1 && loss.misfit <= std.f64.min(2.5, 0.2 * depth) && typical(mut mine) <= -3.0 && typical(mut other) <= 5.0
+}
+
+/// The level of a band from `first` to `last`, compared with a moment before and after.
+priv fn against_surroundings(m: Bands, side: u64, first: u64, last: u64, band: u64) -> f64 {
+    let bands = m.centres.len()
+    let inside: Vec<f64> = []
+    let around: Vec<f64> = []
+    for t in first.saturating_sub(12)..std.num.min(last + 13, m.frames) {
+        let level = m.levels[side][t * bands + band].to_f64()
+        if t >= first && t <= last { inside.push(level) } else if t + 1 < first || t > last + 1 { around.push(level) }
+    }
+    typical(mut inside) - typical(mut around)
+}
+
+/// Fits the line by least absolute differences, so that a band with music of its own doesn't bend it. `.None` when
+/// fewer than three bands are heard.
+priv fn loss_of(by: [f64], heard: [bool], centres: [f64]) -> Option<Loss> {
+    let count: u64 = 0
+    for on in heard { if on { count += 1 } }
+    if count < 3 { return .None }
+    let loss = Loss { flat: 0.0, slope: 0.0, misfit: 0.0 }
+    for round in 0..5u64 {
+        let (s, sx, sy, sxx, sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        for b in 0..by.len() {
+            if !heard[b] { continue }
+            let w = if round == 0 { 1.0 } else { 1.0 / std.f64.max((by[b] - loss.flat - loss.slope * centres[b]).abs(), 0.5) }
+            s += w
+            sx += w * centres[b]
+            sy += w * by[b]
+            sxx += w * centres[b] * centres[b]
+            sxy += w * centres[b] * by[b]
+        }
+        loss.slope = (s * sxy - sx * sy) / (s * sxx - sx * sx)
+        loss.flat = (sy - loss.slope * sx) / s
+    }
+    for b in 0..by.len() { if heard[b] { loss.misfit += (by[b] - loss.flat - loss.slope * centres[b]).abs() / count.to_f64() } }
+    .Some(loss)
+}
+
+/// Adds what is missing from frame `first` to `last`.
+priv fn fill(mut x: [f32], m: Bands, side: u64, first: u64, last: u64, rate: SampleRate) {
+    let r: u32 = rate
+    let n = m.size
+    let win = audio.hann_window(n)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    // The frames reach half a window beyond the first and last.
+    let from = (first - 1) * m.hop
+    let more: Vec<f32> = Vec.filled((last + 2 - first) * m.hop + n, 0.0)
+    let low = m.centres[0]
+    let high = m.centres[m.centres.len() - 1]
+    for t in first - 1..=last + 1 {
+        let s = sunk(m, side, t)
+        let loss = loss_of(s.by, s.heard, m.centres) ?? { continue }
+        let slope = std.f64.max(loss.slope, 0.0)
+        let at = t * m.hop - from
+        for i in 0..n {
+            let k = from + at + i
+            re[i] = if k >= n / 2 && k - n / 2 < x.len() { x[k - n / 2] * win[i] } else { 0.0 }
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for b in 0..=n / 2 {
+            let khz = std.f64.clamp(b.to_f64() * r.to_f64() / n.to_f64() / 1000.0, low, high)
+            let db = std.f64.clamp(loss.flat + slope * khz, 0.0, DROP_MOST_DB)
+            let g = (std.f64.pow(10.0, db / 20.0) - 1.0).to_f32()
+            re[b] = re[b] * g
+            im[b] = im[b] * g
+            if b > 0 && b < n / 2 {
+                re[n - b] = re[n - b] * g
+                im[n - b] = im[n - b] * g
+            }
+        }
+        audio.ifft_radix2_inplace(mut re, mut im, n)
+        // Squared Hann windows a quarter apart add up to 1.5.
+        for i in 0..n { more[at + i] = more[at + i] + re[i] * win[i] / 1.5 }
+    }
+    for i in 0..more.len() {
+        let k = from + i
+        if k >= n / 2 && k - n / 2 < x.len() { x[k - n / 2] = x[k - n / 2] + more[i] }
+    }
+}

@@ -19,6 +19,7 @@ pub struct Choices {
     pub curve: str
     pub undo: bool
     pub declip: bool
+    pub dropouts: bool = true
     pub denoise: str
     pub reference: str
     pub tracks: str
@@ -26,7 +27,7 @@ pub struct Choices {
 }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "", tracks: "", volume: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "" } }
 }
 
 /// The choices that led to an order.
@@ -38,6 +39,7 @@ pub fn choices_from(o: Order) -> Choices {
         curve: if o.curve is .Some(name) { name.clone() } else { "" }
         undo: o.undo_riaa
         declip: o.declip
+        dropouts: o.dropouts
         denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
         tracks: if o.tracks is .Some(n) { "$n" } else { "" }
@@ -55,6 +57,7 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         curve: if c.curve == "" { .None } else { .Some(c.curve.clone()) }
         undo_riaa: c.undo
         declip: c.declip
+        dropouts: c.dropouts
         denoise: number("the hiss reduction", c.denoise)?
         reference: number("the steady tone", c.reference)?
         tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
@@ -75,7 +78,7 @@ pub fn presets() -> Vec<(str, str, str)> {
     [
         ("vinyl", "Vinyl", "Clicks, hum and rumble")
         ("shellac", "Shellac", "The same, and dense crackle")
-        ("tape", "Tape", "Hum, rumble and only the clearest clicks")
+        ("tape", "Tape", "Dropouts, hum, rumble and only the clearest clicks")
     ]
 }
 
