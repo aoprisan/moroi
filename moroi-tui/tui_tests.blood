@@ -36,6 +36,29 @@ priv fn fx_screen(mut s: State, cols: u16, rows: u16) -> str {
     app.text()
 }
 
+test "the form groups settings on wide screens and keeps focus visible on small ones" {
+    let s = State.new("")
+    let wide = fx_screen(mut s, 80, 24)
+    assert wide.contains("CLICK REPAIR") && wide.contains("CHANNELS") && wide.contains("Press Enter to browse")
+    assert wide.contains("Undo curve") && !wide.contains("…")
+    s.line = GO
+    let small = fx_screen(mut s, 40, 12)
+    assert small.contains("▸  Restore") && small.contains("Choose a recording first.") && !small.contains("CLICK REPAIR")
+}
+
+test "direct selections are stable and reset keeps the recording" {
+    let s = State.new("")
+    let _ = update(mut s, Msg.Chosen { path: "/music/Side A.wav" })
+    for _ in 0..2u64 { let _ = update(mut s, Msg.Select { n: HISS, index: 3 }) }
+    assert s.choices.denoise == "20" && s.line == HISS
+    s.line = SPEED
+    fx_type(mut s, "33:45")
+    let _ = key(mut s, 114, 0)
+    assert s.path == "/music/Side A.wav" && s.speed.is_empty() && s.choices.denoise == "" && s.line == PRESET
+    let _ = key(mut s, terminal.KEY_END, 0)
+    assert s.line == GO
+}
+
 test "the form changes with keys and clicks, and sends what was chosen" {
     let s = State.new("")
     s.asks.clear()
@@ -60,7 +83,7 @@ test "the form changes with keys and clicks, and sends what was chosen" {
     s.line = TONE
     fx_type(mut s, "31x50")
     let screen = fx_screen(mut s, 80, 24)
-    assert screen.contains("Side A.wav") && screen.contains("Shellac") && screen.contains("Split it at the silences") && screen.contains("[x] Rebuild them") && screen.contains("[ ] Fill them") && screen.contains("3150")
+    assert screen.contains("Side A.wav") && screen.contains("Shellac") && screen.contains("Split it at the silences") && screen.contains("─●  Rebuild them") && screen.contains("●─  Fill them") && screen.contains("3150")
     s.line = SPEED
     fx_type(mut s, "3q3:45")
     assert fx_screen(mut s, 80, 24).contains("33:45")
@@ -222,7 +245,7 @@ test "sound starts where the marker is, and moves on to the next player when one
         let none = fx_ask(mut d, Ask.Play { take: 1, id: "x", version: .After, at: 0.0 })
         let taken = fx_ask(mut d, Ask.Take { path: wav, choices: std.Default.default() })
         let id = if taken is .Taken { id, .. } { id.clone() } else { "" }
-        d.all_players = [["/bin/false"], ["/bin/sh", "-c", "sleep 9"]]
+        d.all_players = [["/bin/sh", "-c", "exit 1"], ["/bin/sh", "-c", "sleep 9"]]
         let _ = fx_ask(mut d, Ask.Play { take: 2, id: id.clone(), version: .Before, at: 4.0 })
         let heard = -1.0
         let late = std.sys.Clock.now() + 20_000_000_000
@@ -231,7 +254,7 @@ test "sound starts where the marker is, and moves on to the next player when one
         }
         let _ = fx_ask(mut d, Ask.Stop)
         let still = listen(mut d) is .None
-        d.all_players = [["/bin/false"]]
+        d.all_players = [["/bin/sh", "-c", "exit 1"]]
         let _ = fx_ask(mut d, Ask.Play { take: 3, id: id.clone(), version: .Before, at: 0.0 })
         let mute = false
         while std.sys.Clock.now() < late {

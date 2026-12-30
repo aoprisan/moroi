@@ -7,6 +7,7 @@ pub enum Msg {
     /// A click on a label that names a key does what the key does.
     Press { code: u32 }
     Row { n: u64 }
+    Select { n: u64, index: u64 }
     Hear { version: Version }
     Panel { n: u64 }
     // From the desk.
@@ -127,6 +128,13 @@ priv const KEY_SPACE: u32 = 32
 pub fn update(mut s: State, msg: Msg) -> tui.Action {
     match msg {
         .Press(code) => return key(mut s, code, 0)
+        .Select { n, index } => {
+            if !(s.screen is .Form) || s.sending || !(s.sure is .No) || s.saving { return .None }
+            let options = choices_at(s, n)
+            if index >= options.len() { return .None }
+            s.line = n
+            set_at(mut s, n, options[index].0)
+        }
         .Row(n) => {
             if s.saving || !(s.sure is .No) { return .None }
             match s.screen {
@@ -268,6 +276,14 @@ priv fn step(at: u64, code: u32, count: u64, page: u64) -> u64 {
 
 priv fn key_form(mut s: State, code: u32, mods: u8) -> tui.Action {
     if s.sending { return .None }
+    if code == terminal.KEY_END && s.line != TONE && s.line != SPEED { s.line = GO; return .Redraw }
+    if code == 114 {
+        s.choices = std.Default.default()
+        fill_in(mut s)
+        s.line = PRESET
+        s.problem = ""
+        return .Redraw
+    }
     if code == terminal.KEY_TAB {
         s.line = if (mods & terminal.MOD_SHIFT) != 0 { (s.line + GO) % (GO + 1) } else { (s.line + 1) % (GO + 1) }
         return .Redraw
