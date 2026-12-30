@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
+import zipfile
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -255,7 +256,15 @@ def splits(page, data, fixtures):
     assert file.value.suggested_filename == "side 02.flac", file.value.suggested_filename
     job = page.url.split("/")[-1]
     assert Path(file.value.path()).read_bytes() == (data / job / "track-2").read_bytes()
-    ok("hiss and tracks are pointed out, a button deals with each, and each track downloads")
+    with page.expect_download() as file:
+        page.get_by_role("link", name="Download all").click()
+    assert file.value.suggested_filename == "side tracks.zip", file.value.suggested_filename
+    with zipfile.ZipFile(file.value.path()) as together:
+        assert together.testzip() is None
+        assert together.namelist() == ["side 01.flac", "side 02.flac"], together.namelist()
+        for n in (1, 2):
+            assert together.read(f"side 0{n}.flac") == (data / job / f"track-{n}").read_bytes()
+    ok("hiss and tracks are pointed out, a button deals with each, and tracks download one by one or as a ZIP file")
 
 
 def deletes(page, data, job):

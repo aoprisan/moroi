@@ -18,6 +18,8 @@ pub struct Outcome {
     pub rise: Option<moroi_cli.Rise> = .None
     /// How many tracks it seems to hold. `.None` when it was to be split, and in reports of older versions.
     pub pieces: Option<u64> = .None
+    /// The size of `tracks.zip`, which holds all tracks. 0 when there are none, or too much for one.
+    pub zip: u64 = 0
 }
 
 /// One track of the result, saved as `track-1` and so on.
@@ -159,9 +161,12 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
     let tracks: Option<Vec<Cut>> = .None
+    let zip: u64 = 0
     if order.tracks is .Some(n) {
         show(dir, id, "Splitting it into tracks", 90, began)
-        tracks = .Some(save_tracks(dir, id, after, if n == 0 { .None } else { .Some(n) }, container)?)
+        let (cuts, size) = save_tracks(dir, id, order, after, if n == 0 { .None } else { .Some(n) }, container)?
+        tracks = .Some(move cuts)
+        zip = size
     }
     show(dir, id, "Measuring the result", 92, began)
     let pieces: Option<u64> = .None
@@ -178,22 +183,39 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     let summary = moroi_cli.repairs_text(repairs, settings)
     summary.push(moroi_cli.rise_text(rise))
     if by_ffmpeg { summary.push("; read with ffmpeg") }
-    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise, pieces }
+    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise, pieces, zip }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 
-/// A recording in one piece has its track already: the result.
-priv fn save_tracks(dir: str, id: str, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> Vec<Cut> needs { std.sys.Fs } fails { Refused } {
+/// Saves each track, and all of them as `tracks.zip`, and returns the size of that too. A recording in one piece has
+/// its track already: the result.
+priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> (Vec<Cut>, u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
     let found = moroi_cli.tracks_in("the result", whole, count) catch { e => fail unusable(e) }
     let out: Vec<Cut> = []
-    if found.len() < 2 { return out }
+    if found.len() < 2 { return (move out, 0) }
+    let now = std.sys.Clock.wall()
+    let when = std.time.local(now) catch { std.sys.IoError { .. } => std.time.utc(now) }
+    let zip = Zip.new()
+    let fits = true
+    let all = std.sys.Fs.open(path_of(dir, id, "tracks.zip"), .CreateNew) catch { e => fail storage_fault(e) }
+    defer std.sys.Fs.close_quiet(move all)
     let rate = whole.sample_rate.to_f64()
     for p in found {
         let bytes = moroi_cli.encode(moroi_cli.cut(whole, p), container) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
         out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
+        if !fits { continue }
+        let .Some(head) = zip.head(track_name(order, out.len()), bytes, when) else { fits = false; continue }
+        std.sys.Fs.write_all(all, head) catch { e => fail storage_fault(e) }
+        std.sys.Fs.write_all(all, bytes) catch { e => fail storage_fault(e) }
     }
-    out
+    if !fits {
+        std.sys.Fs.remove(path_of(dir, id, "tracks.zip")) catch { e => fail storage_fault(e) }
+        return (move out, 0)
+    }
+    std.sys.Fs.write_all(all, zip.tail()) catch { e => fail storage_fault(e) }
+    let size = size_of(dir, id, "tracks.zip")
+    (move out, size)
 }
 
 priv fn unusable(e: moroi_cli.Fault) -> Refused { refuse(422, "unusable", e.msg) }

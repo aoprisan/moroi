@@ -6,6 +6,7 @@
 ///     GET    /api/jobs/{id}/report         the grades before and after
 ///     GET    /api/jobs/{id}/output         the restored recording
 ///     GET    /api/jobs/{id}/level          the same before it was made louder, for comparing; the output if it was not
+///     GET    /api/jobs/{id}/tracks         all tracks in one ZIP file, if the order asked for them
 ///     GET    /api/jobs/{id}/tracks/{n}     one track, from 1, if the order asked for them; the report lists them
 ///     GET    /api/jobs/{id}/removed        what the repairs took out, unless they corrected the speed
 ///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done. An MP3 or M4A comes as FLAC
@@ -29,6 +30,7 @@ priv const ORIGINAL: u32 = 11
 priv const REMOVED: u32 = 12
 priv const TRACK: u32 = 13
 priv const LEVEL: u32 = 14
+priv const TRACKS: u32 = 15
 
 @derive(std.Json)
 pub struct Info {
@@ -53,6 +55,7 @@ pub layer Api(limits: moroi_jobs.Limits): http.App needs { std.sys.Stdio, std.sy
         b.add(.Get, "/api/jobs/{id}/input", ORIGINAL)?
         b.add(.Get, "/api/jobs/{id}/removed", REMOVED)?
         b.add(.Get, "/api/jobs/{id}/level", LEVEL)?
+        b.add(.Get, "/api/jobs/{id}/tracks", TRACKS)?
         b.add(.Get, "/api/jobs/{id}/tracks/{n}", TRACK)?
     }
 
@@ -108,7 +111,12 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
             let none = moroi_jobs.refuse(404, "not_found", "there is no such track")
             let n = std.num.parse_u64(req.param(1) ?? "") catch { _ => fail none }
             if moroi_jobs.size_of(l.dir, id, "track-$n") == 0 { fail none }
-            dreyri.send_file(moroi_jobs.path_of(l.dir, id, "track-$n"), moroi_jobs.result_name(order, moroi_cli.two_digits(n), order.format), audio_type(order.format)) catch { e => fail moroi_jobs.storage_fault(e) }
+            dreyri.send_file(moroi_jobs.path_of(l.dir, id, "track-$n"), moroi_jobs.track_name(order, n), audio_type(order.format)) catch { e => fail moroi_jobs.storage_fault(e) }
+        }
+        TRACKS => {
+            let (order, _) = result_of(l.dir, id)?
+            if moroi_jobs.size_of(l.dir, id, "tracks.zip") == 0 { fail moroi_jobs.refuse(404, "not_found", "there is no ZIP file of the tracks") }
+            dreyri.send_file(moroi_jobs.path_of(l.dir, id, "tracks.zip"), moroi_jobs.result_name(order, "tracks", "zip"), "application/zip") catch { e => fail moroi_jobs.storage_fault(e) }
         }
         ORIGINAL => {
             let (order, _) = result_of(l.dir, id)?

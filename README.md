@@ -178,7 +178,7 @@ consistent.
 ## What `split` does
 
 `moroi split SIDE.flac FOLDER` saves each track of a record side as `SIDE 01.flac` and so on. Restore the side first.
-On the page, and with `tracks` in a server order, the split follows the restoration.
+On the page, and with `tracks` in a server order, the split follows the restoration. The page offers each track, and all of them in one ZIP file.
 
 A gap is where the level stays near the quietest there is for a second or more, at least 20 dB below the music.
 Clicks don't matter. Tracks last at least 20 seconds. Each file starts 0.3 seconds before the music and ends up to a second after it.
