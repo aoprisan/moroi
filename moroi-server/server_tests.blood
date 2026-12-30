@@ -116,6 +116,7 @@ test "bad requests are refused and leave nothing behind" {
                 (moroi_jobs.Order { curve: .Some("no-such"), ..fx_order(10) }, 422, "curve")
                 (moroi_jobs.Order { denoise: .Some(41.0), ..fx_order(10) }, 422, "denoise")
                 (moroi_jobs.Order { reference: .Some(1.0), ..fx_order(10) }, 422, "reference")
+                (moroi_jobs.Order { speed: .Some("quick"), ..fx_order(10) }, 422, "speed")
                 (moroi_jobs.Order { name: std.text.repeat("x", 300), ..fx_order(10) }, 422, "name")
                 (fx_order(0), 422, "empty")
                 (fx_order(100_001), 413, "too_large")
@@ -411,6 +412,44 @@ test "a finished recording can be restored again with other settings" {
         let full = moroi_jobs.Limits { max_jobs: 1, ..l.clone() }
         assert (try moroi_jobs.again(full, id, fx_order(1))) is .Err(e) && e.code == "busy"
         assert moroi_jobs.list(l.dir)?.len() == 1
+    }
+}
+
+test "a job at another speed keeps its versions in step" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let wav = fx_wav()
+        let l = moroi_jobs.Limits { max_stored: 5_000_000, ..fx_limits(tmp.path()) }
+        provide { Api(l.clone()), http.Exchange.FromApp } {
+            let id = moroi_jobs.create(l, moroi_jobs.Order { speed: .Some("33:45"), ..fx_order(wav.len()) })?
+            let _ = moroi_jobs.append(l, id, 0, wav)?
+            moroi_jobs.work(l.dir, id, l.max_upload, .Nobody)?
+            // Half a second gets 1.35 times shorter.
+            for file in ["heard", "output", "removed"] {
+                assert moroi_cli.decode(std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, file))?)?.samples.len() == 16_333
+            }
+            assert (http.call_exchange(http.TestReq.get("/api/jobs/$id/input")).header("content-disposition") ?? "").contains("before.flac")
+            let made = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<moroi_jobs.Outcome>()?
+            assert made.summary.contains("made it 35.00% faster") && made.repairs.clicks >= 1
+            let shape = made.shape ?? { assert false; return }
+            assert shape.seconds == 16_333.0 / 44_100.0
+
+            let page: Page = std.Default.default()
+            assert fx_go(mut page, "/jobs/$id")
+            fx_tell(mut page, fx_ask(l, Msg.Look { id: id.clone() }))
+            let html = fx_html(page)
+            assert html.contains("plays at the new speed too") && html.contains("speed 33:45")
+            assert fx_go(mut page, "/jobs/$id/again")
+            fx_tell(mut page, fx_ask(l, Msg.Look { id: id.clone() }))
+            assert fx_html(page).contains("value=\"33:45\"")
+        }
+        // Slower takes more room, and so does the recording at its new speed.
+        let order = moroi_jobs.Order { speed: .Some("-50"), ..fx_order(100) }
+        let other = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move other)
+        assert (try moroi_jobs.create(moroi_jobs.Limits { max_stored: 999, ..fx_limits(other.path()) }, order)) is .Err(e) && e.code == "full"
+        let _ = moroi_jobs.create(moroi_jobs.Limits { max_stored: 1_000, ..fx_limits(other.path()) }, order)?
     }
 }
 

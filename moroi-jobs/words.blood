@@ -24,10 +24,11 @@ pub struct Choices {
     pub reference: str
     pub tracks: str
     pub volume: str = ""
+    pub speed: str = ""
 }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "", speed: "" } }
 }
 
 /// The choices that led to an order.
@@ -44,6 +45,7 @@ pub fn choices_from(o: Order) -> Choices {
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
         tracks: if o.tracks is .Some(n) { "$n" } else { "" }
         volume: if o.volume is .Some(how) { how.clone() } else { "" }
+        speed: if o.speed is .Some(by) { by.clone() } else { "" }
     }
 }
 
@@ -62,6 +64,7 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         reference: number("the steady tone", c.reference)?
         tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
         volume: if c.volume == "" { .None } else { .Some(c.volume.clone()) }
+        speed: if c.speed == "" { .None } else { .Some(c.speed.clone()) }
     }
     let _ = settings_for(order)?
     order
@@ -87,6 +90,15 @@ pub fn strengths() -> Vec<(str, str)> { [("off", "Leave them"), ("gentle", "Gent
 pub fn hiss_levels() -> Vec<(str, str)> { [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")] }
 
 pub fn volumes() -> Vec<(str, str)> { [("", "Leave it"), ("full", "Louder, music unchanged"), ("-14", "Loud, −14 LUFS")] }
+
+/// Speeds to choose from, for records that were played at another one on purpose or by mistake.
+pub fn speeds() -> Vec<(str, str)> { [("33:45", "A 45 recorded at 33"), ("45:33", "A 33 recorded at 45"), ("33:78", "A 78 recorded at 33"), ("45:78", "A 78 recorded at 45")] }
+
+/// Next to the player, when the speed was changed.
+pub fn speed_text(order: Option<Order>) -> str {
+    let .Some(o) = order else { return "" }
+    if (try moroi_cli.speed_of(o.speed)) is .Ok(.Some(_)) { "“Before” plays at the new speed too, so that you compare the repair." } else { "" }
+}
 
 /// Next to the player, when the result is louder than what plays there.
 pub fn louder_text(o: Outcome) -> str {
@@ -159,7 +171,8 @@ pub fn capital(text: str) -> str {
 pub fn asked(order: Option<Order>) -> str {
     let .Some(o) = order else { return "" }
     let hiss = if o.denoise is .Some(db) { ", hiss ${plain(db)} dB" } else { "" }
-    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss. "
+    let speed = if o.speed is .Some(by) && by != "" { ", speed $by" } else { "" }
+    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss$speed. "
 }
 
 pub fn note_of(job: Status) -> str {

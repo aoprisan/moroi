@@ -61,10 +61,13 @@ test "the form changes with keys and clicks, and sends what was chosen" {
     fx_type(mut s, "31x50")
     let screen = fx_screen(mut s, 80, 24)
     assert screen.contains("Side A.wav") && screen.contains("Shellac") && screen.contains("Split it at the silences") && screen.contains("[x] Rebuild them") && screen.contains("[ ] Fill them") && screen.contains("3150")
+    s.line = SPEED
+    fx_type(mut s, "3q3:45")
+    assert fx_screen(mut s, 80, 24).contains("33:45")
     s.line = GO
     let _ = key(mut s, terminal.KEY_ENTER, 0)
     assert s.sending && s.asks.len() == 1 && s.asks[0] is .Take { path, choices } && path == "/music/Side A.wav"
-        && choices.reference == "3150" && choices.preset == "shellac" && choices.tracks == "0" && choices.declip && choices.undo && !choices.dropouts
+        && choices.reference == "3150" && choices.speed == "33:45" && choices.preset == "shellac" && choices.tracks == "0" && choices.declip && choices.undo && !choices.dropouts
 }
 
 test "every choice of the page is in the form" {

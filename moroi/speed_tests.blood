@@ -1,0 +1,98 @@
+namespace moroi
+
+/// Music goes up to `top` Hz, with a level of `level` for each tone.
+priv fn fx_tones(hz: [f64], n: u64, level: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v: f64 = 0.0
+        for f in hz { v += level * std.f64.sin(2.0 * std.f64.PI * f * i.to_f64() / 44_100.0) }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+/// The largest difference, in dB below full scale, away from the ends.
+priv fn fx_apart(a: [f32], b: [f32]) -> f64 {
+    let most: f64 = 0.0
+    for i in 500..std.num.min(a.len(), b.len()) - 500 { most = std.f64.max(most, std.f64.abs(a[i].to_f64() - b[i].to_f64())) }
+    20.0 * std.f64.log10(std.f64.max(most, 1.0e-9))
+}
+
+test "a changed speed moves every tone, and nothing else" {
+    let slow: [f64; 3] = [440.0, 3_000.0, 7_000.0]
+    let x = fx_tones(slow, 60_000, 0.2)
+    for by in [0.4f64, 0.740741, 0.98, 1.0003, 1.02, 1.35, 2.348] {
+        let speed = Speed.check(by) ?? { assert false; return }
+        let y = change_speed(x, false, speed)
+        assert y.len() == frames_at(x.len(), speed)
+        assert std.f64.abs(y.len().to_f64() - 60_000.0 / by) <= 0.6
+        let ideal = fx_tones([by * slow[0], by * slow[1], by * slow[2]], y.len(), 0.2)
+        assert fx_apart(y, ideal) < -60.0
+    }
+}
+
+test "what would end up too high is removed instead of folding back" {
+    // At twice the speed this would be 30 kHz, which would sound at 14.1 kHz.
+    let y = change_speed(fx_tones([15_000.0], 40_000, 0.5), false, Speed(2.0))
+    assert fx_apart(y, Vec.filled(y.len(), 0.0f32)) < -60.0
+}
+
+test "the smallest recordings keep a sample at any speed" {
+    for n in 1..6u64 { for by in [0.4f64, 1.0, 2.5] {
+        let speed = Speed.check(by) ?? { assert false; return }
+        assert change_speed(Vec.filled(n, 0.1f32), false, speed).len() >= 1
+        assert change_speed(Vec.filled(2 * n, 0.1f32), true, speed).len() == 2 * frames_at(n, speed)
+    } }
+    assert change_speed([], true, Speed(2.0)).len() == 0
+}
+
+test "restoring at another speed repairs the same, and what was removed is in step" {
+    let x = fx_tones([330.0, 2_000.0], 264_600, 0.2)
+    let hum = fx_tones([50.0, 100.0, 150.0], 264_600, 0.02)
+    for i in 0..x.len() { x[i] += hum[i] }
+    x[30_000] = 0.9
+    x[60_000] = -0.8
+    let stereo = interleave(x, x)
+    let as_is = Settings.vinyl()
+    let faster = Settings { speed: .Some(Speed(1.25)), ..as_is.clone() }
+    let a = restore(audio.Buffer { sample_rate: 44_100, samples: stereo.clone() }, as_is)?
+    let b = restore(audio.Buffer { sample_rate: 44_100, samples: stereo.clone() }, faster)?
+    // The hum is looked for at the speed it was recorded at.
+    assert a.clicks == b.clicks && b.clicks >= 2 && b.hum_hz == a.hum_hz && b.hum_hz == .Some(50)
+    assert b.samples.len() == 2 * frames_at(264_600, Speed(1.25))
+    let gone = removed(stereo, b.samples, true, 44_100, faster, b.gain_db)?
+    assert gone.len() == b.samples.len()
+    // The first click is where it plays now, and the music is not in it.
+    let top: u64 = 0
+    for i in 0..40_000u64 { if gone[2 * i].abs() > gone[2 * top].abs() { top = i } }
+    assert top >= 23_995 && top <= 24_005
+    let quiet: f64 = 0.0
+    for i in 35_000..40_000u64 { quiet = std.f64.max(quiet, gone[2 * i].abs().to_f64()) }
+    assert quiet < 0.2
+    assert (try removed(stereo, a.samples, true, 44_100, faster, 0.0)) is .Err(.OddLength)
+}
+
+test "a playback curve fits the music at its new speed" {
+    let x = fx_tones([330.0, 2_000.0], 88_200, 0.1)
+    let s = Settings { curve: find_curve("riaa"), speed: .Some(Speed(1.25)), ..Settings.vinyl() }
+    let both = restore_mono(x, 44_100, s)?
+    // The same as playing it faster first.
+    let right = equalize(fx_tones([1.25 * 330.0, 2_500.0], both.samples.len(), 0.1), 44_100, RIAA, .Playback)
+    let k = std.f64.sqrt(db_power(both.gain_db))
+    for v in mut right { v = (v.to_f64() * k).to_f32() }
+    assert fx_apart(both.samples[10_000..50_000], right[10_000..50_000]) < -50.0
+    let gone = removed(x, both.samples, false, 44_100, s, both.gain_db)?
+    assert fx_apart(gone[10_000..50_000], Vec.filled(40_000, 0.0f32)) < -50.0
+}
+
+test "any recording can be restored at any speed" {
+    verify.property(seed: 11, trials: 40) { mut t =>
+        let n = t.uint_span(1, 6_000)
+        let x: Vec<f32> = []
+        for _ in 0..n { x.push((t.uint_span(0, 2_000).to_f64() / 1_000.0 - 1.0).to_f32()) }
+        let speed = Speed.check(t.uint_span(400, 2_500).to_f64() / 1_000.0) ?? { return false }
+        let r = restore_mono(x, 44_100, Settings { speed: .Some(speed), ..Settings.shellac() })?
+        for v in r.samples { if !std.f32.is_finite(v) { return false } }
+        r.samples.len() == frames_at(n, speed)
+    }
+}

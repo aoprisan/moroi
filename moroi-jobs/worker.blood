@@ -40,7 +40,7 @@ pub fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
     for v in a { top = std.f64.max(top, v) }
     for v in b { top = std.f64.max(top, v) }
     let channels: f64 = if before.stereo { 2.0 } else { 1.0 }
-    Shape { before: percent_of(a, top), after: percent_of(b, top), seconds: before.samples.len().to_f64() / channels / before.sample_rate.to_f64() }
+    Shape { before: percent_of(a, top), after: percent_of(b, top), seconds: after.samples.len().to_f64() / channels / before.sample_rate.to_f64() }
 }
 
 /// Both channels together, because they alternate.
@@ -124,10 +124,9 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     let heard = moroi_cli.decode_or_ask(path_of(dir, id, "input"), data, max_pcm, help) catch { e => fail unusable(e) }
     let by_ffmpeg = heard.by_ffmpeg
     let before = move heard.track
-    if moroi_cli.needs_copy(data) {
-        let copy = moroi_cli.Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: before.samples.clone() }
-        let _ = moroi_cli.fit_scale(mut copy.samples)
-        let sound = moroi_cli.encode(copy, .Flac) catch { e => fail unusable(e) }
+    if moroi_cli.needs_copy(data) || settings.speed is .Some(_) {
+        // For the players, so that it is in step with the result.
+        let sound = moroi_cli.encode(moroi_cli.at_speed_of(settings, before), .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "heard"), sound) catch { e => fail storage_fault(e) }
     }
     show(dir, id, "Measuring the recording", 6, began)

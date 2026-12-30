@@ -147,13 +147,23 @@ def tries_again(page, data, job):
     page.go_back()
     page.select_option("#clicks", "off")
     page.select_option("#volume", "full")
+    page.click("text=More options") if not page.locator("#speed").is_visible() else None
+    for text, fine in (("quick", False), ("33/45", False), ("-61", False), ("151", False), ("2.", False), ("33:45", True),
+                       ("446.5 : 440", True), ("+1,5 %", True), ("−60", True), ("150", True), ("", True), ("-2", True)):
+        page.fill("#speed", text)
+        assert page.locator("#speed").evaluate("e => e.checkValidity()") == fine, text
     page.wait_for_timeout(2500)  # The page asks about the job again and again. That must not undo the choice.
     expect(page.locator("#clicks")).to_have_value("off")
+    expect(page.locator("#speed")).to_have_value("-2")
     page.get_by_role("button", name="Restore again").click()
     page.wait_for_url(lambda url: "/again" not in url)
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
-    expect(page.locator("#summary")).to_contain_text("Settings: shellac, clicks off. Left clicks alone")
+    expect(page.locator("#summary")).to_contain_text("Settings: shellac, clicks off, speed -2. Left clicks alone")
     expect(page.locator("#summary")).to_contain_text("turned it up by")
+    expect(page.locator("#summary")).to_contain_text("made it 2.00% slower")
+    expect(page.locator("#respeeded")).to_be_visible()
+    lengths = [page.wait_for_function(f"document.getElementById('audio-{name}').duration").json_value() for name in ("input", "output", "removed")]
+    assert max(lengths) - min(lengths) < 0.001 and abs(lengths[0] - 20 / 0.98) < 0.01, lengths
     # The players compare at one level, and the download is louder.
     expect(page.locator("#louder")).to_contain_text("dB louder")
     louder = page.url.split("/")[-1]
