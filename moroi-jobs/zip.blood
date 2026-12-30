@@ -1,0 +1,77 @@
+/// ZIP files, for all tracks of a side in one download. What goes in is stored as it is: FLAC is compressed already.
+namespace moroi_jobs
+
+priv const VERSION: u16 = 20
+/// Sizes and places are written with 32 bits.
+priv const MOST: u64 = 0xffff_ffff
+
+/// Makes the parts of a ZIP file in the order in which they are written, so that only one of the files in it is in memory.
+pub struct Zip {
+    /// How much was written.
+    at: u64
+    count: u64
+    /// The list of files, which comes last.
+    list: std.bytes.Bytes
+}
+
+pub fn Zip.new() -> Zip { Zip { at: 0, count: 0, list: std.bytes.Bytes.new() } }
+
+/// What to write before `data`. `.None` if a ZIP file cannot get that big. `name` must be plain ASCII.
+pub fn Zip.head(mut z: Zip, name: str, data: [u8], when: std.time.DateTime) -> Option<Vec<u8>> {
+    let end = z.at + 30 + name.len() + data.len()
+    if end + z.list.len() + 46 + name.len() + 22 > MOST || z.count >= 0xffff { return .None }
+    let facts = std.bytes.Bytes.new()
+    facts.push_u16_le(VERSION)
+    // No flags, and stored without compression.
+    facts.push_u16_le(0)
+    facts.push_u16_le(0)
+    facts.push_u16_le(dos_time(when.time))
+    facts.push_u16_le(dos_date(when.date))
+    facts.push_u32_le(std.hash.crc32(data))
+    facts.push_u32_le(data.len().to_u32())
+    facts.push_u32_le(data.len().to_u32())
+    facts.push_u16_le(name.len().to_u16())
+    facts.push_u16_le(0)
+
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(b"PK\x03\x04")
+    head.push_bytes(facts.view_of())
+    head.push_str(name)
+
+    z.list.push_bytes(b"PK\x01\x02")
+    z.list.push_u16_le(VERSION)
+    z.list.push_bytes(facts.view_of())
+    // No comment, the first disk, and no attributes.
+    z.list.push_u16_le(0)
+    z.list.push_u16_le(0)
+    z.list.push_u16_le(0)
+    z.list.push_u32_le(0)
+    z.list.push_u32_le(z.at.to_u32())
+    z.list.push_str(name)
+    z.at = end
+    z.count += 1
+    .Some(std.bytes.Bytes.into_vec(move head))
+}
+
+/// What to write after the last file.
+pub fn Zip.tail(z: Zip) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(z.list.view_of())
+    out.push_bytes(b"PK\x05\x06")
+    out.push_u32_le(0)
+    out.push_u16_le(z.count.to_u16())
+    out.push_u16_le(z.count.to_u16())
+    out.push_u32_le(z.list.len().to_u32())
+    out.push_u32_le(z.at.to_u32())
+    out.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The years go from 1980 to 2107.
+priv fn dos_date(d: std.time.Date) -> u16 {
+    let year = std.num.clamp(d.year, 1980, 2107) - 1980
+    (year.to_u16() << 9) | (d.month.to_u16() << 5) | d.day.to_u16()
+}
+
+/// In steps of two seconds.
+priv fn dos_time(t: std.time.TimeOfDay) -> u16 { (t.hour.to_u16() << 11) | (t.minute.to_u16() << 5) | (t.second.to_u16() / 2) }

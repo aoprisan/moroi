@@ -373,7 +373,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     }
                 }
             }
-            if m.outcome is .Some(o) && o.tracks is .Some(all) { track_list(mut v, job, all, m.order) }
+            if m.outcome is .Some(o) && o.tracks is .Some(all) { track_list(mut v, job, all, o.zip, m.order) }
             if m.outcome is .Some(o) { measured(mut v, o, m.keep_hours) }
         } else if m.problem == "" { deck(mut v, "") { mut v => v.leaf("p", [("role", "status")], "Loading") } }
         v.el("div", [("class", "actions")]) { mut v =>
@@ -422,7 +422,7 @@ priv fn bars(levels: Vec<u32>, front: Vec<u32>) -> str {
 /// Silence is a thin line.
 priv fn half_bar(level: u32) -> u64 { std.num.clamp(level.to_u64(), 2, 100) / 2 }
 
-priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<moroi_jobs.Cut>, order: Option<moroi_jobs.Order>) {
+priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<moroi_jobs.Cut>, zip: u64, order: Option<moroi_jobs.Order>) {
     v.leaf("h2", [], "Tracks")
     let wanted: u64 = if order is .Some(o) && o.tracks is .Some(n) { n } else { 0 }
     let few = moroi_jobs.few_tracks(all.len(), wanted)
@@ -439,6 +439,11 @@ priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<mor
                     v.el("td", []) { mut v => v.leaf("a", [("href", "/api/jobs/${job.id}/tracks/${i + 1}"), ("download", ""), ("aria-label", "Download track ${i + 1}, ${moroi_jobs.megabytes(all[i].size)}")], moroi_jobs.megabytes(all[i].size)) }
                 }
             }
+        }
+    }
+    if zip > 0 {
+        v.el("div", [("class", "actions")]) { mut v =>
+            v.leaf("a", [("id", "all"), ("class", "button"), ("href", "/api/jobs/${job.id}/tracks"), ("download", "")], "Download all (${moroi_jobs.megabytes(zip)}, ZIP)")
         }
     }
 }

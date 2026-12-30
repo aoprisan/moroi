@@ -414,6 +414,18 @@ test "a finished recording can be restored again with other settings" {
     }
 }
 
+test "a ZIP file is not made bigger than its numbers allow" {
+    let when = std.time.utc(std.time.Timestamp { ns: 1_798_642_861_000_000_000 })
+    let z = moroi_jobs.Zip.new()
+    let head = z.head("a 01.wav", b"abc", when) ?? { assert false; return }
+    // 2026-12-30 15:01:01, and the CRC-32 of "abc".
+    assert std.bytes.load_u16_le(head, 10) == (15 << 11 | 1 << 5) && std.bytes.load_u16_le(head, 12) == (46 << 9 | 12 << 5 | 30)
+    assert std.bytes.load_u32_le(head, 14) == 0x352441c2
+    assert moroi_jobs.Zip.new().tail().len() == 22
+    z.at = 0xffff_ff00
+    assert z.head("a 02.wav", b"abc", when) is .Some(_) && z.head("a 03.wav", b"abc", when) is .None
+}
+
 test "the tracks of a side can be downloaded" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
         let tmp = std.r#test.TempDir.new()?
@@ -444,12 +456,22 @@ test "the tracks of a side can be downloaded" {
                 }
                 for bad in ["0", "9", "x", "-1", "99999999999999999999"] { assert http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks/$bad")).status == 404 }
                 assert http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks/1%2F..%2Finput")).status >= 400
+                let all = http.call_exchange(http.TestReq.get("/api/jobs/$id/tracks"))
+                assert all.status == (if count == 2 { 200 } else { 404 })
+                if count == 2 {
+                    assert (all.header("content-disposition") ?? "").starts_with("attachment; filename=\"Side _A_ tracks.zip\"")
+                    let zip = std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "tracks.zip"))?
+                    // Two files with names of 15 letters, their places in the list, and its end.
+                    assert zip.len() == tracks[0].size + tracks[1].size + 2 * (30 + 15) + 2 * (46 + 15) + 22
+                    assert std.slice.eq(zip[45..45 + tracks[0].size], std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "track-1"))?)
+                }
 
                 let page: Page = std.Default.default()
                 assert fx_go(mut page, "/jobs/$id")
                 fx_tell(mut page, fx_ask(l, Msg.Look { id: id.clone() }))
                 let html = fx_html(page)
                 assert html.contains("/api/jobs/$id/tracks/2") == (count == 2)
+                assert html.contains("Download all (") == (count == 2)
                 assert html.contains("no silences to split it at") == (count == 0)
                 assert html.contains("only 2 of 3 tracks") == (asked_for == 3)
                 moroi_jobs.remove(l.dir, id)?
