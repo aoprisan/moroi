@@ -156,7 +156,10 @@ impl dreyri.Live<Msg> for Page {
     }
 
     fn view(m: Page, mut v: dreyri.View<Msg>) {
-        v.el("header", []) { mut v => v.link([("class", "name")], "/", "moroi") }
+        v.el("header", []) { mut v =>
+            v.link([("class", "name")], "/", "moroi")
+            v.leaf("strong", [], "Audio restoration")
+        }
         v.el("main", []) { mut v =>
             if m.problem != "" { v.leaf("p", [("class", "problem"), ("role", "alert")], m.problem) }
             if m.sending {
@@ -170,7 +173,7 @@ impl dreyri.Live<Msg> for Page {
     }
 }
 
-/// The blue panel at the top, with a record on it.
+/// The upload and playback panel at the top, with a record on it.
 priv fn deck(mut v: dreyri.View<Msg>, kind: str, body: (mut dreyri.View<Msg>) -> ()) {
     v.el("div", [("class", "deck $kind")]) { mut v =>
         v.el("div", [("class", "disc"), ("aria-hidden", "true")]) { mut v => v.leaf("i", [], "") }
@@ -230,67 +233,66 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 v.leaf("p", [], "The recording is still here, so you can try other settings without another upload. The result you have stays.")
             }
         } else { deck(mut v, "drop") { mut v =>
-            v.leaf("h1", [], "Restore a worn recording")
+            v.leaf("h1", [], "Restore a recording")
             let all = m.others is .Some(true)
-            v.leaf("label", [("for", "recording")], if all { "Choose a recording, or drop it here" } else { "Choose a WAV, FLAC, MP3 or M4A file, or drop it here" })
+            v.leaf("label", [("for", "recording")], "Choose file")
+            v.leaf("span", [("class", "drop-hint")], "or drop it here")
             v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", if all { ".wav,.flac,.mp3,.m4a,.aac,.mp4,.mov,.mkv,.webm,.opus,.ogg,.wma,.aiff,.aif,.caf,.ape,.wv,.ac3,.amr,audio/*,video/*" } else { ".wav,.flac,.mp3,.m4a,.aac,.mp4,audio/wav,audio/flac,audio/mpeg,audio/mp4,audio/aac" }), ("required", "")])
-            v.leaf("small", [], if m.max_mb > 0 { "Up to ${m.max_mb} MB. Your file stays as it is." } else { "Your file stays as it is." })
+            v.leaf("small", [], if m.max_mb > 0 { "WAV   FLAC   MP3   M4A   ·   ${m.max_mb} MB max" } else { "WAV   FLAC   MP3   M4A" })
         } }
         v.el("fieldset", []) { mut v =>
             v.leaf("legend", [], "What is it a recording of?")
             for (value, name, about) in moroi_jobs.presets() {
                 v.el("label", []) { mut v =>
                     v.void("input", mark(c.preset == value, "checked", [("type", "radio"), ("name", "preset"), ("value", value.clone())]))
+                    v.leaf("i", [("class", value.clone()), ("aria-hidden", "true")], "")
                     v.leaf("b", [], name)
-                    v.leaf("span", [], about)
+                    v.leaf("span", [], if value == "shellac" { "Clicks, hum, rumble and dense crackle" } else { about })
                 }
             }
         }
-        v.leaf("h2", [], "How strong should the repair be?")
-        v.el("div", [("class", "options")]) { mut v =>
-            option(mut v, "clicks", "Clicks and crackle") { mut v =>
-                pick(mut v, "clicks", c.clicks, moroi_jobs.strengths())
+        v.el("div", [("class", "console")]) { mut v =>
+            v.el("section", []) { mut v =>
+                v.leaf("h2", [], "Repair")
+                segments(mut v, "clicks", "Click repair", c.clicks, [("off", "Off"), ("gentle", "Gentle"), ("normal", "Normal"), ("strong", "Strong")])
+                let levels: Vec<(str, str)> = [("", "Off"), ("6", "6 dB"), ("12", "12 dB"), ("20", "20 dB")]
+                if c.denoise != "" && c.denoise != "6" && c.denoise != "12" && c.denoise != "20" {
+                    levels.push((c.denoise.clone(), "${c.denoise} dB"))
+                }
+                segments(mut v, "denoise", "Hiss reduction", c.denoise, levels)
+                option(mut v, "volume", "Output volume") { mut v =>
+                    let ways = moroi_jobs.volumes()
+                    // A script may have asked for another one.
+                    if c.volume != "" && c.volume != "full" && c.volume != "-14" { ways.push((c.volume.clone(), "${c.volume} LUFS")) }
+                    pick(mut v, "volume", c.volume, ways)
+                }
             }
-            option(mut v, "denoise", "Hiss") { mut v =>
-                let levels = moroi_jobs.hiss_levels()
-                // A script may have asked for another one.
-                if m.order is .Some(o) && o.denoise is .Some(db) && db != 6.0 && db != 12.0 && db != 20.0 { levels.push((moroi_jobs.plain(db), "Up to ${moroi_jobs.plain(db)} dB less")) }
-                pick(mut v, "denoise", c.denoise, levels)
-            }
-            option(mut v, "volume", "Volume") { mut v =>
-                let ways = moroi_jobs.volumes()
-                // A script may have asked for another one.
-                if c.volume != "" && c.volume != "full" && c.volume != "-14" { ways.push((c.volume.clone(), "${c.volume} LUFS")) }
-                pick(mut v, "volume", c.volume, ways)
-            }
-        }
-        v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage. Hiss gets louder with the music, so turn it down first. “Loud” is what streaming services play at, and holds back the highest peaks.")
-        v.el("label", [("class", "check")]) { mut v =>
-            v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
-            v.leaf("span", [], "Rebuild peaks that were recorded too loud. The result gets quieter.")
-        }
-        v.el("label", [("class", "check")]) { mut v =>
-            v.void("input", mark(c.dropouts, "checked", [("type", "checkbox"), ("id", "dropouts"), ("name", "dropouts"), ("value", "1")]))
-            v.leaf("span", [], "On a tape, fill moments where one channel sinks.")
-        }
-        v.leaf("h2", [], "Is it a whole side of a record?")
-        v.el("div", [("class", "options")]) { mut v =>
-            option(mut v, "tracks", "Tracks") { mut v =>
-                let ways = moroi_jobs.splits()
-                // A script may have asked for another number.
-                if m.order is .Some(o) && o.tracks is .Some(n) && (n == 1 || n > 12) { ways.push(("$n", "Split it into $n tracks")) }
-                pick(mut v, "tracks", c.tracks, ways)
-            }
-        }
-        v.leaf("p", [("class", "soft")], "You get each track as a file, and the whole side too. The number from the sleeve helps when the silences are short.")
-        // It would close at the next update otherwise, and hide what was refused.
-        let more = c.format != "flac" || c.curve != "" || c.undo || c.reference != "" || c.speed != "" || c.channels != ""
-        v.el("details", mark(more, "open", [])) { mut v =>
-            v.leaf("summary", [], "More options")
-            v.el("div", [("class", "options")]) { mut v =>
-                option(mut v, "format", "Save as") { mut v =>
+            v.el("section", []) { mut v =>
+                v.leaf("h2", [], "Output")
+                option(mut v, "tracks", "Tracks") { mut v =>
+                    let ways = moroi_jobs.splits()
+                    // A script may have asked for another number.
+                    if m.order is .Some(o) && o.tracks is .Some(n) && (n == 1 || n > 12) { ways.push(("$n", "Split it into $n tracks")) }
+                    pick(mut v, "tracks", c.tracks, ways)
+                }
+                option(mut v, "format", "Format") { mut v =>
                     pick(mut v, "format", c.format, moroi_jobs.formats())
                 }
+                v.el("label", [("class", "check")]) { mut v =>
+                    v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
+                    v.leaf("span", [], "Rebuild clipped peaks")
+                }
+                v.el("label", [("class", "check")]) { mut v =>
+                    v.void("input", mark(c.dropouts, "checked", [("type", "checkbox"), ("id", "dropouts"), ("name", "dropouts"), ("value", "1")]))
+                    v.leaf("span", [], "Repair tape dropouts")
+                }
+            }
+        }
+        // It would close at the next update otherwise, and hide what was refused.
+        let more = c.curve != "" || c.undo || c.reference != "" || c.speed != "" || c.channels != ""
+        v.el("details", mark(more, "open", [])) { mut v =>
+            v.leaf("summary", [], "Advanced settings")
+            v.el("div", [("class", "options")]) { mut v =>
                 option(mut v, "channels", "Channels") { mut v =>
                     pick(mut v, "channels", c.channels, moroi_jobs.channel_ways())
                 }
@@ -313,6 +315,8 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     v.leaf("span", [], "Undo a wrong RIAA curve first")
                 }
             }
+            v.leaf("p", [("class", "soft")], "Gentle click repair keeps more of the music. Strong removes more damage. Reduce hiss before raising the volume. Rebuilding clipped peaks makes the result quieter.")
+            v.leaf("p", [("class", "soft")], "Splitting a recording gives you the whole side and each track separately. Choose the track count if the silences are short.")
             v.leaf("p", [("class", "soft")], "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has.")
             v.leaf("p", [("class", "soft"), ("id", "about-speed")], "Speed and pitch change together, for a tape or record that was played too fast or too slow. −1.5 is 1.5 percent slower, 33:45 is for a 45 that was recorded at 33, and 446:440 is for an A that sounds at 446 Hz.")
         }
@@ -326,6 +330,20 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
 /// What `moroi_cli.speed_of` reads. The browser checks it, because a form that the server refuses loses its file, which may
 /// have taken minutes to upload.
 priv const SPEED_PATTERN: str = r" *([+] *)?([0-9]{1,2}([.,][0-9]+)?|1[0-4][0-9]([.,][0-9]+)?|150) *%? *| *[−\-] *([0-5]?[0-9]([.,][0-9]+)?|60) *%? *| *[0-9]+([.,][0-9]+)? *: *[0-9]+([.,][0-9]+)? *"
+
+priv fn segments(mut v: dreyri.View<Msg>, id: str, title: str, now: str, choices: Vec<(str, str)>) {
+    v.el("div", [("class", "segments"), ("role", "radiogroup"), ("aria-label", title.clone())]) { mut v =>
+        v.leaf("strong", [], title)
+        v.el("div", []) { mut v =>
+            for (value, label) in choices {
+                v.el("label", []) { mut v =>
+                    v.void("input", mark(now == value, "checked", [("type", "radio"), ("name", id.clone()), ("value", value.clone())]))
+                    v.leaf("span", [], label)
+                }
+            }
+        }
+    }
+}
 
 priv fn option(mut v: dreyri.View<Msg>, id: str, label: str, body: (mut dreyri.View<Msg>) -> ()) {
     v.el("div", []) { mut v =>
@@ -511,72 +529,95 @@ priv fn attend(l: moroi_jobs.Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std
 
 priv const PAGE_CSS: str = r#":root {
   color-scheme: light dark;
-  --page: light-dark(#ffffff, #0d0f1c);
-  --ink: light-dark(#12142b, #eceefa);
-  --soft: light-dark(#5a5e78, #a3a8c6);
-  --line: light-dark(#d9dce9, #2d3150);
-  --field: light-dark(#ffffff, #161930);
-  --blue: light-dark(#2340d9, #2c46d8);
-  --mark: light-dark(#2340d9, #9fb0ff);
-  --tint: light-dark(#eef1ff, #1a2048);
-  --bad: light-dark(#b3261e, #ff9a85);
-  --coral: #ff9478;
+  --page: light-dark(#fffaf1,#191816);
+  --ink: light-dark(#181614,#fffaf1);
+  --soft: light-dark(#605c55,#c2bdb2);
+  --line: light-dark(#423e38,#aaa399);
+  --field: light-dark(#fffaf1,#24221f);
+  --red: #d92310;
+  --mark: light-dark(#d92310,#ff7055);
+  --tint: light-dark(#ffede1,#41241e);
+  --bad: light-dark(#ac210f,#ff977e);
+  --coral: #ff6949;
 }
-* { box-sizing: border-box; min-width: 0; }
-body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 Inter, "Helvetica Neue", "Segoe UI", Roboto, system-ui, sans-serif; }
-#dreyri { max-width: 62rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
-header { display: flex; align-items: center; height: 4.5rem; }
-.name { color: inherit; font-size: 1.25rem; font-weight: 800; letter-spacing: -.02em; text-decoration: none; }
-
-.deck { position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; min-height: 24rem; padding: 2.5rem; overflow: clip; border-radius: 1.5rem; background: var(--blue); color: #fff; }
-.deck > * { position: relative; z-index: 1; }
-h1 { max-width: 11em; margin: 0 0 .75rem; font-size: clamp(2rem, 5.5vw, 3.25rem); font-weight: 750; line-height: 1.05; letter-spacing: -.03em; overflow-wrap: anywhere; text-wrap: balance; }
-#job h1 { max-width: 16em; font-size: clamp(1.6rem, 4vw, 2.5rem); }
-.deck p { max-width: 30rem; margin: 0; }
-.deck .failed { margin-top: .25rem; padding: .7rem 1.1rem; border-radius: .8rem; background: #fff; color: #b3261e; font-weight: 650; }
-.deck small { font-size: .875rem; color: #dbe1ff; }
-
-/* The record. Its light stays still while it turns. */
-.deck .disc { position: absolute; z-index: 0; top: 50%; right: -7rem; width: 31rem; aspect-ratio: 1; margin-top: -15.5rem; border-radius: 50%; background: #0b0d1a; }
-.disc::before, .disc::after, .disc i { content: ""; position: absolute; inset: 0; border-radius: 50%; }
-.disc::before { background: repeating-radial-gradient(circle, #ffffff12 0 1px, #0000 1px 5px); }
-.disc::after { background: conic-gradient(from 20deg, #fff0 0deg, #ffffff2e 28deg, #fff0 56deg 180deg, #ffffff2e 208deg, #fff0 236deg); }
-.disc i { inset: 33%; background: radial-gradient(circle at 50% 50%, var(--blue) 0 7%, #0000 7.5%), linear-gradient(#fff, #fff) 50% 20% / 46% 5% no-repeat, linear-gradient(#ffffffa0, #ffffffa0) 50% 30% / 30% 3% no-repeat, var(--coral); }
-.turning .disc i { animation: turn 1.8s linear infinite; }
-@keyframes turn { to { transform: rotate(1turn); } }
-.drawn .disc { display: none; }
-
-/* The file input reaches over the whole panel, so a file can be dropped anywhere on it. */
-.drop h1, .drop label, .drop small { pointer-events: none; }
-.drop label { font-size: 1.125rem; }
-.deck.drop input { z-index: 0; width: 80rem; margin: -23.75rem -40rem -9rem -2.5rem; padding: 25rem 40rem 10rem 2.5rem; font: inherit; font-weight: 600; color: #fff; cursor: pointer; outline: 0; }
-.drop input::file-selector-button { margin: 0 1rem 0 0; padding: .8rem 1.5rem; border: 0; border-radius: 99rem; background: #fff; color: #12142b; font: inherit; font-weight: 650; cursor: pointer; }
-.drop input:hover::file-selector-button { background: #e3e8ff; }
-.drop:has(input:focus-visible) { outline: 3px solid var(--mark); outline-offset: 3px; }
-
-fieldset { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin: 2.5rem 0 1.5rem; padding: 0; border: 0; }
-legend { padding: 0; margin-bottom: .9rem; font-size: 1.25rem; font-weight: 700; letter-spacing: -.01em; }
-fieldset label { display: grid; grid-template-columns: 1fr auto; align-content: start; gap: .3rem .75rem; padding: 1.1rem 1.2rem 1.2rem; border-radius: 1rem; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; }
-fieldset label:hover { box-shadow: inset 0 0 0 1px var(--mark); }
-fieldset label:has(:checked) { background: var(--tint); box-shadow: inset 0 0 0 2px var(--mark); }
-fieldset b { grid-row: 1; font-size: 1.125rem; }
-fieldset input { grid-area: 1 / 2; }
-fieldset span { grid-column: 1 / -1; font-size: .9375rem; color: var(--soft); }
-input[type=radio], input[type=checkbox] { width: 1.25rem; height: 1.25rem; margin: .15rem 0; accent-color: var(--mark); }
-
-summary { width: fit-content; padding: .6rem 0; font-weight: 600; color: var(--mark); cursor: pointer; }
-.options { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; align-items: end; padding: .75rem 0 .5rem; }
-.options div > label { display: block; margin-bottom: .4rem; font-size: .9375rem; font-weight: 600; }
-.check { display: flex; gap: .7rem; align-items: center; min-height: 2.9rem; }
-.check input { flex: none; }
-select, input:is([type=number], [type=text]) { width: 100%; height: 2.9rem; padding: 0 .85rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--field); color: inherit; font: inherit; }
+* { box-sizing:border-box; min-width:0 }
+body { margin:0; background:var(--page); color:var(--ink); font:16px/1.45 "Helvetica Neue",Arial,sans-serif }
+#dreyri { max-width:70rem; margin:auto; padding:0 1.5rem 4rem }
+header { display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid; margin-bottom:1.3rem; padding:.7rem 0 }
+header strong { font-size:clamp(.9rem,2vw,1.35rem); letter-spacing:-.04em }
+.name { display:flex; align-items:center; gap:.3em; font-weight:900; font-size:clamp(2rem,4vw,2.7rem); letter-spacing:-.06em; text-decoration:none; color:inherit }
+.name::before { content:""; width:1.32em; height:1.1em; background:var(--mark); clip-path:polygon(0 40%,9% 40%,9% 60%,0 60%,0 40%,15% 40%,15% 27%,24% 27%,24% 73%,15% 73%,15% 40%,30% 40%,30% 14%,39% 14%,39% 86%,30% 86%,30% 40%,45% 40%,45% 0,54% 0,54% 100%,45% 100%,45% 40%,60% 40%,60% 14%,69% 14%,69% 86%,60% 86%,60% 40%,75% 40%,75% 27%,84% 27%,84% 73%,75% 73%,75% 40%,90% 40%,99% 40%,99% 60%,90% 60%,90% 40%) }
+#order { display:grid; grid-template-columns:1fr auto; gap:1.15rem }
+#order > :is(.deck,fieldset,.console,details[open]) { grid-column:1/-1 }
+.deck { position:relative; isolation:isolate; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; min-height:17rem; padding:2rem 2.6rem; overflow:hidden; border-radius:.75rem; background:#171615; color:white }
+h1 { margin:0 0 1.25rem; font-size:clamp(2.4rem,5.6vw,4.55rem); font-weight:800; letter-spacing:-.06em; line-height:.94; max-width:12ch; overflow-wrap:anywhere }
+#job h1,#order .deck:not(.drop) h1 { font-size:clamp(1.7rem,4vw,2.7rem); max-width:22ch; line-height:1.1 }
+.deck p { max-width:30rem; margin:0 }
+.deck .failed { padding:.65rem; background:white; color:#aa2013; font-weight:bold }
+.deck small { font:600 .85rem "SFMono-Regular",Menlo,monospace; letter-spacing:.04em; white-space:pre-wrap; margin-top:.85rem }
+.disc { position:absolute; z-index:-1; width:95%; right:-37%; top:95%; translate:0 -50%; aspect-ratio:1; border-radius:50%; background:#090909; box-shadow:inset 2px 2px 4px #bbb,0 0 10px #000 }
+.disc::before,.disc::after,.disc i { content:""; position:absolute; inset:0; border-radius:50% }
+.disc::before { background:repeating-radial-gradient(circle,#fff2 0 .45px,transparent 1px 3px),repeating-radial-gradient(circle,transparent 0 53px,#000 54px 58px,#fff3 59px,transparent 60px) }
+.disc::after { background:conic-gradient(from 180deg,transparent 90deg,#ffefe33d 105deg,transparent 114deg,#ffefe37d 139deg,transparent 152deg) }
+.disc i { z-index:1; inset:32%; background:radial-gradient(circle,#111 0 4%,transparent 4.5% 16%,#c32a11 16.5%,transparent 17% 65%,#831508 65.5%,transparent 66%),linear-gradient(130deg,#ff391e,#d8280d) }
+.turning .disc i { animation:turn 1.8s linear infinite }
+@keyframes turn { to { transform:rotate(1turn) } }
+.drawn .disc { display:none }
+.drop { display:grid; grid-template-columns:auto 1fr; gap:0 1.15rem; align-items:center; align-content:center }
+.drop h1,.drop small { grid-column:1/-1 }
+.drop label { padding:.45rem 1.45rem; border-radius:.5rem; background:var(--red); font-size:1.28rem; font-weight:bold }
+.drop-hint { font-size:1.2rem }
+.drop input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+.drop input::file-selector-button { display:none }
+.drop:has(input:valid) .drop-hint { display:none }
+.drop input:valid { position:static; opacity:1; color:white; font:600 1rem/2rem Arial; height:2rem; overflow:hidden; text-overflow:ellipsis }
+.drop:has(input:valid) label { cursor:pointer }
+.drop:hover label { filter:brightness(1.12) }
+.drop:has(input:focus-visible) { outline:3px solid var(--mark); outline-offset:3px }
+fieldset,.console { display:grid; gap:1rem; grid-template-columns:repeat(3,1fr); margin:0; padding:0; border:0 }
+legend,fieldset span { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden }
+fieldset label { display:flex; align-items:center; gap:clamp(.6rem,2.5vw,2rem); padding:.75rem 1.4rem; border:2px solid; border-radius:.65rem; cursor:pointer; font-size:clamp(1.15rem,2vw,1.65rem); letter-spacing:-.04em }
+fieldset label:hover,fieldset label:has(:checked) { border-color:var(--mark) }
+fieldset label:has(:checked) { box-shadow:inset 0 0 0 1px var(--mark) }
+fieldset input { width:1.3rem; height:1.3rem; margin:0; accent-color:var(--mark) }
+fieldset i { width:2.2em; aspect-ratio:1; border-radius:50%; border:2px solid; background:radial-gradient(circle,currentColor 5%,var(--page) 6% 25%,transparent 26%),repeating-radial-gradient(circle,currentColor 0 2px,transparent 3px 4px) }
+fieldset .shellac { background:radial-gradient(circle,currentColor 5%,var(--page) 6% 25%,currentColor 26% 60%,var(--page) 61% 64%,currentColor 65%) }
+fieldset .tape { position:relative; width:2.7em; aspect-ratio:1.45; border-radius:.2em; background:linear-gradient(currentColor,currentColor) center 91%/65% 2px no-repeat }
+.tape::before,.tape::after { content:""; position:absolute; top:-.23em; left:-.12em; width:49%; aspect-ratio:1; border-radius:50%; border:2px solid; background:radial-gradient(circle,currentColor 12%,var(--page) 13% 30%,transparent 31% 55%,var(--page) 56%),repeating-conic-gradient(currentColor 0 40deg,var(--page) 40deg 120deg) }
+.tape::after { left:auto; right:-.12em }
+.console { grid-template-columns:1fr 1fr }
+.console section,details { border:1px solid var(--line); border-radius:.6rem; padding:1rem 1.3rem }
+.console section { display:flex; flex-direction:column; justify-content:space-between; gap:.6rem }
+.console h2 { margin:0; font-size:1.75rem; letter-spacing:-.045em }
+.console section > div { display:grid; grid-template-columns:32% 1fr; align-items:center; font-weight:bold }
+.segments div { display:flex; border:1px solid var(--line); border-radius:.4rem }
+.segments label { flex:1; position:relative }
+.segments input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer }
+.segments span { display:grid; place-items:center; min-height:2.35rem; font-size:.9rem; font-weight:500; text-align:center }
+.segments label+label { border-left:1px solid var(--line) }
+.segments label:first-child span { border-radius:.33rem 0 0 .33rem }
+.segments label:last-child span { border-radius:0 .33rem .33rem 0 }
+.segments label:hover span { background:var(--tint) }
+.segments :checked+span { color:white; background:var(--red); font-weight:bold }
+.segments :focus-visible+span { outline:3px solid var(--mark); outline-offset:3px }
+.check { display:flex; flex-direction:row-reverse; justify-content:space-between; align-items:center; cursor:pointer; font-weight:bold }
+.check input { appearance:none; cursor:pointer; width:2.85rem; height:1.6rem; border-radius:2rem; margin:0; background:var(--soft); padding:3px; flex:none }
+.check input::before { content:""; display:block; height:100%; aspect-ratio:1; border-radius:50%; background:white }
+.check input:checked { background:var(--red) }
+.check input:checked::before { margin-left:auto }
+summary { font-weight:bold; cursor:pointer; font-size:1.1rem }
+#order details[open]+.actions { grid-column:1/-1 }
+#order .actions { margin:0; justify-content:flex-end }
+.options { display:grid; grid-template-columns:1fr 1fr; gap:1.25rem; align-items:end; margin:1rem 0 }
+.options div > label { display:block; margin-bottom:.4rem; font-weight:bold }
+select,input:is([type=number],[type=text]) { width:100%; height:2.45rem; padding:0 .65rem; border:1px solid var(--line); border-radius:.4rem; background:var(--field); color:inherit; font:400 1rem Arial }
 select:hover, input:is([type=number], [type=text]):hover { border-color: var(--mark); }
 ::placeholder { color: var(--soft); opacity: 1; }
 
-button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.9rem; padding: 0 1.5rem; border: 0; border-radius: 99rem; background: var(--blue); color: #fff; font: inherit; font-weight: 650; text-decoration: none; cursor: pointer; }
+button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.9rem; padding: 0 1.5rem; border: 0; border-radius: .5rem; background: var(--red); color: #fff; font: inherit; font-weight: 650; text-decoration: none; cursor: pointer; }
 button:hover, .button:hover { filter: brightness(1.12); }
 button:disabled { opacity: .5; cursor: default; }
-.main { min-width: 14rem; min-height: 3.4rem; font-size: 1.125rem; }
+.main { min-width: 14rem; min-height: 3.7rem; font-size: 1.125rem; }
 .deck .button { background: #fff; color: #12142b; }
 .plain { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .plain:hover { filter: none; background: var(--tint); }
@@ -602,10 +643,10 @@ figcaption [class]::before { content: ""; display: inline-block; width: .7rem; h
 figcaption .before::before { background: var(--coral); }
 
 .player { width: 100%; margin: 1.5rem 0; }
-.versions { display: flex; width: fit-content; max-width: 100%; margin-bottom: .75rem; padding: .25rem; border-radius: 99rem; background: #ffffff26; }
+.versions { display: flex; width: fit-content; max-width: 100%; margin-bottom: .75rem; padding: .25rem; border-radius: .5rem; background: #ffffff26; }
 .versions label { position: relative; cursor: pointer; }
 .versions input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.versions span { display: flex; align-items: center; min-height: 2.75rem; padding: 0 clamp(.5rem, 3vw, 1.4rem); border-radius: 99rem; font-weight: 650; }
+.versions span { display: flex; align-items: center; min-height: 2.75rem; padding: 0 clamp(.5rem, 3vw, 1.4rem); border-radius: .5rem; font-weight: 650; }
 .versions label:hover span { background: #ffffff1f; }
 .versions :checked + span { background: #fff; color: #12142b; }
 .versions :focus-visible + span { outline: 3px solid #fff; outline-offset: 3px; }
@@ -628,23 +669,40 @@ td a { color: var(--mark); white-space: nowrap; }
 
 /* The browser sends the file by itself and writes how far it is into `data-uploading`. */
 #dreyri { position: relative; }
-#dreyri[data-uploading] :is(fieldset, details, .main, .drop > :not(.disc)) { display: none; }
+#dreyri[data-uploading] :is(.console, fieldset, details, .main, .drop > :not(.disc)) { display: none; }
 #dreyri[data-uploading] .disc i { animation: turn 1.8s linear infinite; }
 #dreyri[data-uploading]::after { content: "Uploading\A" attr(data-uploading) "%"; position: absolute; top: 4.5rem; left: 3.75rem; padding-top: 2.5rem; white-space: pre; color: #fff; font-size: clamp(2rem, 5.5vw, 3.25rem); font-weight: 750; line-height: 1.15; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
-#dreyri[data-failed]:not([data-uploading])::after, #dreyri:not([data-online])::before { position: fixed; z-index: 9; left: 50%; bottom: 1.5rem; translate: -50%; width: max-content; max-width: 90vw; padding: .8rem 1.4rem; border-radius: 99rem; background: var(--ink); color: var(--page); font-weight: 600; }
+#dreyri[data-failed]:not([data-uploading])::after, #dreyri:not([data-online])::before { position: fixed; z-index: 9; left: 50%; bottom: 1.5rem; translate: -50%; width: max-content; max-width: 90vw; padding: .8rem 1.4rem; border-radius: .5rem; background: var(--ink); color: var(--page); font-weight: 600; }
 #dreyri[data-failed]:not([data-uploading])::after { content: "That could not be sent. Try again."; }
 #dreyri:not([data-online])::before { content: "Connection lost, trying again"; opacity: 0; animation: late 0s 3s forwards; }
 @keyframes late { to { opacity: 1; } }
 
-@media (max-width: 44rem) {
-  #dreyri { padding-inline: 1rem; }
-  .deck { min-height: 27rem; padding: 1.5rem; }
-  .deck .disc { top: -6.5rem; right: -6.5rem; width: 19rem; margin: 0; }
-  .drawn { min-height: 0; }
-  .deck.drop input { margin-left: -1.5rem; padding-left: 1.5rem; }
-  fieldset, .options { grid-template-columns: 1fr; }
-  .main { width: 100%; }
-  #dreyri[data-uploading]::after { left: 2.5rem; padding-top: 18rem; }
+@media (max-width:62rem) {
+  .console section > div { grid-template-columns:1fr; gap:.3rem }
+  .console section { padding:1rem }
+  fieldset label { padding:.7rem; gap:.7rem }
+}
+@media (max-width:46rem) {
+  #dreyri { padding-inline:1rem }
+  header { margin-bottom:.8rem }
+  #order,.console,.options { grid-template-columns:1fr; gap:.8rem }
+  .deck { padding:1.25rem; min-height:15rem; justify-content:flex-end }
+  .disc { width:22rem; top:0; right:-13rem; opacity:.75 }
+  .drop { column-gap:.7rem }
+  .drop-hint { font-size:1rem }
+  .drop small { font-size:.72rem; white-space:normal; word-spacing:.25em }
+  fieldset { gap:.5rem }
+  fieldset label { flex-direction:column; gap:.3rem; padding:.65rem .15rem; font-size:1rem; position:relative }
+  fieldset input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; z-index:1 }
+  fieldset label:has(:checked) { background:var(--tint); color:var(--mark) }
+  fieldset label:focus-within { outline:2px solid var(--mark); outline-offset:2px }
+  .main { width:100% }
+  th,td { padding-left:.4rem; font-size:.87rem }
+  #dreyri[data-uploading]::after { left:2.5rem }
+}
+@media (max-width:22rem) {
+  .drop label { font-size:1rem; padding:.65rem .8rem }
+  .drop-hint { font-size:.9rem }
 }
 @media (prefers-reduced-motion: reduce) { .disc i { animation: none !important; } progress::-webkit-progress-value { transition: none; } }
 "#
