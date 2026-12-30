@@ -179,6 +179,62 @@ def aac_encoders(folder, fixtures, pool):
     )
 
 
+def compacted(data, bits):
+    """An M4A file with the rare compact table of lengths. What it saves becomes free space, so nothing moves."""
+    at = data.index(b"stsz") - 4
+    size, count = int.from_bytes(data[at : at + 4], "big"), int.from_bytes(data[at + 16 : at + 20], "big")
+    lengths = [int.from_bytes(data[at + 20 + 4 * i : at + 24 + 4 * i], "big") for i in range(count)]
+    assert data[at + 12 : at + 16] == bytes(4) and size == 20 + 4 * count
+    if max(lengths) >= 1 << bits:
+        return None
+    if bits == 4:
+        lengths += [0] * (count % 2)
+        table = bytes(a << 4 | b for a, b in zip(lengths[::2], lengths[1::2]))
+    else:
+        table = b"".join(n.to_bytes(bits // 8, "big") for n in lengths)
+    box = (20 + len(table)).to_bytes(4, "big") + b"stz2" + bytes(7) + bytes([bits]) + count.to_bytes(4, "big") + table
+    left = size - len(box)
+    assert left >= 8
+    return data[:at] + box + left.to_bytes(4, "big") + b"free" + bytes(left - 8) + data[at + size :]
+
+
+def listed(data):
+    """An M4A file whose blocks are all of one length, with that length listed for each. The sound must come first."""
+    at = data.index(b"stsz") - 4
+    assert data.index(b"mdat") < data.index(b"moov") and data[at + 12 : at + 16] != bytes(4)
+    more = data[at + 12 : at + 16] * int.from_bytes(data[at + 16 : at + 20], "big")
+    out = bytearray(data[: at + 12] + bytes(4) + data[at + 16 : at + 20] + more + data[at + 20 :])
+    for name in (b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsz"):
+        size = out.index(name) - 4
+        out[size : size + 4] = (int.from_bytes(out[size : size + 4], "big") + len(more)).to_bytes(4, "big")
+    return bytes(out)
+
+
+def compact_tables(folder, pool):
+    """M4A files with compact tables of lengths: the same samples as with the usual table, and FFmpeg reads them too."""
+    silence = ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", 3, "-c:a", "aac", "-fflags", "+bitexact", "-flags:a", "+bitexact"]
+    assert run("ffmpeg", "-v", "error", "-y", *silence, folder / "silence.m4a").returncode == 0
+    (folder / "silence.m4a").write_bytes(listed((folder / "silence.m4a").read_bytes()))
+    files, usual, kinds = [], [], set()
+    for file in [folder / "silence.m4a"] + sorted(folder.glob("[al]-*.m4a")):
+        for bits in (4, 8, 16):
+            data = compacted(file.read_bytes(), bits)
+            if data:
+                files.append(folder / f"compact-{bits}-{file.name}")
+                files[-1].write_bytes(data)
+                usual.append(file)
+                kinds.add(bits)
+    assert kinds == {4, 8, 16}, kinds
+    ours([folder / "silence.m4a"])
+    facts = ours(files)
+    for file, plain, fact, want in zip(files, usual, facts, pool.map(ffmpeg, files)):
+        got = file.with_suffix(".raw").read_bytes()
+        assert fact[3] == "0" and len(got) > 0 and got == plain.with_suffix(".raw").read_bytes(), (file.name, fact)
+        n = min(len(want), len(got) // 4)
+        assert n > 0 and np.abs(floats(got)[:n] - want[:n]).max() < 1e-5, file.name
+    print(f"ok  {len(files)} M4A files with compact tables of 4, 8 and 16 bits sound the same")
+
+
 def unusual_aac(folder, pool):
     """Random files with rare features. FFmpeg gives pulses on a zero the wrong sign, so faad judges those."""
     cases = [
@@ -228,6 +284,7 @@ def damaged(folder, pool):
             folder / f"{name}.m4a",
         )
         seeds += 4 * [(folder / f"{name}.m4a").read_bytes()]
+        seeds += [compacted(seeds[-1], 16)]
 
     def many(which):
         chance = random.Random(which)
@@ -268,6 +325,7 @@ def main():
         encoders(folder, Path(sys.argv[1]), pool)
         unusual(folder, pool)
         aac_encoders(folder, Path(sys.argv[1]), pool)
+        compact_tables(folder, pool)
         unusual_aac(folder, pool)
         damaged(folder, pool)
 

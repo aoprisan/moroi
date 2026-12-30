@@ -200,6 +200,43 @@ test "an empty filling that gives its length twice" {
 /// The place of a box's name in the file.
 priv fn place_of(data: [u8], name: [u8]) -> u64 { std.bytes.find(data, 0, data.len(), name) }
 
+/// The same file with a compact table of lengths, in the place of the usual one.
+priv fn compacted(move data: Vec<u8>, bits: u64) -> Vec<u8> {
+    let at = place_of(data, b"stsz")
+    for i in 0u64..4 { data[at + i] = b"stz2"[i] }
+    data[at + 11] = bits.to_u8()
+    for i in 0..std.bytes.load_u32_be(data, at + 12).to_u64() {
+        let size = std.bytes.load_u32_be(data, at + 16 + 4 * i)
+        assert size < (1u32 << bits.to_u32())
+        if bits == 16 { data[at + 16 + 2 * i] = (size >> 8).to_u8() }
+        data[at + 16 + i * bits / 8 + bits / 16] = size.to_u8()
+    }
+    data
+}
+
+test "a compact table of lengths gives the same sound" {
+    let data = bytes_of(MEMO)?
+    let small = compacted(data.clone(), 16)
+    assert decode(small, PLENTY_OF_AAC)?.samples == decode(data, PLENTY_OF_AAC)?.samples
+    for i in 0..small.len() / 7 { assert is_sane_sound(small[..7 * i]) }
+    // A length of entries that doesn't exist.
+    small[place_of(small, b"stz2") + 11] = 12
+    assert (try decode(small, PLENTY_OF_AAC)) is .Err(.NoAudio)
+}
+
+test "compact lengths of 4, 8 and 16 bits" {
+    // The count is higher than there is room for.
+    for (bits, want) in [(4u8, [1u64, 2, 0, 15, 15, 4]), (8, [0x12, 0x0f, 0xf4, 0, 0, 0]), (16, [0x120f, 0, 0, 0, 0, 0])] {
+        let data: Vec<u8> = []
+        data.push_bytes(b"\x00\x00\x00\x17stz2\x00\x00\x00\x00\x00\x00\x00")
+        data.push_byte(bits)
+        data.push_bytes(b"\x00\x00\xff\xff\x12\x0f\xf4")
+        let s = sizes_of(data, Span { from: 0, to: data.len() }) ?? { assert false; return }
+        assert s.count == 24 / bits.to_u64()
+        for i in 0..s.count { assert size_at(s, data, i) == want[i] }
+    }
+}
+
 test "copy protection and missing parts are said" {
     let data = bytes_of(MEMO)?
     let at = place_of(data, b"mp4a")
@@ -208,6 +245,24 @@ test "copy protection and missing parts are said" {
     data = bytes_of(MEMO)?
     data[place_of(data, b"moov")] = 0
     assert (try decode(data, PLENTY_OF_AAC)) is .Err(.NoAudio)
+}
+
+test "an ALAC block louder than its depth allows is damaged" {
+    // One moment in stereo: a head, how the channels are mixed, no prediction, and the two numbers as they are.
+    for (mix, fine) in [(0u32, true), (0x80, false)] {
+        let out: Vec<u8> = Vec.filled(40, 0)
+        let at: u64 = 0
+        for (v, bits) in [(1u32, 3u64), (0, 16), (1, 1), (0, 2), (0, 1), (1, 32), (0, 8), (mix, 8), (0, 32), (0x1ff, 9), (20, 17), (0x1ff, 9), (2000, 17)] {
+            for i in 0..bits {
+                if ((v >> (bits - 1 - i).to_u32()) & 1) != 0 { out[at / 8] = out[at / 8] | (128u8 >> (at % 8).to_u8()) }
+                at += 1
+            }
+        }
+        let d = AlacDecoder.new(AlacConfig { rate: 44100, channels: 2, length: 4096, depth: 16, speed: 40, start: 10, widest: 14 })
+        let pcm: Vec<f32> = []
+        assert d.block(out, mut pcm) == fine
+        assert pcm == (if fine { [10.0f32 / 32768.0, 1000.0 / 32768.0] } else { [0.0f32, 0.0] })
+    }
 }
 
 priv fn is_sane_sound(data: [u8]) -> bool {
