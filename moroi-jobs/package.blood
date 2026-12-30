@@ -1,7 +1,7 @@
 /// Restorations as jobs in a folder, each in a process of its own. For the page and the terminal version.
 Package {
     name: "moroi_jobs"
-    version: "0.8.0"
+    version: "0.9.0"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
