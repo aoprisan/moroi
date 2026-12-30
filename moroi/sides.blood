@@ -1,0 +1,256 @@
+/// Makes one channel of two, for recordings that were mono: 78s, early LPs and mono tapes.
+///
+/// A stereo cartridge plays a mono groove with two coils, one for each wall. Both give the same music, but each wall
+/// has its own dirt and wear. In the mean of the two the music stays as it is, and noise that differs between them
+/// drops by up to 3 dB. That works only while both are in step and equally loud. A tilted tape head delays one track by
+/// up to half a millisecond, which would cost treble, so the delay is measured and taken back first.
+///
+/// The delay is where the phases of the cross-spectrum fit best, with each frequency counting by its coherence
+/// (Knapp and Carter, 1976).
+namespace moroi
+
+/// What to make of the two channels.
+@derive(Copy, Eq, Show)
+pub enum Sides {
+    /// Leave them as they are.
+    Both
+    /// Both hold the same music: take the mean.
+    Mono
+    /// Take only this one, for both.
+    Left
+    Right
+}
+
+/// Finds a choice by name: `both`, `mono`, `left` or `right`.
+pub fn Sides.named(name: str) -> Option<Sides> {
+    if name == "both" { return .Some(.Both) }
+    if name == "mono" { return .Some(.Mono) }
+    if name == "left" { return .Some(.Left) }
+    if name == "right" { return .Some(.Right) }
+    .None
+}
+
+/// How the two channels became one.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Merge {
+    /// What each channel is multiplied by before the mean. 0 leaves it out, and a negative one turns it over.
+    pub left: f64
+    pub right: f64
+    /// How much later the right channel was, in frames.
+    pub delay: f64
+}
+
+/// How alike two channels are.
+@derive(Copy, Eq, Show)
+pub struct Likeness {
+    /// How much later the right channel is, in frames.
+    pub delay: f64
+    /// Whether one of them is upside down, as with swapped wires.
+    pub flipped: bool
+    /// How much louder the right one is, in dB.
+    pub balance_db: f64
+    /// What differs once that is put right, against what is the same, between 200 Hz and 5 kHz.
+    pub difference_db: f64
+}
+
+/// The longest delay that is looked for, in seconds.
+priv const LATEST_S: f64 = 0.001
+/// A channel that is this much weaker, in dB, adds more noise than it removes.
+priv const WEAK_SIDE_DB: f64 = 12.0
+/// Channels that differ more than this don't hold the same music, so there is nothing to put in step.
+priv const UNLIKE_DB: f64 = -5.0
+/// Below this difference both channels are one recording with noise.
+priv const ALIKE_DB: f64 = -20.0
+/// Below this one they are copies, and a mean gains nothing.
+priv const COPY_DB: f64 = -60.0
+
+/// The spectra of both channels, summed over the recording.
+priv struct CrossSpectrum { size: u64, left: Vec<f64>, right: Vec<f64>, re: Vec<f64>, im: Vec<f64>, count: u64 }
+
+/// Compares the channels of a recording. `.None` when it is too short or one of them is silent.
+pub fn compare_sides(left: [f32], right: [f32], rate: SampleRate) -> Option<Likeness> {
+    let r: u32 = rate
+    let x = cross_spectrum(left, right, rate) ?? { return .None }
+    let bin = r.to_f64() / x.size.to_f64()
+    let from = std.f64.ceil(200.0 / bin).to_u64()
+    let to = std.num.min(std.f64.ceil(5_000.0 / bin).to_u64(), x.size / 2)
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for k in from..to { a += x.left[k]; b += x.right[k] }
+    if !(a > 0.0 && b > 0.0) { return .None }
+
+    let weights = phase_weights(x, rate)
+    let most = LATEST_S * r.to_f64()
+    let best = 0.0
+    let fit = phase_fit(x, weights, 0.0)
+    // Right away, as most recordings are in step and one tone fits many delays equally well.
+    let d = -most
+    while d <= most {
+        let now = phase_fit(x, weights, d)
+        if now.abs() > fit.abs() * 1.0001 { fit = now; best = d }
+        d += 0.25
+    }
+    let step: f64 = 0.125
+    while step > 0.0005 {
+        for near in [best - step, best + step] {
+            let now = phase_fit(x, weights, near)
+            if now.abs() > fit.abs() { fit = now; best = near }
+        }
+        step = step / 2.0
+    }
+
+    let same: f64 = 0.0
+    for k in from..to {
+        let turn = std.f64.TAU * k.to_f64() * best / x.size.to_f64()
+        same += x.re[k] * std.f64.cos(turn) - x.im[k] * std.f64.sin(turn)
+    }
+    let alike = std.f64.min(same.abs() / std.f64.sqrt(a * b), 1.0)
+    .Some(Likeness { delay: best, flipped: same < 0.0, balance_db: power_db(b / a), difference_db: power_db((1.0 - alike) / (1.0 + alike)) })
+}
+
+/// Whether both channels of an interleaved recording hold the same music with noise of their own, so that `Sides.Mono` would help.
+pub fn seems_mono(x: [f32], sample_rate: u32) -> bool {
+    let rate = SampleRate.check(sample_rate) ?? { return false }
+    let l = compare_sides(take_side(x, 0), take_side(x, 1), rate) ?? { return false }
+    l.difference_db <= ALIKE_DB && l.difference_db > COPY_DB && l.balance_db.abs() < WEAK_SIDE_DB
+}
+
+/// How to make one channel of `left` and `right`. `.None` to leave both.
+priv fn plan_merge(left: [f32], right: [f32], rate: SampleRate, how: Sides) -> Option<Merge> {
+    let only_left = Merge { left: 1.0, right: 0.0, delay: 0.0 }
+    let only_right = Merge { left: 0.0, right: 1.0, delay: 0.0 }
+    match how {
+        .Both => .None
+        .Left => .Some(only_left)
+        .Right => .Some(only_right)
+        .Mono => {
+            let (a, b) = (sum_power(left), sum_power(right))
+            // A mono recording on one side of a stereo file. The mean with nothing would be half as loud.
+            if power_db(b + 1.0e-12) < power_db(a + 1.0e-12) - WEAK_SIDE_DB { return .Some(only_left) }
+            if power_db(a + 1.0e-12) < power_db(b + 1.0e-12) - WEAK_SIDE_DB { return .Some(only_right) }
+            let plain = Merge { left: 1.0, right: 1.0, delay: 0.0 }
+            let l = compare_sides(left, right, rate) ?? { return .Some(plain) }
+            if l.difference_db > UNLIKE_DB || l.balance_db.abs() > WEAK_SIDE_DB { return .Some(plain) }
+            let k = std.f64.sqrt(std.f64.sqrt(db_power(l.balance_db)))
+            .Some(Merge { left: k, right: if l.flipped { -1.0 / k } else { 1.0 / k }, delay: l.delay })
+        }
+    }
+}
+
+/// Both channels as they go into the mean, or the only one twice.
+priv fn matched_sides(left: [f32], right: [f32], m: Merge) -> (Vec<f32>, Vec<f32>) {
+    if m.right == 0.0 { return (left.to_vec(), left.to_vec()) }
+    if m.left == 0.0 { return (right.to_vec(), right.to_vec()) }
+    let a: Vec<f32> = Vec.with_capacity(left.len())
+    for v in left { a.push((v.to_f64() * m.left).to_f32()) }
+    let b = earlier(right, m.delay)
+    for v in mut b { v = (v.to_f64() * m.right).to_f32() }
+    (move a, move b)
+}
+
+priv fn merge_sides(left: [f32], right: [f32], m: Merge) -> Vec<f32> {
+    let (a, b) = matched_sides(left, right, m)
+    for i in 0..a.len() { a[i] = 0.5 * (a[i] + b[i]) }
+    a
+}
+
+priv fn sum_power(x: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    for v in x { sum += v.to_f64() * v.to_f64() }
+    if x.len() == 0 { 0.0 } else { sum / x.len().to_f64() }
+}
+
+/// Reach of the filter that shifts by a part of a frame.
+priv const SHIFT_REACH: u64 = 32
+
+/// `x` moved `by` frames towards its start, with silence around it.
+priv fn earlier(x: [f32], by: f64) -> Vec<f32> {
+    if by.abs() < 0.002 || !std.f64.is_finite(by) || by.abs() > 1.0e6 { return x.to_vec() }
+    let whole = std.f64.floor(by)
+    let part = by - whole
+    let taps: Vec<f64> = []
+    let sum: f64 = 0.0
+    for k in 0..2 * SHIFT_REACH {
+        // This tap takes the frame `k - SHIFT_REACH + 1` away.
+        let t = k.to_f64() - SHIFT_REACH.to_f64() + 1.0 - part
+        let u = std.f64.PI * t / SHIFT_REACH.to_f64()
+        let window = if t.abs() >= SHIFT_REACH.to_f64() { 0.0 } else { 0.42 + 0.5 * std.f64.cos(u) + 0.08 * std.f64.cos(2.0 * u) }
+        let tap = window * (if t.abs() < 1.0e-9 { 1.0 } else { std.f64.sin(std.f64.PI * t) / (std.f64.PI * t) })
+        taps.push(tap)
+        sum += tap
+    }
+    let start = whole.to_i64() - SHIFT_REACH.to_i64() + 1
+    let out: Vec<f32> = Vec.with_capacity(x.len())
+    for i in 0..x.len() {
+        let acc: f64 = 0.0
+        for k in 0..taps.len() {
+            let at = i.to_i64() + start + k.to_i64()
+            if at >= 0 && at < x.len().to_i64() { acc += taps[k] * x[at.to_u64()].to_f64() }
+        }
+        out.push((acc / sum).to_f32())
+    }
+    out
+}
+
+/// Both channels go through one transform, as the parts of a complex signal.
+priv fn cross_spectrum(left: [f32], right: [f32], rate: SampleRate) -> Option<CrossSpectrum> {
+    let r: u32 = rate
+    let n: u64 = 512
+    while n * 12 < r.to_u64() { n = n * 2 }
+    let frames = std.num.min(left.len(), right.len())
+    if frames < n { return .None }
+    let win = audio.hann_window(n)
+    let half = n / 2
+    let out = CrossSpectrum { size: n, left: Vec.filled(half, 0.0), right: Vec.filled(half, 0.0), re: Vec.filled(half, 0.0), im: Vec.filled(half, 0.0), count: 0 }
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let at: u64 = 0
+    while at + n <= frames {
+        for i in 0..n { re[i] = left[at + i] * win[i]; im[i] = right[at + i] * win[i] }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for k in 1..half {
+            let (a, b, c, d) = (re[k].to_f64(), im[k].to_f64(), re[n - k].to_f64(), im[n - k].to_f64())
+            let (lr, li, rr, ri) = (0.5 * (a + c), 0.5 * (b - d), 0.5 * (b + d), 0.5 * (c - a))
+            out.left[k] = out.left[k] + lr * lr + li * li
+            out.right[k] = out.right[k] + rr * rr + ri * ri
+            // Right times the conjugate of left.
+            out.re[k] = out.re[k] + rr * lr + ri * li
+            out.im[k] = out.im[k] + ri * lr - rr * li
+        }
+        out.count += 1
+        at += n / 2
+    }
+    .Some(out)
+}
+
+/// How much the phase of each frequency can be trusted, over the size of its cross-spectrum. 0 below 50 Hz, where there is rumble
+/// and hum, and above 16 kHz.
+priv fn phase_weights(x: CrossSpectrum, rate: SampleRate) -> Vec<f64> {
+    let r: u32 = rate
+    let bin = r.to_f64() / x.size.to_f64()
+    let top = std.f64.min(16_000.0, 0.45 * r.to_f64())
+    // What the coherence of noise comes to with this few spectra.
+    let chance = std.f64.min(4.0 / x.count.to_f64(), 1.0)
+    let out: Vec<f64> = Vec.with_capacity(x.size / 2)
+    for k in 0..x.size / 2 {
+        let hz = k.to_f64() * bin
+        let both = x.left[k] * x.right[k]
+        let cross = x.re[k] * x.re[k] + x.im[k] * x.im[k]
+        let trust = if both > 1.0e-30 { std.f64.min(cross / both, 1.0) - chance } else { 0.0 }
+        out.push(if hz < 50.0 || hz > top || !(trust > 0.0) { 0.0 } else { std.f64.min(trust / (1.0 - trust), 100.0) / std.f64.sqrt(cross) })
+    }
+    out
+}
+
+/// How well all phases fit a right channel that is `d` frames late. Negative when it is upside down.
+priv fn phase_fit(x: CrossSpectrum, weights: Vec<f64>, d: f64) -> f64 {
+    let turn = std.f64.TAU * d / x.size.to_f64()
+    let sum: f64 = 0.0
+    for k in 1..weights.len() {
+        if weights[k] > 0.0 {
+            let a = turn * k.to_f64()
+            sum += weights[k] * (x.re[k] * std.f64.cos(a) - x.im[k] * std.f64.sin(a))
+        }
+    }
+    sum
+}

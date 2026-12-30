@@ -117,6 +117,7 @@ test "bad requests are refused and leave nothing behind" {
                 (moroi_jobs.Order { denoise: .Some(41.0), ..fx_order(10) }, 422, "denoise")
                 (moroi_jobs.Order { reference: .Some(1.0), ..fx_order(10) }, 422, "reference")
                 (moroi_jobs.Order { speed: .Some("quick"), ..fx_order(10) }, 422, "speed")
+                (moroi_jobs.Order { channels: .Some("middle"), ..fx_order(10) }, 422, "channels")
                 (moroi_jobs.Order { name: std.text.repeat("x", 300), ..fx_order(10) }, 422, "name")
                 (fx_order(0), 422, "empty")
                 (fx_order(100_001), 413, "too_large")

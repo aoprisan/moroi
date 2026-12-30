@@ -195,14 +195,37 @@ test "the volume is full or a loudness" {
     assert rise_text(.Some(Rise { raised_db: 8.76, held_db: 2.0 })) == ", then turned it up by 8.8 dB, holding back peaks by up to 2.0 dB"
 }
 
+test "the channels are chosen by name, and what became of them is told" {
+    assert sides_of(.None)? is .Both && sides_of(.Some(""))? is .Both && sides_of(.Some("mono"))? is .Mono && sides_of(.Some("right"))? is .Right
+    for bad in ["Mono", "both ", "2"] { assert (try sides_of(.Some(bad.clone()))).is_err() }
+    let x: Vec<f32> = []
+    let st: u64 = 9
+    for i in 0..48_000u64 {
+        let v = (0.3 * std.f64.sin(0.05 * i.to_f64()) + 0.1 * std.f64.sin(0.31 * i.to_f64())).to_f32()
+        x.push(v + (audio.rng_u01(mut st) - 0.5) * 0.01)
+        x.push(-(v + (audio.rng_u01(mut st) - 0.5) * 0.01))
+    }
+    let t = Track { sample_rate: 48_000, stereo: true, samples: move x }
+    assert sounds_mono(t)
+    let s = moroi.Settings { sides: .Mono, ..moroi.Settings.vinyl() }
+    let (after, did) = restore_track("x", t, s, { _ => () })?
+    assert repairs_text(did, s).contains(", made it mono (one channel was upside down), ") && !sounds_mono(after)
+    assert after.stereo && after.samples.len() == t.samples.len()
+    assert removed_track(t, after, s, did)? is .Some(_)
+    let one = Track { sample_rate: 48_000, stereo: false, samples: after.samples.clone() }
+    let (_, again) = restore_track("x", one, s, { _ => () })?
+    assert repairs_text(again, s).contains(", which was mono already")
+}
+
 test "advice names what was not asked for" {
     let hiss: Vec<f32> = Vec.with_capacity(96_000)
     let st: u64 = 5
     for _ in 0..96_000 { hiss.push((audio.rng_u01(mut st) - 0.5) * 0.02) }
     let r = grade_track("x", Track { sample_rate: 44_100, stereo: false, samples: move hiss })?
     let s = moroi.Settings.vinyl()
-    let both = advice("a b.wav", r, s, 3)
-    assert both.contains("--denoise 12") && both.contains("3 tracks: moroi split \"a b.wav\" FOLDER")
+    let both = advice("a b.wav", r, s, 3, true)
+    assert both.contains("--denoise 12") && both.contains("--channels mono") && both.contains("3 tracks: moroi split \"a b.wav\" FOLDER")
     s.denoise = moroi.Reduction.check(12.0)
-    assert advice("a.wav", r, s, 1) == "" && advice("a.wav", r, s, 0) == ""
+    s.sides = .Left
+    assert advice("a.wav", r, s, 1, true) == "" && advice("a.wav", r, s, 0, false) == ""
 }

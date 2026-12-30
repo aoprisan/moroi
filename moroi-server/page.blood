@@ -212,6 +212,7 @@ priv fn choices_of(input: dreyri.Input) -> moroi_jobs.Choices {
         tracks: input.get("tracks")
         volume: input.get("volume")
         speed: input.get("speed").trim().clone()
+        channels: input.get("channels")
     }
 }
 
@@ -283,12 +284,15 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
         }
         v.leaf("p", [("class", "soft")], "You get each track as a file, and the whole side too. The number from the sleeve helps when the silences are short.")
         // It would close at the next update otherwise, and hide what was refused.
-        let more = c.format != "flac" || c.curve != "" || c.undo || c.reference != "" || c.speed != ""
+        let more = c.format != "flac" || c.curve != "" || c.undo || c.reference != "" || c.speed != "" || c.channels != ""
         v.el("details", mark(more, "open", [])) { mut v =>
             v.leaf("summary", [], "More options")
             v.el("div", [("class", "options")]) { mut v =>
                 option(mut v, "format", "Save as") { mut v =>
                     pick(mut v, "format", c.format, moroi_jobs.formats())
+                }
+                option(mut v, "channels", "Channels") { mut v =>
+                    pick(mut v, "channels", c.channels, moroi_jobs.channel_ways())
                 }
                 option(mut v, "curve", "Playback curve") { mut v =>
                     v.el("select", [("id", "curve"), ("name", "curve")]) { mut v =>
@@ -309,6 +313,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     v.leaf("span", [], "Undo a wrong RIAA curve first")
                 }
             }
+            v.leaf("p", [("class", "soft")], "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has.")
             v.leaf("p", [("class", "soft"), ("id", "about-speed")], "Speed and pitch change together, for a tape or record that was played too fast or too slow. −1.5 is 1.5 percent slower, 33:45 is for a 45 that was recorded at 33, and 446:440 is for an A that sounds at 446 Hz.")
         }
         v.el("div", [("class", "actions")]) { mut v =>
@@ -368,7 +373,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     }
                     if moroi_jobs.louder_text(o) != "" { v.leaf("p", [("class", "hint"), ("id", "louder")], moroi_jobs.louder_text(o)) }
                     if moroi_jobs.speed_text(m.order) != "" { v.leaf("p", [("class", "hint"), ("id", "respeeded")], moroi_jobs.speed_text(m.order)) }
-                    if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
+                    if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. ${moroi_jobs.removed_text(m.order)}") }
                     v.leaf("p", [("id", "summary")], "${moroi_jobs.asked(m.order)}${moroi_jobs.sentence(o.summary)}")
                     if m.order is .Some(asked_for) {
                         for a in moroi_jobs.advice(o, asked_for) {

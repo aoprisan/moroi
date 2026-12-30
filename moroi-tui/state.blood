@@ -115,11 +115,12 @@ pub const DECLIP: u64 = 5
 pub const DROPOUTS: u64 = 6
 pub const TRACKS: u64 = 7
 pub const FORMAT: u64 = 8
-pub const CURVE: u64 = 9
-pub const TONE: u64 = 10
-pub const SPEED: u64 = 11
-pub const UNDO: u64 = 12
-pub const GO: u64 = 13
+pub const CHANNELS: u64 = 9
+pub const CURVE: u64 = 10
+pub const TONE: u64 = 11
+pub const SPEED: u64 = 12
+pub const UNDO: u64 = 13
+pub const GO: u64 = 14
 
 priv const KEY_SPACE: u32 = 32
 
@@ -317,6 +318,7 @@ pub fn choices_at(s: State, line: u64) -> Vec<(str, str)> {
         n if n == CLICKS => all = moroi_jobs.strengths()
         n if n == HISS => all = moroi_jobs.hiss_levels()
         n if n == VOLUME => all = moroi_jobs.volumes()
+        n if n == CHANNELS => all = moroi_jobs.channel_ways()
         n if n == TRACKS => all = moroi_jobs.splits()
         n if n == FORMAT => all = moroi_jobs.formats()
         _ => for c in moroi_jobs.curve_names() { all.push((c.name.clone(), c.label.clone())) }
@@ -334,6 +336,7 @@ pub fn value_at(s: State, line: u64) -> str {
         n if n == CLICKS => s.choices.clicks.clone()
         n if n == HISS => s.choices.denoise.clone()
         n if n == VOLUME => s.choices.volume.clone()
+        n if n == CHANNELS => s.choices.channels.clone()
         n if n == TRACKS => s.choices.tracks.clone()
         n if n == FORMAT => s.choices.format.clone()
         _ => s.choices.curve.clone()
@@ -346,6 +349,7 @@ priv fn set_at(mut s: State, line: u64, value: str) {
         n if n == CLICKS => s.choices.clicks = value.clone()
         n if n == HISS => s.choices.denoise = value.clone()
         n if n == VOLUME => s.choices.volume = value.clone()
+        n if n == CHANNELS => s.choices.channels = value.clone()
         n if n == TRACKS => s.choices.tracks = value.clone()
         n if n == FORMAT => s.choices.format = value.clone()
         _ => s.choices.curve = value.clone()
@@ -474,7 +478,7 @@ pub fn seek(mut s: State, to: f64) {
 }
 
 /// The key that follows a piece of advice, and its name.
-pub fn advice_key(extra: moroi_jobs.Extra) -> (u32, str) { match extra { .Peaks => (112, "P"), .Hiss => (104, "H"), .Tracks => (116, "T") } }
+pub fn advice_key(extra: moroi_jobs.Extra) -> (u32, str) { match extra { .Peaks => (112, "P"), .Hiss => (104, "H"), .Mono => (109, "M"), .Tracks => (116, "T") } }
 
 /// The advice on the screen that a key follows.
 priv fn extra_of(s: State, code: u32) -> Option<moroi_jobs.Extra> {

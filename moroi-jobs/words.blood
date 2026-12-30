@@ -25,10 +25,11 @@ pub struct Choices {
     pub tracks: str
     pub volume: str = ""
     pub speed: str = ""
+    pub channels: str = ""
 }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "", speed: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "", speed: "", channels: "" } }
 }
 
 /// The choices that led to an order.
@@ -46,6 +47,7 @@ pub fn choices_from(o: Order) -> Choices {
         tracks: if o.tracks is .Some(n) { "$n" } else { "" }
         volume: if o.volume is .Some(how) { how.clone() } else { "" }
         speed: if o.speed is .Some(by) { by.clone() } else { "" }
+        channels: if o.channels is .Some(how) { how.clone() } else { "" }
     }
 }
 
@@ -65,6 +67,7 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
         volume: if c.volume == "" { .None } else { .Some(c.volume.clone()) }
         speed: if c.speed == "" { .None } else { .Some(c.speed.clone()) }
+        channels: if c.channels == "" { .None } else { .Some(c.channels.clone()) }
     }
     let _ = settings_for(order)?
     order
@@ -91,8 +94,16 @@ pub fn hiss_levels() -> Vec<(str, str)> { [("", "Leave it"), ("6", "Gentle, up t
 
 pub fn volumes() -> Vec<(str, str)> { [("", "Leave it"), ("full", "Louder, music unchanged"), ("-14", "Loud, −14 LUFS")] }
 
+pub fn channel_ways() -> Vec<(str, str)> { [("", "Leave them"), ("mono", "Mono, from both"), ("left", "The left one only"), ("right", "The right one only")] }
+
 /// Speeds to choose from, for records that were played at another one on purpose or by mistake.
 pub fn speeds() -> Vec<(str, str)> { [("33:45", "A 45 recorded at 33"), ("45:33", "A 33 recorded at 45"), ("33:78", "A 78 recorded at 33"), ("45:78", "A 78 recorded at 45")] }
+
+/// Next to the player, what to make of what was removed.
+pub fn removed_text(order: Option<Order>) -> str {
+    if order is .Some(o) && o.channels is .Some(how) && how == "mono" { "If you hear music in “Removed”, the recording was not mono, or a repair was too strong. Try it with the channels as they were." }
+    else { "If you hear music in “Removed”, the repair was too strong. Try a gentler one." }
+}
 
 /// Next to the player, when the speed was changed.
 pub fn speed_text(order: Option<Order>) -> str {
@@ -122,7 +133,7 @@ pub fn few_tracks(found: u64, wanted: u64) -> str {
 
 /// One more thing to do to a finished recording.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Extra { Peaks, Hiss, Tracks }
+pub enum Extra { Peaks, Hiss, Mono, Tracks }
 
 /// Why to do it, and what to call doing it.
 pub struct Advice { pub extra: Extra, pub why: str, pub label: str }
@@ -135,6 +146,7 @@ pub fn advice(o: Outcome, asked_for: Order) -> Vec<Advice> {
         out.push(Advice { extra: .Peaks, why: "This was recorded too loud: ${o.before.clipped_samples} samples are cut off.", label: "rebuild the peaks" })
     }
     if o.after.is_hissy() && asked_for.denoise is .None { out.push(Advice { extra: .Hiss, why: "There is hiss behind the music.", label: "turn down the hiss" }) }
+    if o.mono && (asked_for.channels ?? "") == "" { out.push(Advice { extra: .Mono, why: "Both channels hold the same music, each with noise of its own.", label: "make it mono" }) }
     if o.pieces is .Some(n) && n > 1 { out.push(Advice { extra: .Tracks, why: "This seems to hold $n tracks.", label: "split it into tracks" }) }
     out
 }
@@ -145,6 +157,7 @@ pub fn choices_with(o: Order, extra: Extra) -> Choices {
     match extra {
         .Peaks => c.declip = true
         .Hiss => c.denoise = "12"
+        .Mono => c.channels = "mono"
         .Tracks => c.tracks = "0"
     }
     c
@@ -172,7 +185,8 @@ pub fn asked(order: Option<Order>) -> str {
     let .Some(o) = order else { return "" }
     let hiss = if o.denoise is .Some(db) { ", hiss ${plain(db)} dB" } else { "" }
     let speed = if o.speed is .Some(by) && by != "" { ", speed $by" } else { "" }
-    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss$speed. "
+    let channels = if o.channels is .Some(how) && how != "" { ", channels $how" } else { "" }
+    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss$speed$channels. "
 }
 
 pub fn note_of(job: Status) -> str {

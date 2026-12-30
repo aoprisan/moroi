@@ -46,6 +46,8 @@ pub struct Order {
     pub volume: Option<str> = .None
     /// Change the speed: a percentage such as `-1.5`, or what it is and what it should be, such as `446:440` or `33:45`.
     pub speed: Option<str> = .None
+    /// Make one channel of two: `mono` from both, or `left` or `right` alone.
+    pub channels: Option<str> = .None
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -129,6 +131,7 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
         s.reference = .Some(moroi.ReferenceHz.check(hz) ?? { fail refuse(422, "reference", "the reference tone must be 20 to 20000 Hz") })
     }
     s.speed = moroi_cli.speed_of(o.speed) catch { moroi_cli.Fault { msg } => fail refuse(422, "speed", msg) }
+    s.sides = moroi_cli.sides_of(o.channels) catch { moroi_cli.Fault { msg } => fail refuse(422, "channels", msg) }
     let _ = volume_for(o)?
     if o.tracks is .Some(n) && n > moroi.MOST_TRACKS { fail refuse(422, "tracks", "the number of tracks must be at most ${moroi.MOST_TRACKS}") }
     s
