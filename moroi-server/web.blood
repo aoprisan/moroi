@@ -7,7 +7,7 @@
 ///     GET    /api/jobs/{id}/output         the restored recording
 ///     GET    /api/jobs/{id}/tracks/{n}     one track, from 1, if the order asked for them; the report lists them
 ///     GET    /api/jobs/{id}/removed        what the repairs took out, unless they corrected the speed
-///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done
+///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done. An MP3 comes as FLAC
 ///     DELETE /api/jobs/{id}
 ///     GET    /api/info                     limits and curves
 ///
@@ -106,6 +106,9 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
         }
         ORIGINAL => {
             let (order, _) = result_of(l.dir, id)?
+            if moroi_jobs.size_of(l.dir, id, "heard") > 0 {
+                return dreyri.send_file(moroi_jobs.path_of(l.dir, id, "heard"), moroi_jobs.result_name(order, "before", "flac"), audio_type("flac")) catch { e => fail moroi_jobs.storage_fault(e) }
+            }
             let path = moroi_jobs.path_of(l.dir, id, "input")
             let format = original_format(path) catch { e => fail moroi_jobs.storage_fault(e) }
             dreyri.send_file(path, order.name, audio_type(format)) catch { e => fail moroi_jobs.storage_fault(e) }
@@ -116,7 +119,7 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
 
 priv fn audio_type(format: str) -> str { if format == "wav" { "audio/wav" } else { "audio/flac" } }
 
-/// From how the file begins, because its name can say anything. The job is done, so it is one of the two.
+/// From how the file begins, because its name can say anything. The job is done and is not an MP3, so it is one of the two.
 priv fn original_format(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)

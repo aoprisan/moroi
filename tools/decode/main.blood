@@ -1,0 +1,25 @@
+/// decode IN OUT [IN OUT]...: the samples of each MP3 file as 32-bit floats, and a line about it.
+namespace decode
+
+priv const MOST: u64 = 1_000_000_000
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let names = std.os.args()
+        let i: u64 = 0
+        while i + 1 < names.len() {
+            let data = std.sys.Fs.read(names[i]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${names[i]}"); return 2 } }
+            match (try moroi_codecs.decode_mp3(data, MOST)) {
+                .Err(e) => std.sys.Stdio.eprintln("0 0 0 0 ${e.message()}")
+                .Ok(a) => {
+                    let out: Vec<u8> = Vec.with_capacity(4 * a.samples.len())
+                    for v in a.samples { out.push_u32_le(v.to_bits()) }
+                    std.sys.Fs.write(names[i + 1], out) catch { _ => { std.sys.Stdio.eprintln("cannot write ${names[i + 1]}"); return 2 } }
+                    std.sys.Stdio.eprintln("${a.sample_rate} ${if a.stereo { 2u64 } else { 1u64 }} ${a.samples.len()} ${a.damaged}")
+                }
+            }
+            i += 2
+        }
+        0
+    }
+}

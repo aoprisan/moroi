@@ -16,15 +16,18 @@ pub struct Track {
     pub samples: Vec<f32>
 }
 
-/// Decodes a WAV or FLAC file.
+/// Decodes a WAV, FLAC or MP3 file.
 pub fn decode(data: [u8]) -> Track fails { Fault } { decode_within(data, MAX_BYTES)? }
 
-/// Like `decode`, but refuses a FLAC that would expand to more than `max_pcm` bytes. A tiny file
+/// Like `decode`, but refuses a FLAC or MP3 that would expand to more than `max_pcm` bytes. A tiny file
 /// can hold hours of silence.
 pub fn decode_within(data: [u8], max_pcm: u64) -> Track fails { Fault } {
     if has_tag(data, b"RIFF") { return decode_wav(data)? }
     if has_tag(data, b"fLaC") { return decode_flac(data, max_pcm)? }
-    fail Fault { msg: "not a WAV or FLAC file" }
+    // These begin with the size of a box, then its name.
+    if data.len() >= 12 && std.slice.eq(data[4..8], b"ftyp") { fail Fault { msg: "M4A and MP4 files cannot be read yet; convert it to WAV or FLAC first" } }
+    if moroi_codecs.is_mp3(data) { return decode_mp3(data, max_pcm)? }
+    fail Fault { msg: "not a WAV, FLAC or MP3 file" }
 }
 
 priv fn has_tag(data: [u8], tag: [u8]) -> bool {
@@ -59,6 +62,16 @@ priv fn decode_flac(data: [u8], max_pcm: u64) -> Track fails { Fault } {
         at += width
     }
     Track { sample_rate: format.sample_rate, stereo: format.channels == 2, samples: move samples }
+}
+
+/// Whether a file is best played from its decoded samples. Players start an MP3 at slightly different places, and then it
+/// is out of step with its result.
+pub fn is_lossy(data: [u8]) -> bool { !has_tag(data, b"RIFF") && !has_tag(data, b"fLaC") && moroi_codecs.is_mp3(data) }
+
+priv fn decode_mp3(data: [u8], max_pcm: u64) -> Track fails { Fault } {
+    // An MP3 has no bit depth of its own, so it counts as 16 bit.
+    let a = moroi_codecs.decode_mp3(data, max_pcm / 2) catch { e => fail Fault { msg: "MP3 file ${e.message()}" } }
+    Track { sample_rate: a.sample_rate, stereo: a.stereo, samples: move a.samples }
 }
 
 /// A sign-extended little-endian integer of 1 to 4 bytes.

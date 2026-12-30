@@ -1,0 +1,135 @@
+/// MP3: MPEG 1, 2 and 2.5, layer III.
+namespace moroi_codecs
+
+/// How long the decoder itself delays the sound, in samples. Together with the encoder's delay it is silence that was not
+/// in the recording.
+priv const DELAY: u64 = 529
+
+/// Louder than any recording can come out. Only damage makes such samples.
+priv const ABSURD: f32 = 8.0
+
+/// The most a frame can borrow from those before it, in bytes.
+priv const RESERVE: u64 = 511
+
+struct Decoder {
+    tables: Tables
+    leaks: [(f32, f32); 8]
+    channels: [Channel; 2]
+    factors: [Factors; 2]
+    /// The coded sound of this frame, behind the end of that of the frames before. Some zeros follow.
+    sound: Vec<u8>
+    /// Where that of this frame ends.
+    filled: u64
+    bands: Vec<f32>
+}
+
+fn Decoder.new() -> Decoder {
+    Decoder {
+        tables: Tables.new(), leaks: leak_table(), channels: [Channel.new(), Channel.new()], factors: [Factors { }, Factors { }]
+        sound: [], filled: 0, bands: std.Vec.filled(576, 0.0)
+    }
+}
+
+/// Decodes one frame to `pcm`, interleaved. Returns false if it is damaged, and leaves silence then.
+fn Decoder.frame(mut d: Decoder, frame: [u8], h: Header, mut pcm: Vec<f32>) -> bool {
+    pcm.clear()
+    for _ in 0..h.length() * h.channels() { pcm.push(0.0) }
+    let fine = d.granules(frame, h, mut pcm)
+    if fine { for v in pcm { if !(v.abs() <= ABSURD) { fine = false; break } } }
+    if !fine {
+        // What the channels carry on may be damaged too.
+        d.channels = [Channel.new(), Channel.new()]
+        for v in mut pcm { v = 0.0 }
+    }
+    fine
+}
+
+fn Decoder.granules(mut d: Decoder, frame: [u8], h: Header, mut pcm: Vec<f32>) -> bool {
+    let sound_at = h.side_at() + h.side_size()
+    // `Bits` reads ahead, and a frame can end right here.
+    let head = frame[h.side_at()..sound_at].to_vec()
+    head.resize_u8(sound_at + 8, 0)
+    let info = side_info(head, h)
+    let kept = std.num.min(d.filled, RESERVE)
+    let sound: Vec<u8> = std.Vec.with_capacity(kept + frame.len() + 64)
+    sound.push_bytes(d.sound[d.filled - kept..d.filled])
+    sound.push_bytes(frame[sound_at..])
+    d.filled = sound.len()
+    sound.resize_u8(d.filled + 64, 0)
+    d.sound = move sound
+    let n = h.channels()
+    if info.back > kept { return false }
+    let b = Bits { at: 8 * (kept - info.back), end: 0 }
+    let lines: [[f32; 576]; 2] = [[0.0; 576]; 2]
+    let numbers: [i32; 576] = [0; 576]
+    for g in 0..h.granules() {
+        let most: u64 = 0
+        for c in 0..n {
+            let s = info.parts[2 * g + c]
+            let from = b.at
+            b.end = from + s.bits
+            if b.end > 8 * d.filled { return false }
+            let raised = s.raised
+            if h.low() { raised = read_low_factors(d.sound, mut b, s, h.intensity && c == 1, mut d.factors[c]) } else {
+                read_factors(d.sound, mut b, s, if g == 1 { info.shared[c] } else { 0 }, mut d.factors[c])
+            }
+            let used = read_lines(d.tables.books, d.sound, mut b, s, mut numbers) ?? { return false }
+            most = std.num.max(most, used)
+            scale(d.tables.powers, numbers, used, s, raised, d.factors[c], h, mut lines[c])
+            b.at = b.end
+        }
+        if n == 2 {
+            let (left, right) = (lines[0], lines[1])
+            joint(h, info.parts[2 * g + 1], d.factors[1], mut left, mut right)
+            lines = [left, right]
+        }
+        for c in 0..n {
+            let s = info.parts[2 * g + c]
+            soften(d.leaks, s, mut lines[c])
+            overlap(d.tables, s, lines[c], most, mut d.channels[c], mut d.bands)
+            for i in 0u64..18 { synthesise(d.tables, d.bands, 32 * i, mut d.channels[c], mut pcm, (576 * g + 32 * i) * n + c, n) }
+        }
+    }
+    true
+}
+
+/// Decodes an MP3 file to at most `max_samples` samples, counting both channels. Damaged frames become silence, so that
+/// the rest stays in time, and the silence that the encoder says it added at both ends is left out.
+pub fn decode_mp3(data: [u8], max_samples: u64) -> Audio fails { Error } {
+    let f = Finder { at: after_tags(data) }
+    let (at, h) = f.next(data) ?? { fail .NoAudio }
+    let extra = extra_of(data[at..at + h.size], h)
+    if extra is .Some(_) { let (a, next) = f.next(data) ?? { fail .NoAudio }; at = a; h = next }
+    let first = h
+    let d = Decoder.new()
+    let samples: Vec<f32> = []
+    let pcm: Vec<f32> = []
+    let damaged: u64 = 0
+    let frames: u64 = 0
+    loop {
+        let fine = d.frame(data[at..at + h.size], h, mut pcm)
+        // The first frames of a piece cut from a longer file can lack what they borrow. That is no damage.
+        if !fine && samples.len() > 0 { damaged += 1 }
+        if samples.len() + h.length() * first.channels() > max_samples { fail .TooLong }
+        if h.stereo == first.stereo { samples.append_copy(pcm) } else if first.stereo {
+            for v in pcm { samples.push(v); samples.push(v) }
+        } else {
+            for i in 0..pcm.len() / 2 { samples.push((pcm[2 * i] + pcm[2 * i + 1]) * 0.5) }
+        }
+        frames += 1
+        let (a, next) = f.next(data) ?? { break }
+        at = a
+        h = next
+    }
+    let wide = first.channels()
+    if extra is .Some(e) && e.told {
+        let whole = samples.len() / wide
+        let from = std.num.min(e.before + DELAY, whole)
+        // If frames are missing or were added, the end of the file is not the end that the encoder meant.
+        let to = if e.frames == frames && e.after > DELAY { whole - std.num.min(e.after - DELAY, whole - from) } else { whole }
+        samples.truncate(to * wide)
+        samples.copy_within(0, from * wide, samples.len() - from * wide)
+        samples.truncate(samples.len() - from * wide)
+    }
+    Audio { sample_rate: first.rate, stereo: first.stereo, samples: move samples, damaged }
+}

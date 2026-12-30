@@ -30,7 +30,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 priv fn title(s: State) -> str {
     match s.screen {
         .Form => if s.again == "" { "Restore a worn recording" } else { "Try other settings" }
-        .Files => "Choose a WAV or FLAC file"
+        .Files => "Choose a WAV, FLAC or MP3 file"
         .Job => {
             let many = if s.jobs.len() > 1 { "   ${s.shown + 1} of ${s.jobs.len()}" } else { "" }
             let .Some(j) = s.job else { return "Loading" }
@@ -126,7 +126,7 @@ priv const LABELS: [str; 11] = ["Recording", "It is", "Clicks", "Hiss", "Loud pe
 /// What the current line is about.
 priv fn about(s: State) -> str {
     match s.line {
-        n if n == RECORDING => if s.again == "" { "A WAV or FLAC file. It stays as it is. You can also drop it on this window." } else { "The same recording again. The result you have stays." }
+        n if n == RECORDING => if s.again == "" { "A WAV, FLAC or MP3 file. It stays as it is. You can also drop it on this window." } else { "The same recording again. The result you have stays." }
         n if n == PRESET => {
             for (value, _, text) in moroi_jobs.presets() { if value == s.choices.preset { return "$text." } }
             ""

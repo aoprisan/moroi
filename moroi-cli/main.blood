@@ -6,14 +6,14 @@ namespace moroi_cli
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
-        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        @cli.Command(positional: true, help: "WAV, FLAC or MP3 file, mono or stereo")
         input: str,
         @cli.Command(help: "Print the report as JSON")
         json: bool,
     }
     /// Repair a recording: clicks, hum, DC offset and rumble
     Restore {
-        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        @cli.Command(positional: true, help: "WAV, FLAC or MP3 file, mono or stereo")
         input: str,
         @cli.Command(positional: true, help: "Where to write it: .wav or .flac, 24 bit")
         output: str,
@@ -34,7 +34,7 @@ pub enum Command {
     }
     /// Save each track of a record side as a file of its own
     Split {
-        @cli.Command(positional: true, help: "WAV or FLAC file, best restored already")
+        @cli.Command(positional: true, help: "WAV, FLAC or MP3 file, best restored already")
         input: str,
         @cli.Command(positional: true, help: "Folder for the tracks")
         folder: str,

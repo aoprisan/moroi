@@ -113,6 +113,12 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     show(dir, id, "Reading the file", 2, began)
     let data = std.sys.Fs.read_regular_bounded(path_of(dir, id, "input"), max_pcm) catch { e => fail storage_fault(e) }
     let before = moroi_cli.decode_within(data, max_pcm) catch { e => fail unusable(e) }
+    if moroi_cli.is_lossy(data) {
+        let heard = moroi_cli.Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: before.samples.clone() }
+        let _ = moroi_cli.fit_scale(mut heard.samples)
+        let sound = moroi_cli.encode(heard, .Flac) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "heard"), sound) catch { e => fail storage_fault(e) }
+    }
     show(dir, id, "Measuring the recording", 6, began)
     let first = moroi_cli.grade_track(order.name, before) catch { e => fail unusable(e) }
 

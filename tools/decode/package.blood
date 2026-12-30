@@ -1,0 +1,7 @@
+/// Writes what the decoders of moroi-codecs give as raw samples, for tools/check_mp3.py.
+Package {
+    name: "decode"
+    version: "0.8.0"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "moroi_codecs", source: .Path { path: "../../moroi-codecs" }, caps: [] }]
+}

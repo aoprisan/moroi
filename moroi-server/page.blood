@@ -213,8 +213,8 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             }
         } else { deck(mut v, "drop") { mut v =>
             v.leaf("h1", [], "Restore a worn recording")
-            v.leaf("label", [("for", "recording")], "Choose a WAV or FLAC file, or drop it here")
-            v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", ".wav,.flac,audio/wav,audio/flac"), ("required", "")])
+            v.leaf("label", [("for", "recording")], "Choose a WAV, FLAC or MP3 file, or drop it here")
+            v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", ".wav,.flac,.mp3,audio/wav,audio/flac,audio/mpeg"), ("required", "")])
             v.leaf("small", [], if m.max_mb > 0 { "Up to ${m.max_mb} MB. Your file stays as it is." } else { "Your file stays as it is." })
         } }
         v.el("fieldset", []) { mut v =>

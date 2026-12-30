@@ -4,6 +4,7 @@ Package {
     caps: [.Env, .Fs, .Stdio]
     deps: [
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
+        Dep { name: "moroi_codecs", source: .Path { path: "../moroi-codecs" }, caps: [] }
         Dep { name: "audio", source: .Blood, caps: [] }
         Dep { name: "flac", source: .Blood, caps: [] }
     ]

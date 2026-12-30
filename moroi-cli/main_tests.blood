@@ -163,3 +163,8 @@ test "split writes each track, and nothing over a file" {
         }
     }
 }
+
+test "M4A says what to do" {
+    let e = decode(b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00") catch { Fault { msg } => { assert msg.contains("convert"); return } }
+    assert e.samples.len() == 0 && false
+}

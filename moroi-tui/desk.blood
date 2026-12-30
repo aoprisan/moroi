@@ -145,7 +145,7 @@ priv fn by_name(a: str, b: str) -> std.Ordering { std.text.ascii_lower_str(a).cm
 
 priv fn is_recording(name: str) -> bool {
     let low = std.text.ascii_lower_str(name)
-    low.ends_with(".wav") || low.ends_with(".flac")
+    low.ends_with(".wav") || low.ends_with(".flac") || low.ends_with(".mp3")
 }
 
 /// News about the watched job, if there is any.
