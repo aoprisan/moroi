@@ -176,18 +176,52 @@ priv fn descriptor(data: [u8], e: Span) -> Option<Vec<u8>> {
     .None
 }
 
+/// The table with the length of each block.
+@derive(Copy)
+priv struct Sizes {
+    table: Span
+    /// All blocks are this long, or 0.
+    same: u64
+    /// Bits in an entry: 32, or 4, 8 or 16 in the rare compact table.
+    bits: u64
+    count: u64
+}
+
+priv fn sizes_of(data: [u8], table: Span) -> Option<Sizes> {
+    if box(data, table, ["stsz"]) is .Some(s) {
+        let same = s.word(data, 4).to_u64()
+        // Each block takes at least a byte of the file.
+        let count = if same > 0 { std.num.min(s.word(data, 8).to_u64(), data.len()) } else { s.count(data, 8, 4) }
+        return .Some(Sizes { table: s, same, bits: 32, count })
+    }
+    let s = box(data, table, ["stz2"]) ?? { return .None }
+    let bits = (s.word(data, 4) & 0xff).to_u64()
+    if s.len() < 12 || (bits != 4 && bits != 8 && bits != 16) { return .None }
+    .Some(Sizes { table: s, same: 0, bits, count: std.num.min(s.word(data, 8).to_u64(), (s.len() - 12) * 8 / bits) })
+}
+
+/// The length of block `i`, which is below `count`.
+priv fn size_at(s: Sizes, data: [u8], i: u64) -> u64 {
+    if s.same > 0 { return s.same }
+    if s.bits == 32 { return s.table.word(data, 12 + 4 * i).to_u64() }
+    let from = s.table.from + 12 + i * s.bits / 8
+    match s.bits {
+        // The first of two is in the upper half.
+        4 => (if i % 2 == 0 { data[from] >> 4 } else { data[from] & 15 }).to_u64()
+        8 => data[from].to_u64()
+        _ => std.bytes.load_u16_be(data, from).to_u64()
+    }
+}
+
 /// Where each block of sound is. Ends where the file ends too early.
 priv fn blocks_of(data: [u8], table: Span) -> Vec<Span> {
     let out: Vec<Span> = []
-    let sizes = box(data, table, ["stsz"]) ?? { return out }
+    let sizes = sizes_of(data, table) ?? { return out }
     let runs = box(data, table, ["stsc"]) ?? { return out }
     let (places, wide) = match box(data, table, ["stco"]) {
         .Some(s) => (s, 4u64)
         .None => (box(data, table, ["co64"]) ?? { return out }, 8u64)
     }
-    let same = sizes.word(data, 4).to_u64()
-    // Each block takes at least a byte of the file.
-    let count = if same > 0 { std.num.min(sizes.word(data, 8).to_u64(), data.len()) } else { sizes.count(data, 8, 4) }
     let chunks = places.count(data, 4, wide)
     let run_count = runs.count(data, 4, 12)
     let run: u64 = 0
@@ -195,8 +229,8 @@ priv fn blocks_of(data: [u8], table: Span) -> Vec<Span> {
         while run + 1 < run_count && runs.word(data, 8 + 12 * (run + 1)).to_u64() <= chunk + 1 { run += 1 }
         let at = if wide == 4 { places.word(data, 8 + 4 * chunk).to_u64() } else { places.long(data, 8 + 8 * chunk) }
         for _ in 0..runs.word(data, 12 + 12 * run) {
-            if out.len() == count { return out }
-            let size = if same > 0 { same } else { sizes.word(data, 12 + 4 * out.len()).to_u64() }
+            if out.len() == sizes.count { return out }
+            let size = size_at(sizes, data, out.len())
             if at > data.len() || size > data.len() - at { return out }
             out.push(Span { from: at, to: at + size })
             at += size
