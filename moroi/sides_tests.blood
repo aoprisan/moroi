@@ -68,6 +68,11 @@ test "stereo is not taken for mono, and neither are copies" {
     let (_, l, r) = fx_mono(3.0, 1.0, 0.003)
     assert seems_mono(interleave(l, r), FS)
     assert !seems_mono(interleave(l, l), FS)
+    // A mono machine into two inputs: the hiss of the tape is in both, and only that of the inputs differs.
+    let (p, q) = (l.clone(), l.clone())
+    fx_add(mut p, fx_white(l.len(), 0.0003, 21))
+    fx_add(mut q, fx_white(l.len(), 0.0003, 22))
+    assert !seems_mono(interleave(p, q), FS)
     let other = fx_music(l.len(), 77)
     assert !seems_mono(interleave(l, other), FS)
     // One instrument to the left and one to the right of the middle.

@@ -129,3 +129,38 @@ test "detected clicks are ordered, disjoint and in range" {
         true
     }
 }
+
+/// A drum machine: a stick of 8 samples and the skin behind it, twice a second, over quiet music. Returns the hits.
+priv fn fx_drums(mut x: Vec<f32>, seed: u64) -> Vec<u64> {
+    let st = seed
+    let out: Vec<u64> = []
+    let at: u64 = 12_000
+    while at + 9_600 < x.len() {
+        for i in 0..8u64 { x[at + i] = x[at + i] + (if i % 2 == 0 { 0.16f32 } else { -0.12f32 }) * (1.0 - i.to_f32() / 8.0) }
+        for i in 0..9_600u64 {
+            let t = i.to_f64() / FS.to_f64()
+            let skin = 0.12 * std.f64.sin(std.f64.TAU * 190.0 * t) * std.f64.exp(-t * 18.0) + 0.02 * fx_gauss(mut st) * std.f64.exp(-t * 25.0)
+            x[at + 8 + i] = x[at + 8 + i] + skin.to_f32()
+        }
+        out.push(at)
+        at += 24_000
+    }
+    out
+}
+
+test "nearly all drum hits are left alone, and clicks between them are found" {
+    let x = fx_pink(TEN_S, 0.004, 5)
+    let hits = fx_drums(mut x, 8)
+    let still = detect_clicks(x, FS_OK, CLICK_SIGMAS).len()
+    let _ = dbg("${hits.len()} hits, taken for clicks: $still")
+    assert hits.len() >= 18 && still <= 1 && detect_clicks(x, FS_OK, TAPE_CLICKS).len() <= 1
+    // The same impulse without a drum behind it is damage, also shortly before or after a hit.
+    let truth: Vec<Click> = []
+    for h in hits {
+        let place = [h + 12_000, h - 900, h + 5_000][truth.len() % 3]
+        for i in 0..8u64 { x[place + i] = x[place + i] + (if i % 2 == 0 { 0.16f32 } else { -0.12f32 }) * (1.0 - i.to_f32() / 8.0) }
+        truth.push(Click { start: place, len: 8, strength: 0.16 })
+    }
+    let s = fx_score(truth, detect_clicks(x, FS_OK, CLICK_SIGMAS))
+    assert s.recall >= 0.95 && s.precision >= 0.94
+}

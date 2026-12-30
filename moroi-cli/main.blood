@@ -21,6 +21,8 @@ pub enum Command {
         preset: str,
         @cli.Command(help: "Apply a playback curve, for transfers made without one", value_name: "NAME")
         curve: Option<str>,
+        @cli.Command(help: "How strongly to repair clicks and crackle: off, gentle, normal or strong", default: "normal", value_name: "NAME")
+        clicks: str,
         @cli.Command(help: "Rebuild peaks that an overloaded recorder cut off. The recording gets quieter to make room")
         declip: bool,
         @cli.Command(help: "Leave dropouts alone. Otherwise the tape preset fills moments where one channel sinks")
@@ -108,8 +110,9 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels } => {
+        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels } => {
             let settings = settings_of(preset, curve, undo_riaa)?
+            settings.set_clicks(moroi.Strength.named(clicks) ?? { fail Fault { msg: "--clicks takes off, gentle, normal or strong" } })
             settings.declip = declip
             if keep_dropouts { settings.dropouts = false }
             settings.denoise = reduction_of(denoise, noise_sample.is_some())?

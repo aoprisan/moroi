@@ -129,6 +129,9 @@ In this order:
 3. **Declick** replaces each detected impulse by least-squares autoregressive interpolation. The
    damaged samples keep a say in proportion to how weak the click is. On the test signals this beats
    `audio.declick`, so `moroi` uses its own; the comparison is in `moroi/restore_tests.blood`.
+   The stick on a drum looks like a click. `moroi` leaves an impulse alone when the music gets louder right there, but
+   some hits still get repaired, and sound a little softer. If “Removed” has ticks in time with the music, use
+   `--clicks gentle` or `off`.
 4. **Decrackle** (`shellac` preset) does the same for dense, weak impulses, in two rounds.
 5. **Dropouts** (`tape` preset, stereo only): moments of up to 0.4 seconds where one channel sinks, because dirt or a
    crease lifted the tape off the head. The other channel shows what is missing. The weak one is turned up by as much
@@ -167,13 +170,13 @@ In this order:
 |---|---|
 | `vinyl` | 6 deviations |
 | `shellac` | 6 deviations, then crackle from 3.5 |
-| `tape` | 8 deviations, and fills dropouts |
+| `tape` | 20 deviations, and fills dropouts |
 
-On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
+With `--clicks`, on the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
 
 After a restoration, `moroi` suggests what else would help: turning down hiss that is less than 45 dB below the
-loudness, making a recording mono when both channels hold the same music, splitting a side with several tracks and, on the page and in the terminal program, rebuilding peaks. The
+loudness, making a recording mono when both channels hold the same music with different noise, splitting a side with several tracks and, on the page and in the terminal program, rebuilding peaks. The
 page has a button for each and the terminal program a key. Both restore the recording again, with everything else as
 it was, and keep the first result.
 
@@ -200,7 +203,7 @@ Live records and medleys have no gaps, and a long pause within a piece looks lik
 
 | Field | Meaning |
 |---|---|
-| `clicks_per_minute` | Impulses at least 8 robust deviations above what an autoregressive model predicts from both sides. One that hits both channels counts once. |
+| `clicks_per_minute` | Impulses at least 8 robust deviations above what an autoregressive model predicts from both sides. One that hits both channels counts once. Some drum hits count too. |
 | `crackle_density` | Weaker impulses (4.5 to 8 deviations) per second. |
 | `noise_floor_db` | Steady broadband noise from 200 Hz up, in dBFS RMS. An upper bound when the music never pauses. |
 | `hiss_db` | Hiss between 3 and 12 kHz, where the music pauses and shows it. None if it never does, below -80 dBFS, or below a sample rate of 16 kHz. |
