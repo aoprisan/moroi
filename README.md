@@ -12,7 +12,7 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | `moroi-tui` | The same as the page, in a terminal. |
 | `moroi-jobs` | What the page and the terminal version share: jobs, choices and words. |
 
-`moroi` can grade a recording and repair clicks, crackle, hum, DC offset, rumble, hiss, and wow and flutter.
+`moroi` can grade a recording and repair clicks, crackle, hum, DC offset, rumble, hiss, and wow and flutter. It can also correct a speed that is wrong throughout.
 
 ```console
 $ blood build moroi_program.main -o build/moroi
@@ -145,8 +145,12 @@ In this order:
    made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
    pilot tone works far better than 50 Hz hum, which can only follow slow wow.
-10. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
-11. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
+10. `--speed` makes all of it faster or slower, and the pitch higher or lower with it, for a machine that ran at the wrong
+    speed. It takes a percentage (`--speed -1.5`), or what something is and what it should be: `33:45` for a 45 that was
+    recorded at 33, `446:440` for an A that sounds at 446 Hz. It goes from −60 to +150 percent. Hum is looked for before that,
+    where the mains put it. In the players, “Before” has the new speed too.
+11. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+12. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
     `--volume 14` aims for −14 LUFS, about what streaming services play at, and holds back peaks that
     would not fit, by 6 dB at most; it may stay below the target then. Neither makes a recording quieter.
     Hiss and leftover clicks get louder too, so repair those first. Tracks of a side are raised by the same

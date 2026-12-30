@@ -9,7 +9,8 @@
 ///     GET    /api/jobs/{id}/tracks         all tracks in one ZIP file, if the order asked for them
 ///     GET    /api/jobs/{id}/tracks/{n}     one track, from 1, if the order asked for them; the report lists them
 ///     GET    /api/jobs/{id}/removed        what the repairs took out, unless they corrected the speed
-///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done. An MP3 or M4A comes as FLAC
+///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done. An MP3 or M4A comes as FLAC, and so
+///                                          does one whose speed was changed, at its new speed
 ///     DELETE /api/jobs/{id}
 ///     GET    /api/info                     limits and curves
 ///

@@ -1,0 +1,35 @@
+/// Changes the speed of a whole recording, and its pitch with it, as a turntable or a tape machine would have.
+namespace moroi
+
+/// How much faster the result plays: 1.02 is 2 percent faster, shorter and higher. This is enough to make a 78 of what
+/// was recorded at 33, and back.
+pub type Speed = f64 where self >= 0.4 && self <= 2.5
+
+/// The ratio between the speeds is rounded to this many parts, which is a few thousandths of a cent.
+priv const PARTS: u32 = 1_000_000
+
+/// How many frames `frames` become.
+pub fn frames_at(frames: u64, by: Speed) -> u64 {
+    if frames == 0 { 0 } else { std.num.max(audio.resampled_frames(frames, parts_of(by), PARTS), 1) }
+}
+
+/// Resamples `x`, interleaved if `stereo`, to play `by` times as fast at the same sample rate. When that is faster, what
+/// would end up above half the sample rate is removed.
+pub fn change_speed(x: [f32], stereo: bool, by: Speed) -> Vec<f32> {
+    if !stereo { return take_side(change_speed(interleave(x, x), true, by), 0) }
+    let frames = x.len() / 2
+    let count = frames_at(frames, by)
+    let filter = audio.PolyphaseResampler.new(parts_of(by), PARTS)
+    let out: Vec<f32> = Vec.with_capacity(2 * count)
+    for i in 0..count {
+        let (l, r) = filter.sample_stereo(x, 0, frames, i)
+        out.push(l)
+        out.push(r)
+    }
+    out
+}
+
+priv fn parts_of(by: Speed) -> u32 {
+    let k: f64 = by
+    std.f64.round(k * PARTS.to_f64()).to_u32()
+}

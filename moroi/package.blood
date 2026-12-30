@@ -1,6 +1,6 @@
 Package {
     name: "moroi"
-    version: "0.12.0"
+    version: "0.13.0"
     caps: []
     ffi: Ffi { symbols: ["moroi_*"] }
     deps: [

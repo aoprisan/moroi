@@ -176,6 +176,17 @@ test "a file that cannot be read says why" {
     assert complaint(b"hello") == "not a WAV, FLAC, MP3 or M4A file"
 }
 
+test "the speed is a percentage, or what it is and what it should be" {
+    let good: [(str, f64); 12] = [("2", 1.02), ("+2%", 1.02), ("-1.5", 0.985), ("−1,5 %", 0.985), ("33:45", 1.35), ("45:33", 100.0 / 135.0), ("33:78", 2.3478), ("45:78", 78.26 / 45.0), ("446:440", 440.0 / 446.0), ("100 : 101", 1.01), ("-60", 0.4), ("150", 2.5)]
+    for (text, by) in good {
+        let .Some(got) = speed_of(.Some(text.clone()))? else { assert false; return }
+        let k: f64 = got
+        assert std.f64.abs(k - by) < 1.0e-9
+    }
+    for text in ["", " ", "0", "0%", "440:440"] { assert speed_of(.Some(text.clone()))? is .None }
+    for text in ["fast", "-61", "151", "nan", "inf", "1e999", ":", "33:", ":45", "0:45", "-33:45", "1:2:3", "16:78", "%", "+"] { assert (try speed_of(.Some(text.clone()))).is_err() }
+}
+
 test "the volume is full or a loudness" {
     assert volume_of(.None)? is .Same && volume_of(.Some("full"))? is .Full
     for text in ["14", "-14", "14.0"] { assert volume_of(.Some(text.clone()))? is .Loudness(x) && x == -14.0 }

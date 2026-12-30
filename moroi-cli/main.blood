@@ -2,7 +2,7 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.12.0")
+@cli.Command(name: "moroi", version: "0.13.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
@@ -35,6 +35,8 @@ pub enum Command {
         reference: Option<f64>,
         @cli.Command(help: "Make the result louder: full raises everything equally until the highest peak is just below the maximum; a number such as 14 aims for that many LUFS below full scale (9 to 40) and holds back peaks", value_name: "full|LUFS")
         volume: Option<str>,
+        @cli.Command(help: "Change the speed, and the pitch with it: a percentage such as 1.5 or -1.5, or what it is and what it should be, such as 446:440 for a tone or 33:45 for a 45 recorded at 33", value_name: "PERCENT|IS:SHOULD")
+        speed: Option<str>,
     }
     /// Save each track of a record side as a file of its own
     Split {
@@ -104,13 +106,14 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume } => {
+        .Restore { input, output, preset, curve, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed } => {
             let settings = settings_of(preset, curve, undo_riaa)?
             settings.declip = declip
             if keep_dropouts { settings.dropouts = false }
             settings.denoise = reduction_of(denoise, noise_sample.is_some())?
             settings.noise_sample = span_of(noise_sample)?
             settings.reference = reference_of(reference)?
+            settings.speed = speed_of(speed)?
             let how = volume_of(volume)?
             let container = container_of(output)?
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
@@ -225,6 +228,40 @@ priv fn reference_of(hz: Option<f64>) -> Option<moroi.ReferenceHz> fails { Fault
     .None
 }
 
+/// How much faster to play: a percentage, or what the speed or a tone is and what it should be, with a colon between.
+pub fn speed_of(text: Option<str>) -> Option<moroi.Speed> fails { Fault } {
+    let typed = text ?? { return .None }
+    let t = typed.replace(" ", "").replace(",", ".").replace("−", "-")
+    if t == "" { return .None }
+    let bad = Fault { msg: "the speed must be a percentage from -60 to 150, or what it is and what it should be, such as 446:440 or 33:45" }
+    let by: f64 = if (try t.find(":")).ok() is .Some(at) {
+        let is = positive(t[0..at]) ?? { fail bad }
+        let should = positive(t[at + 1..t.len()]) ?? { fail bad }
+        // Records turn at exactly these speeds.
+        if exact(is) is .Some(a) && exact(should) is .Some(b) { b / a } else { should / is }
+    } else {
+        let number = if t.ends_with("%") { t[0..t.len() - 1] } else { t[..] }
+        if number.starts_with("+") { number = number[1..number.len()] }
+        1.0 + (std.num.parse_f64(number) catch { std.Malformed { .. } => fail bad }) / 100.0
+    }
+    if by == 1.0 { return .None }
+    .Some(moroi.Speed.check(by) ?? { fail bad })
+}
+
+priv fn positive(text: str) -> Option<f64> {
+    let v = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    if v > 0.0 { .Some(v) } else { .None }
+}
+
+/// What a record that is called this turns at, in rounds per minute.
+priv fn exact(name: f64) -> Option<f64> {
+    if name == 16.0 { return .Some(50.0 / 3.0) }
+    if name == 33.0 { return .Some(100.0 / 3.0) }
+    if name == 45.0 { return .Some(45.0) }
+    if name == 78.0 { return .Some(78.26) }
+    .None
+}
+
 /// Reads `FROM-TO` in seconds.
 priv fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
     if text is .Some(t) {
@@ -307,7 +344,14 @@ pub fn rise_text(rise: Option<Rise>) -> str {
     ", then turned it up by ${fixed(r.raised_db, 1)} dB$held"
 }
 
-/// What `restore_track` took out of `before`, ready for `encode`, for listening. `.None` when it corrected the speed.
+/// `t` at the speed that `s` asks for, ready for `encode`, for comparing it with the result.
+pub fn at_speed_of(s: moroi.Settings, t: Track) -> Track {
+    let samples = if s.speed is .Some(by) { moroi.change_speed(t.samples, t.stereo, by) } else { t.samples.clone() }
+    let _ = fit_scale(mut samples)
+    Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }
+}
+
+/// What `restore_track` took out of `before`, ready for `encode`, for listening. `.None` when it evened out the speed.
 pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
     if r.wow_percent is .Some(_) { return .None }
     let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db) catch { e => fail Fault { msg: e.message() } }
@@ -324,10 +368,14 @@ pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
     } else if s.reference is .Some(_) {
         ", left the speed alone (no usable reference tone, or no wobble)"
     } else { "" }
+    let faster = if s.speed is .Some(by) {
+        let k: f64 = by
+        ", made it ${fixed(100.0 * std.f64.abs(k - 1.0), 2)}% ${if k > 1.0 { "faster" } else { "slower" }}"
+    } else { "" }
     let clicks = if s.declick is .None && s.decrackle is .None { "left clicks alone" } else { "repaired ${r.clicks} clicks and ${r.crackles} crackles" }
     let peaks = if !s.declip { "" } else if r.peaks == 0 { "found no clipped peaks, " } else { "rebuilt ${r.peaks} clipped peaks, " }
     let dropouts = if r.dropouts == 0 { "" } else if r.dropouts == 1 { ", filled 1 dropout" } else { ", filled ${r.dropouts} dropouts" }
-    "$peaks$clicks$dropouts, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB"
+    "$peaks$clicks$dropouts, $hum$hiss$speed$faster, changed the level by ${fixed(r.gain_db, 1)} dB"
 }
 
 priv fn hum_text(r: moroi.Report) -> str {

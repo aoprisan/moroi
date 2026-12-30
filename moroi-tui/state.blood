@@ -50,6 +50,7 @@ pub struct State {
     pub path: str = ""
     pub choices: moroi_jobs.Choices
     pub tone: tui.TextInputState
+    pub speed: tui.TextInputState
     /// The finished job to try other settings for, or `""`.
     pub again: str = ""
     pub sending: bool = false
@@ -93,6 +94,7 @@ pub fn State.new(path: str) -> State {
     let s = State {
         choices: std.Default.default()
         tone: tui.TextInputState.single_line()
+        speed: tui.TextInputState.single_line()
         entries: []
         find: tui.TextInputState.single_line()
         jobs: []
@@ -115,8 +117,9 @@ pub const TRACKS: u64 = 7
 pub const FORMAT: u64 = 8
 pub const CURVE: u64 = 9
 pub const TONE: u64 = 10
-pub const UNDO: u64 = 11
-pub const GO: u64 = 12
+pub const SPEED: u64 = 11
+pub const UNDO: u64 = 12
+pub const GO: u64 = 13
 
 priv const KEY_SPACE: u32 = 32
 
@@ -126,7 +129,7 @@ pub fn update(mut s: State, msg: Msg) -> tui.Action {
         .Row(n) => {
             if s.saving || !(s.sure is .No) { return .None }
             match s.screen {
-                .Form => { s.line = n; if n != TONE { return key(mut s, terminal.KEY_ENTER, 0) } }
+                .Form => { s.line = n; if n != TONE && n != SPEED { return key(mut s, terminal.KEY_ENTER, 0) } }
                 .Files => { s.pick = n; return key(mut s, terminal.KEY_ENTER, 0) }
                 .Job => { s.top = n; return key(mut s, terminal.KEY_ENTER, 0) }
             }
@@ -278,6 +281,11 @@ priv fn key_form(mut s: State, code: u32, mods: u8) -> tui.Action {
         let _ = s.tone.handle_key(tui.KeyEvent { code, mods })
         return .Redraw
     }
+    // Also a colon, a plus and a minus.
+    if s.line == SPEED && ((code >= 48 && code <= 58) || code == 43 || code == 45 || code == 46 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE || code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT) {
+        let _ = s.speed.handle_key(tui.KeyEvent { code, mods })
+        return .Redraw
+    }
     if code == 113 { return leave(mut s) }
     let forward = code == terminal.KEY_RIGHT || code == terminal.KEY_ENTER || code == KEY_SPACE
     if !forward && code != terminal.KEY_LEFT { return .None }
@@ -287,7 +295,8 @@ priv fn key_form(mut s: State, code: u32, mods: u8) -> tui.Action {
         n if n == DECLIP => s.choices.declip = !s.choices.declip
         n if n == DROPOUTS => s.choices.dropouts = !s.choices.dropouts
         n if n == UNDO => s.choices.undo = !s.choices.undo
-        n if n == TONE => s.line = UNDO
+        n if n == TONE => s.line = SPEED
+        n if n == SPEED => s.line = UNDO
         n => {
             let all = choices_at(s, n)
             let now = value_at(s, n)
@@ -343,9 +352,18 @@ priv fn set_at(mut s: State, line: u64, value: str) {
     }
 }
 
+/// Puts the choices into the lines where one types.
+priv fn fill_in(mut s: State) {
+    let tone = s.choices.reference.clone()
+    s.tone.set_text(move tone)
+    let speed = s.choices.speed.clone()
+    s.speed.set_text(move speed)
+}
+
 priv fn go(mut s: State) {
     s.problem = ""
     s.choices.reference = s.tone.text().trim().clone()
+    s.choices.speed = s.speed.text().trim().clone()
     let c = s.choices.clone()
     if s.again != "" { s.asks.push(Ask.Again { id: s.again.clone(), choices: c }) }
     else if s.path != "" { s.asks.push(Ask.Take { path: s.path.clone(), choices: c }) }
@@ -402,6 +420,7 @@ priv fn open_typed(mut s: State, typed: str) {
 pub fn paste(mut s: State, text: str) -> tui.Action {
     if s.saving { let _ = s.name.paste(text) }
     else if s.screen is .Form && s.line == TONE { let _ = s.tone.paste(text) }
+    else if s.screen is .Form && s.line == SPEED { let _ = s.speed.paste(text) }
     else if s.screen is .Files || s.screen is .Form && s.again == "" { open_typed(mut s, text) }
     .Redraw
 }
@@ -504,8 +523,7 @@ priv fn key_job(mut s: State, code: u32) -> tui.Action {
         c if c == 111 => {
             stop(mut s)
             if s.order is .Some(o) { s.choices = moroi_jobs.choices_from(o) }
-            let tone = s.choices.reference.clone()
-            s.tone.set_text(move tone)
+            fill_in(mut s)
             s.again = current(s)
             s.screen = .Form
             s.line = PRESET
@@ -520,8 +538,7 @@ priv fn key_job(mut s: State, code: u32) -> tui.Action {
             if s.sending { return .None }
             stop(mut s)
             s.choices = moroi_jobs.choices_with(o, extra)
-            let tone = s.choices.reference.clone()
-            s.tone.set_text(move tone)
+            fill_in(mut s)
             s.again = current(s)
             go(mut s)
         }

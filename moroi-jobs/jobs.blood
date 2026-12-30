@@ -44,6 +44,8 @@ pub struct Order {
     pub tracks: Option<u64> = .None
     /// Make the result louder: `full`, or the LUFS to aim for, such as `-14`.
     pub volume: Option<str> = .None
+    /// Change the speed: a percentage such as `-1.5`, or what it is and what it should be, such as `446:440` or `33:45`.
+    pub speed: Option<str> = .None
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -126,6 +128,7 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     if o.reference is .Some(hz) {
         s.reference = .Some(moroi.ReferenceHz.check(hz) ?? { fail refuse(422, "reference", "the reference tone must be 20 to 20000 Hz") })
     }
+    s.speed = moroi_cli.speed_of(o.speed) catch { moroi_cli.Fault { msg } => fail refuse(422, "speed", msg) }
     let _ = volume_for(o)?
     if o.tracks is .Some(n) && n > moroi.MOST_TRACKS { fail refuse(422, "tracks", "the number of tracks must be at most ${moroi.MOST_TRACKS}") }
     s
@@ -168,7 +171,11 @@ priv fn room_for(o: Order) -> u64 {
     let small: u64 = if is_small(o.name) { 8 } else { 1 }
     let tracks: u64 = if o.tracks is .Some(_) { 2 } else { 0 }
     let level: u64 = if o.volume is .Some(_) { 1 } else { 0 }
-    small * (4 + tracks + level)
+    let one = small * (4 + tracks + level)
+    let speed = moroi_cli.speed_of(o.speed) catch { moroi_cli.Fault { .. } => .None }
+    let by: f64 = speed ?? { return one }
+    // The recording is also kept at its new speed. Slower is longer.
+    std.f64.ceil((one + small).to_f64() / std.f64.min(by, 1.0)).to_u64()
 }
 
 priv const SMALL: [str; 16] = [".mp3", ".m4a", ".mp4", ".aac", ".opus", ".ogg", ".oga", ".webm", ".mka", ".mkv", ".mov", ".wma", ".ac3", ".amr", ".3gp", ".mp2"]
