@@ -570,7 +570,8 @@ h1 { margin:0 0 1.25rem; font-size:clamp(2.4rem,5.6vw,4.55rem); font-weight:800;
 .drop input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
 .drop input::file-selector-button { display:none }
 .drop:has(input:valid) .drop-hint { display:none }
-.drop input:valid { position:static; opacity:1; color:white; font:600 1rem/2rem Arial; height:2rem; overflow:hidden; text-overflow:ellipsis }
+/* The name of the file stands beside the button, and the input still reaches over the whole panel for the next drop. */
+.drop input:valid { position:relative; z-index:1; box-sizing:content-box; width:100%; height:2rem; padding:70rem; margin:-70rem; opacity:1; color:white; font:600 1rem/2rem Arial; text-overflow:ellipsis }
 .drop:has(input:valid) label { cursor:pointer }
 .drop:hover label { filter:brightness(1.12) }
 .drop:has(input:focus-visible) { outline:3px solid var(--mark); outline-offset:3px }
@@ -694,7 +695,8 @@ td a { color: var(--mark); white-space: nowrap; }
   fieldset { gap:.5rem }
   fieldset label { flex-direction:column; gap:.3rem; padding:.65rem .15rem; font-size:1rem; position:relative }
   fieldset input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; z-index:1 }
-  fieldset label:has(:checked) { background:var(--tint); color:var(--mark) }
+  fieldset label:has(:checked) { background:var(--tint); color:var(--bad) }
+  fieldset .tape { margin-block:.17em }
   fieldset label:focus-within { outline:2px solid var(--mark); outline-offset:2px }
   .main { width:100% }
   th,td { padding-left:.4rem; font-size:.87rem }
