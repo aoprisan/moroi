@@ -15,8 +15,8 @@ jobs:
       - run: playwright install --with-deps chromium
       - name: Install Blood
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.26
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.27
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg lock
       - run: git diff --exit-code # The lock file is up to date.
