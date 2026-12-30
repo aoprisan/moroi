@@ -276,7 +276,10 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     pick(mut v, "tracks", c.tracks, ways)
                 }
                 option(mut v, "format", "Format") { mut v =>
-                    pick(mut v, "format", c.format, moroi_jobs.formats())
+                    let kinds: Vec<(str, str)> = []
+                    // MP3 needs ffmpeg, which the server may not use unless told so.
+                    for (value, name) in moroi_jobs.formats() { if value != "mp3" || m.others is .Some(true) || c.format == "mp3" { kinds.push((value.clone(), name.clone())) } }
+                    pick(mut v, "format", c.format, kinds)
                 }
                 v.el("label", [("class", "check")]) { mut v =>
                     v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))

@@ -107,7 +107,7 @@ test "restore writes a file, never over the original" {
         assert !made.stereo && made.samples.len() == 48_000
 
         assert (try run(cli.parse<Command>(["restore", file.clone(), file.clone()])?)).is_err()
-        assert (try run(cli.parse<Command>(["restore", file.clone(), "${out}.mp3"])?)).is_err()
+        assert (try run(cli.parse<Command>(["restore", file.clone(), "${out}.ogg"])?)).is_err()
         assert (try run(cli.parse<Command>(["restore", file.clone(), out.clone(), "--preset", "wax"])?)).is_err()
         assert (try run(cli.parse<Command>(["restore", file.clone(), out.clone(), "--curve", "none"])?)).is_err()
         assert std.slice.eq(std.sys.Fs.read_regular_bounded(file, MAX_BYTES)?, original)
@@ -161,7 +161,7 @@ test "split writes each track, and nothing over a file" {
         std.sys.Fs.remove("$folder/Side A 01.flac")?
         assert (try run(cli.parse<Command>(["split", file.clone(), folder.clone(), "--tracks", "2"])?)).is_err()
         assert !std.sys.Fs.exists("$folder/Side A 01.flac")?
-        for bad in [["--tracks", "0"], ["--tracks", "41"], ["--format", "mp3"]] {
+        for bad in [["--tracks", "0"], ["--tracks", "41"], ["--format", "ogg"]] {
             assert (try run(cli.parse<Command>(["split", file.clone(), folder.clone(), bad[0].clone(), bad[1].clone()])?)).is_err()
         }
     }

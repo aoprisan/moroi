@@ -19,7 +19,7 @@ priv struct Work {
     id: str,
     @cli.Command(help: "Most bytes of PCM", default: "2147483648")
     max_pcm: u64,
-    @cli.Command(help: "Let ffmpeg read files of other kinds")
+    @cli.Command(help: "Let ffmpeg read files of other kinds, and write MP3")
     ffmpeg: bool,
 }
 

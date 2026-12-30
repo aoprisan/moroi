@@ -4,6 +4,7 @@ Needs build/moroi, build/moroi-server and ffmpeg with libopus, libvorbis. FIXTUR
 It takes a minute, because one of its programs hangs and moroi waits that long for it.
 """
 
+import array
 import json
 import os
 import shutil
@@ -121,6 +122,43 @@ def survives_bad_programs(folder):
         assert got.returncode == 1 and reason in got.stderr, (name, got)
 
 
+def sound_of(file):
+    done = subprocess.run([FFMPEG, "-v", "error", "-i", file, "-f", "f32le", "-"], capture_output=True, check=True)
+    return array.array("f", done.stdout)
+
+
+def writes_mp3(folder, source):
+    made = folder / "mp3"
+    made.mkdir()
+    for kind in ("flac", "mp3"):
+        got = moroi("restore", source, made / f"-out.{kind}")
+        assert got.returncode == 0, got
+    out = made / "-out.mp3"
+    about = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", out], capture_output=True, check=True).stdout)
+    stream = about["streams"][0]
+    assert stream["codec_name"] == "mp3" and stream["bit_rate"] == "320000" and oct(out.stat().st_mode)[-3:] == "600", stream
+    # In step with the FLAC file to the sample, and close to it. ffmpeg reads the lengths of the padding, as players do.
+    want, have = sound_of(made / "-out.flac"), sound_of(out)
+    assert len(want) == len(have), (len(want), len(have))
+    error = sum((a - b) ** 2 for a, b in zip(want, have)) / sum(a * a for a in want)
+    # ffmpeg loses as much when it converts the FLAC file by itself: 2.6e-4, or -36 dB, on this noisy recording.
+    assert error < 5e-4, error
+    got = moroi("split", source, folder / "sides", "--format", "mp3")
+    assert got.returncode == 0 and [p.suffix for p in (folder / "sides").iterdir()] == [".mp3"], got
+
+    # Without a program that can do it, it says so at once and writes nothing.
+    for name, path, reason in (
+        ("none", str(folder / "empty"), "needs ffmpeg"),
+        ("nolame", fake(folder, "nolame", "exit 1"), "it needs LAME"),
+        ("deaf", fake(folder, "deaf", "cat > /dev/null; exit 1"), "it needs LAME"),
+    ):
+        began = time.time()
+        got = moroi("restore", source, made / f"{name}.mp3", path=path)
+        assert got.returncode == 1 and reason in got.stderr and time.time() - began < 1, (name, got)
+    assert sorted(p.name for p in made.iterdir()) == ["-out.flac", "-out.mp3"]
+    print("ok  results are saved as MP3, in step with the FLAC file, or not at all with a reason")
+
+
 def stops_a_hanging_one(folder):
     began = time.time()
     got = moroi("analyze", folder / "a.opus", path=fake(folder, "hanging", "exec sleep 86399"))
@@ -136,9 +174,9 @@ def call(method, address, body=None, kind="application/json"):
         return answer.read()
 
 
-def upload(file):
+def upload(file, **more):
     data = file.read_bytes()
-    order = {"name": file.name, "size": len(data), "preset": "tape", "undo_riaa": False, "format": "flac"}
+    order = {"name": file.name, "size": len(data), "preset": "tape", "undo_riaa": False, "format": "flac", **more}
     job = json.loads(call("POST", "/jobs", json.dumps(order).encode()))["id"]
     for at in range(0, len(data), 1 << 18):
         call("PUT", f"/jobs/{job}/input?offset={at}", data[at : at + (1 << 18)], "application/octet-stream")
@@ -181,6 +219,12 @@ def serves(folder, source):
     with Server(folder, "off", path=fake(folder, "watching", f"touch {mark}; exit 1")):
         status = outcome(upload(folder / "a.opus"))
         assert status["phase"] == "Failed" and "ffmpeg" not in status["note"] and not mark.exists(), status
+        try:
+            upload(source, format="mp3")
+        except urllib.error.HTTPError as error:
+            assert error.code == 422 and "MP3" in error.read().decode()
+        else:
+            raise AssertionError("MP3 without --ffmpeg")
     print("ok  the server leaves ffmpeg alone unless told otherwise")
 
     with Server(folder, "on", "--ffmpeg"):
@@ -190,6 +234,13 @@ def serves(folder, source):
         assert "read with ffmpeg" in json.loads(call("GET", f"/jobs/{job}/report"))["summary"]
         heard, after = call("GET", f"/jobs/{job}/input"), call("GET", f"/jobs/{job}/output")
         assert heard[:4] == after[:4] == b"fLaC" and heard[21:26] == after[21:26]
+
+        job = upload(source, format="mp3", tracks=2)
+        assert outcome(job)["phase"] == "Done"
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/jobs/{job}/output") as answer:
+            assert answer.headers["Content-Type"] == "audio/mpeg" and "restored.mp3" in answer.headers["Content-Disposition"]
+            assert answer.read(3) == b"ID3"
+        assert not (folder / "on" / job / "part").exists() and (folder / "on" / job / "level").read_bytes()[:4] == b"fLaC"
 
         # An hour of sound takes ffmpeg long enough to be deleted in the middle.
         subprocess.run(
@@ -225,6 +276,7 @@ def main():
         reads_other_kinds(folder, source)
         refuses(folder, source)
         survives_bad_programs(folder)
+        writes_mp3(folder, source)
         serves(folder, source)
         hanging.result()
         print("ok  an ffmpeg that hangs, fails or talks nonsense is stopped with a reason")

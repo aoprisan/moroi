@@ -120,6 +120,8 @@ pub fn work(dir: str, id: str, max_pcm: u64, help: moroi_cli.Help) needs { std.s
 priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_cli.Help) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let settings = settings_for(order)?
     let how = volume_for(order)?
+    let container = moroi_cli.Container.named(order.format) ?? { fail refuse(422, "format", "the format must be flac, wav or mp3") }
+    moroi_cli.can_write(container) catch { e => fail unusable(e) }
     let began = now_ms()
     show(dir, id, "Reading the file", 2, began)
     let data = std.sys.Fs.read_regular_bounded(path_of(dir, id, "input"), max_pcm) catch { e => fail storage_fault(e) }
@@ -153,13 +155,12 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
 
     show(dir, id, "Writing the result", 85, began)
     let (after, rise) = moroi_cli.raise_track(order.name, repaired, how) catch { e => fail unusable(e) }
-    if rise is .Some(r) && r.raised_db > 0.0 {
-        // For the players: louder seems better, so what is compared is equally loud.
+    if container is .Mp3 || (rise is .Some(r) && r.raised_db > 0.0) {
+        // For the players: louder seems better, so what is compared is equally loud. And an MP3 would be out of step.
         let sound = moroi_cli.encode(repaired, .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "level"), sound) catch { e => fail storage_fault(e) }
     }
-    let container: moroi_cli.Container = if order.format == "wav" { .Wav } else { .Flac }
-    let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
+    let bytes = moroi_cli.encode_as(after, container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
     let tracks: Option<Vec<Cut>> = .None
     let zip: u64 = 0
@@ -190,7 +191,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
 
 /// Saves each track, and all of them as `tracks.zip`, and returns the size of that too. A recording in one piece has
 /// its track already: the result.
-priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> (Vec<Cut>, u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> (Vec<Cut>, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let found = moroi_cli.tracks_in("the result", whole, count) catch { e => fail unusable(e) }
     let out: Vec<Cut> = []
     if found.len() < 2 { return (move out, 0) }
@@ -202,7 +203,7 @@ priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, cou
     defer std.sys.Fs.close_quiet(move all)
     let rate = whole.sample_rate.to_f64()
     for p in found {
-        let bytes = moroi_cli.encode(moroi_cli.cut(whole, p), container) catch { e => fail unusable(e) }
+        let bytes = moroi_cli.encode_as(moroi_cli.cut(whole, p), container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
         out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
         if !fits { continue }

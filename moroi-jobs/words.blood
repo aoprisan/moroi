@@ -116,7 +116,7 @@ pub fn louder_text(o: Outcome) -> str {
     if o.rise is .Some(r) && r.raised_db >= 0.05 { "All versions play equally loud here, so that you compare the repair. The file you save is ${moroi_cli.fixed(r.raised_db, 1)} dB louder." } else { "" }
 }
 
-pub fn formats() -> Vec<(str, str)> { [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")] }
+pub fn formats() -> Vec<(str, str)> { [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit"), ("mp3", "MP3, 320 kbit/s")] }
 
 /// Numbers of tracks to split into. 0 is as many as there are silences.
 pub fn splits() -> Vec<(str, str)> {

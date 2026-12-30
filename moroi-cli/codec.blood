@@ -105,18 +105,25 @@ priv fn flac_message(e: flac.Error) -> str {
 
 /// Output formats.
 @derive(Copy, Eq, Show)
-pub enum Container { Wav, Flac }
+pub enum Container { Wav, Flac, Mp3 }
+
+/// By the name that options and orders use.
+pub fn Container.named(name: str) -> Option<Container> {
+    if name == "wav" { .Some(.Wav) } else if name == "flac" { .Some(.Flac) } else if name == "mp3" { .Some(.Mp3) } else { .None }
+}
 
 /// The format a file name asks for.
 pub fn container_of(path: str) -> Container fails { Fault } {
     let name = std.text.ascii_lower_str(path)
     if name.ends_with(".wav") { return .Wav }
     if name.ends_with(".flac") { return .Flac }
-    fail Fault { msg: "$path: the output name must end in .wav or .flac" }
+    if name.ends_with(".mp3") { return .Mp3 }
+    fail Fault { msg: "$path: the output name must end in .flac, .wav or .mp3" }
 }
 
-/// Encodes with 24 bits and dither. Samples beyond full scale would clip, so `fit_scale` first.
+/// Encodes as WAV or FLAC, with 24 bits and dither; `encode_as` can do MP3 too. Samples beyond full scale would clip, so `fit_scale` first.
 pub fn encode(t: Track, to: Container) -> Vec<u8> fails { Fault } {
+    if to is .Mp3 { fail Fault { msg: "MP3 needs ffmpeg" } }
     let wav = wav_bytes(t) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
     if to is .Wav { return wav }
     // The canonical header is 44 bytes; an odd payload is followed by a pad byte.

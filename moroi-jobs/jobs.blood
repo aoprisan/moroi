@@ -16,7 +16,7 @@ pub struct Limits {
     pub keep_ms: u64
     /// Uploads that stall go after this long.
     pub stall_ms: u64
-    /// Whether files of other kinds may go to an installed ffmpeg.
+    /// Whether files of other kinds may go to an installed ffmpeg, and results as MP3.
     pub ffmpeg: bool = false
 }
 
@@ -114,7 +114,7 @@ pub fn path_of(dir: str, id: str, file: str) -> str { "$dir/$id/$file" }
 /// Checks an order and turns it into library settings.
 pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     let s = moroi.Settings.preset(o.preset) ?? { fail refuse(422, "preset", "the preset must be vinyl, shellac or tape") }
-    if o.format != "flac" && o.format != "wav" { fail refuse(422, "format", "the format must be flac or wav") }
+    if moroi_cli.Container.named(o.format) is .None { fail refuse(422, "format", "the format must be flac, wav or mp3") }
     if o.clicks is .Some(name) {
         s.set_clicks(moroi.Strength.named(name) ?? { fail refuse(422, "clicks", "the repair of clicks must be off, gentle, normal or strong") })
     }
@@ -144,6 +144,7 @@ pub fn volume_for(o: Order) -> moroi.Volume fails { Refused } {
 /// Creates a job that waits for its upload, and returns its id.
 pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
     let _ = settings_for(o)?
+    if o.format == "mp3" && !l.ffmpeg { fail refuse(422, "format", "this server doesn't write MP3, only FLAC and WAV") }
     if o.name.len() > 255 { fail refuse(422, "name", "the file name is too long") }
     if o.size == 0 { fail refuse(422, "empty", "the file is empty") }
     if o.size > l.max_upload {

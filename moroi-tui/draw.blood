@@ -137,7 +137,7 @@ priv fn about(s: State) -> str {
         n if n == DECLIP => "Rebuild peaks that were recorded too loud. The result gets quieter."
         n if n == DROPOUTS => "Only for tape, in stereo. Fills short moments where one channel sinks."
         n if n == TRACKS => "For a whole side of a record. You get the whole side too. The number from the sleeve helps when the silences are short."
-        n if n == FORMAT => "Both keep everything. FLAC files are smaller."
+        n if n == FORMAT => "FLAC and WAV keep everything, and FLAC files are smaller. MP3 is far smaller and plays anywhere, but loses a little. It needs ffmpeg."
         n if n == CURVE => "Only for transfers made without one, such as with a flat preamplifier."
         n if n == TONE => "In Hz. A tone that should be steady, such as mains hum, corrects wow and flutter. Leave it empty if there is none."
         n if n == CHANNELS => "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has."
@@ -200,8 +200,8 @@ priv fn deck(mut v: tui.View<Msg>, mut s: State) {
             field(mut v, mut s, DROPOUTS, true)
         }
         v.col(width: .Fill, height: .Fill, background: th.raised) { mut v =>
-            heading(mut v, "OUTPUT  /  24 BIT", s.line == FORMAT)
-            segments(mut v, s, FORMAT, ["FLAC", "WAV"])
+            heading(mut v, "OUTPUT", s.line == FORMAT)
+            segments(mut v, s, FORMAT, ["FLAC", "WAV", "MP3"])
             dial(mut v, s, TRACKS, "Tracks")
             gap(mut v)
             heading(mut v, "CHANNELS", s.line == CHANNELS)

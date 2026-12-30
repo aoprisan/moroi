@@ -15,7 +15,7 @@ priv fn fx_side() -> Vec<u8> {
     moroi_cli.encode(moroi_cli.Track { sample_rate: 16_000, stereo: false, samples: x }, .Wav) ?? []
 }
 
-priv fn fx_desk(dir: str) -> Desk { Desk { limits: fx_limits(dir), all_players: [], players: [], home: "/home/me", watched: "", said: "", sound: .None, child: .None } }
+priv fn fx_desk(dir: str) -> Desk { Desk { limits: fx_limits(dir), all_players: [], players: [], home: "/home/me", ffmpeg: false, watched: "", said: "", sound: .None, child: .None } }
 
 priv fn fx_close(move d: Desk) needs { std.sys.Process } {
     let Desk { child, .. } = move d
@@ -95,7 +95,7 @@ test "the form changes with keys and clicks, and sends what was chosen" {
 
 test "every choice of the page is in the form" {
     let s = State.new("")
-    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (FORMAT, 2), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
+    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
         assert choices_at(s, line).len() == count
         s.line = line
         let first = value_at(s, line)
@@ -243,6 +243,9 @@ test "sound starts where the marker is, and moves on to the next player when one
         std.sys.Fs.write(wav, fx_side())?
         let d = fx_desk(data)
         let none = fx_ask(mut d, Ask.Play { take: 1, id: "x", version: .After, at: 0.0 })
+        let choices: moroi_jobs.Choices = std.Default.default()
+        choices.format = "mp3"
+        assert fx_ask(mut d, Ask.Take { path: wav.clone(), choices }) is .Trouble { text } && text.contains("needs ffmpeg")
         let taken = fx_ask(mut d, Ask.Take { path: wav, choices: std.Default.default() })
         let id = if taken is .Taken { id, .. } { id.clone() } else { "" }
         d.all_players = [["/bin/sh", "-c", "exit 1"], ["/bin/sh", "-c", "sleep 9"]]
