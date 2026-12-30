@@ -22,12 +22,26 @@ pub fn decode(data: [u8]) -> Track fails { Fault } { decode_within(data, MAX_BYT
 /// Like `decode`, but refuses a compressed file that would expand to more than `max_pcm` bytes. A tiny file
 /// can hold hours of silence.
 pub fn decode_within(data: [u8], max_pcm: u64) -> Track fails { Fault } {
-    if has_tag(data, b"RIFF") { return decode_wav(data)? }
-    if has_tag(data, b"fLaC") { return decode_flac(data, max_pcm)? }
-    let format = moroi_codecs.format_of(data) ?? { fail Fault { msg: "not a WAV, FLAC, MP3 or M4A file" } }
+    match move read_known(data, max_pcm)? {
+        .Known(track) => track
+        .Foreign(why) => fail Fault { msg: move why }
+    }
+}
+
+/// A file that was read, or why there is no decoder for it here.
+enum Reading { Known(Track), Foreign(str) }
+
+fn read_known(data: [u8], max_pcm: u64) -> Reading fails { Fault } {
+    if has_tag(data, b"RIFF") { return .Known(decode_wav(data)?) }
+    if has_tag(data, b"fLaC") { return .Known(decode_flac(data, max_pcm)?) }
+    let format = moroi_codecs.format_of(data) ?? { return .Foreign("not a WAV, FLAC, MP3 or M4A file") }
     // Most of these have no bit depth of their own, so they count as 16 bit.
-    let a = moroi_codecs.decode(data, max_pcm / 2) catch { e => fail Fault { msg: "${format.name()} file ${e.message()}" } }
-    Track { sample_rate: a.sample_rate, stereo: a.stereo, samples: move a.samples }
+    let a = moroi_codecs.decode(data, max_pcm / 2) catch { e => {
+        let why = "${format.name()} file ${e.message()}"
+        if e is .HighEfficiency || e is .Channels || e is .Unsupported { return .Foreign(move why) }
+        fail Fault { msg: move why }
+    } }
+    .Known(Track { sample_rate: a.sample_rate, stereo: a.stereo, samples: move a.samples })
 }
 
 priv fn has_tag(data: [u8], tag: [u8]) -> bool {

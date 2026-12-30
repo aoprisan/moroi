@@ -22,6 +22,8 @@ pub enum Command {
         time_limit: u64,
         @cli.Command(help: "Request header in which your proxy writes the client's address, such as X-Forwarded-For", default: "", value_name: "HEADER")
         address_header: str,
+        @cli.Command(help: "Let an installed ffmpeg read files of other kinds. It then works on files from strangers, so give the server a container or an account of its own")
+        ffmpeg: bool,
     }
     /// Restore one job; the server runs this itself
     Work {
@@ -31,6 +33,8 @@ pub enum Command {
         id: str,
         @cli.Command(help: "Most bytes of uncompressed audio", default: "500000000", value_name: "BYTES")
         max_pcm: u64,
+        @cli.Command(help: "Let ffmpeg read files of other kinds")
+        ffmpeg: bool,
     }
 }
 
@@ -45,10 +49,10 @@ priv fn scaled(name: str, value: u64, scale: u64, most: u64) -> u64 fails { Stop
 
 priv fn why(e: std.sys.IoError) -> str { if e.path.len() > 0 { "${e.path}: ${e.kind.message()}" } else { e.kind.message().clone() } }
 
-priv fn run(command: Command) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     match command {
-        .Work { data, id, max_pcm } => moroi_jobs.work(data, id, max_pcm) catch { moroi_jobs.Refused { msg, .. } => fail Stop { msg: msg.clone() } }
-        .Serve { data, port, max_upload, max_stored, max_jobs, keep, time_limit, address_header } => {
+        .Work { data, id, max_pcm, ffmpeg } => moroi_jobs.work(data, id, max_pcm, if ffmpeg { .Ffmpeg } else { .Nobody }) catch { moroi_jobs.Refused { msg, .. } => fail Stop { msg: msg.clone() } }
+        .Serve { data, port, max_upload, max_stored, max_jobs, keep, time_limit, address_header, ffmpeg } => {
             std.sys.Fs.make_dir_all(data) catch { e => fail Stop { msg: why(e) } }
             // The worker processes must find it whatever their folder is.
             let dir = std.sys.Fs.resolve(data) catch { e => fail Stop { msg: why(e) } }
@@ -59,6 +63,7 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
                 max_jobs: scaled("max-jobs", max_jobs, 1, 10_000)?
                 keep_ms: scaled("keep", keep, 3_600_000, 100_000)?
                 stall_ms: 3_600_000
+                ffmpeg
             }
             let budget_ns = scaled("time-limit", time_limit, 60_000_000_000, 10_000)?
             serve(limits, port, budget_ns, address_header)?

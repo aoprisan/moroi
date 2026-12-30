@@ -140,7 +140,7 @@ test "a recording is restored, shown, saved and split without touching the origi
         let waiting = fx_screen(mut s, 80, 24)
         // Nothing new, nothing to say.
         let quiet = look(mut d) is .None
-        let worked = (try moroi_jobs.work(data, id, 100_000_000)).is_ok()
+        let worked = (try moroi_jobs.work(data, id, 100_000_000, .Nobody)).is_ok()
         if look(mut d) is .Some(m) { let _ = update(mut s, m) }
 
         let _ = key(mut s, 115, 0)

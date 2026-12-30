@@ -1,7 +1,7 @@
 Package {
     name: "moroi_cli"
     version: "0.8.0"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Process, .Stdio]
     deps: [
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
         Dep { name: "moroi_codecs", source: .Path { path: "../moroi-codecs" }, caps: [] }

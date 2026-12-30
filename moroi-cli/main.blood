@@ -47,11 +47,13 @@ pub enum Command {
     Curves
 }
 
-priv fn read_track(path: str) -> Track needs { std.sys.Fs } fails { Fault } {
+priv fn read_track(path: str) -> Track needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch {
         std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
     }
-    decode(data) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+    let heard = decode_or_ask(path, data, MAX_BYTES, .Ffmpeg) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+    if heard.by_ffmpeg { std.sys.Stdio.eprintln("$path: read with ffmpeg") }
+    move heard.track
 }
 
 /// Grades `t`; `path` only names it in errors.
@@ -88,7 +90,7 @@ pub fn report_text(path: str, t: Track, r: moroi.Report) -> str {
     out
 }
 
-priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     match command {
         .Analyze { input, json } => {
             let track = read_track(input)?
@@ -115,7 +117,7 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
     }
 }
 
-priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let container: Container = if format == "flac" { .Flac } else if format == "wav" { .Wav } else { fail Fault { msg: "unknown format '$format': use flac or wav" } }
     let side = read_track(input)?
     let _ = fit_scale(mut side.samples)
@@ -323,7 +325,7 @@ pub fn curves_text() -> str {
 }
 
 /// The whole command, given its arguments. Returns the exit status.
-pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try {
         run(cli.parse<Command>(args)?)?
         0

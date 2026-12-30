@@ -58,7 +58,7 @@ test "corrupted files fail or decode, but never trap" {
 }
 
 test "analyze prints text and JSON" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let file = dir.join("tone.wav")?
@@ -94,7 +94,7 @@ test "samples beyond full scale are lowered, not clipped" {
 }
 
 test "restore writes a file, never over the original" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let file = dir.join("tone.wav")?
@@ -137,7 +137,7 @@ test "nothing is compared when the speed was corrected" {
 }
 
 test "split writes each track, and nothing over a file" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture } {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let file = dir.join("Side A.wav")?

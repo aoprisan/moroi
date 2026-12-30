@@ -24,10 +24,10 @@ pub fn Error.message(e: Error) -> str {
     match e {
         .NoAudio => "holds no sound that can be read"
         .TooLong => "holds more audio than fits here"
-        .HighEfficiency => "is HE-AAC, which cannot be read yet; convert it to WAV or FLAC first"
+        .HighEfficiency => "is HE-AAC, which moroi cannot read"
         .Protected => "is copy-protected, so it cannot be read"
         .Channels => "has more than two channels; only mono and stereo are supported"
-        .Unsupported => "is of a kind that cannot be read yet; convert it to WAV or FLAC first"
+        .Unsupported => "is of a kind that moroi cannot read"
     }
 }
 

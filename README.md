@@ -53,7 +53,17 @@ A lossless recording (WAV, FLAC or ALAC) is better if you have the choice: compr
 
 - Silence that the encoder says it added at both ends is left out, so the length is that of the original.
 - Damaged pieces become silence, and the rest stays in time.
-- HE-AAC, bought music with copy protection and more than two channels are refused with a reason.
+- Bought music with copy protection is refused with a reason.
+
+## Other files
+
+If `ffmpeg` is installed, `moroi` and `moroi-tui` use it for the kinds of files they cannot read themselves: AIFF, CAF, Opus, Ogg, WMA, AC-3, HE-AAC, sound in most videos and others. `moroi` says so when it does. `moroi` does not include or need ffmpeg.
+
+- It reads the first track of sound, and mixes more than two channels down to stereo. A WAV or FLAC with more than two channels is refused.
+- Files that `moroi` knows but finds broken, too long or protected do not go to ffmpeg.
+- ffmpeg runs as a program of its own, may only open files of a fixed list of kinds (no playlists, which name other files) and no network addresses, and is stopped if it sends nothing for a minute or has used ten minutes of processor time. On Linux it gets at most 2 GB of memory.
+
+The server only does this when started with `--ffmpeg`. It then hands files from strangers to a large program with a history of security holes, so keep ffmpeg up to date, and give the server a container or an account that can reach nothing else.
 
 ## Server
 
@@ -186,7 +196,7 @@ blood build decode.main -o build/decode
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
 
-`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. CI runs all of this on Linux for every push.
+`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. CI runs all of this on Linux for every push.
 
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).

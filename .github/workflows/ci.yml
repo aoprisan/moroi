@@ -37,5 +37,6 @@ jobs:
         run: |
           build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac
           build/moroi analyze build/worn.flac
+      - run: python3 tools/check_ffmpeg.py build/fixture
       - run: python3 tools/check_page.py build/fixture
       - run: python3 tools/check_tui.py build/fixture

@@ -68,7 +68,7 @@ test "a recording goes through upload, restoration and download" {
             let late = http.call_exchange(http.TestReq.put("/api/jobs/$id/input?offset=${wav.len()}").body_bytes([0u8]))
             assert late.status == 409 && fx_code(late) == "complete"
 
-            moroi_jobs.work(l.dir, id, l.max_upload)?
+            moroi_jobs.work(l.dir, id, l.max_upload, .Nobody)?
             let s = http.call_exchange(http.TestReq.get("/api/jobs/$id")).json<moroi_jobs.Status>()?
             assert s.phase is .Done && s.percent == 100
             let report = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<moroi_jobs.Outcome>()?
@@ -203,7 +203,7 @@ test "files that are not audio fail with a reason" {
         for bytes in [std.bytes.of_str("hello").clone(), wav[0..30].to_vec(), wav[0..44].to_vec()] {
             let id = moroi_jobs.create(l, fx_order(bytes.len()))?
             let _ = moroi_jobs.append(l, id, 0, bytes)?
-            moroi_jobs.work(l.dir, id, l.max_upload)?
+            moroi_jobs.work(l.dir, id, l.max_upload, .Nobody)?
             let s = moroi_jobs.status(l.dir, id)?
             assert s.phase is .Failed && s.note.len() > 0
         }
@@ -267,7 +267,7 @@ test "the page takes a recording, follows it and shows the result" {
 
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         assert m.job is .Some(job) && job.phase is .Queued
-        moroi_jobs.work(l.dir, m.id, l.max_upload)?
+        moroi_jobs.work(l.dir, m.id, l.max_upload, .Nobody)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: m.id.clone() }))
         let html = fx_html(m)
         assert html.contains("href=\"/api/jobs/${m.id}/output\"") && html.contains("src=\"/api/jobs/${m.id}/input\"") && html.contains("src=\"/api/jobs/${m.id}/removed\"") && html.contains("Clicks per minute") && html.contains("<path class=\"after\"")
@@ -316,7 +316,7 @@ test "a client can only send what the page has buttons for" {
     let m: Page = std.Default.default()
     let file = dreyri.File { field: "recording", name: "a", size: 1, path: "/etc/passwd" }
     let forged: Vec<Msg> = [
-        Msg.Hello, Msg.Take { file, order: fx_order(1) }, Msg.Look { id: "x" }, Msg.Erase { id: "x" }, Msg.Welcome { max_mb: 1, keep_hours: 1 }
+        Msg.Hello, Msg.Take { file, order: fx_order(1) }, Msg.Look { id: "x" }, Msg.Erase { id: "x" }, Msg.Welcome { max_mb: 1, keep_hours: 1, others: true }
         Msg.Again { id: "x", order: fx_order(1) }, Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
     ]
     for msg in forged { assert !dreyri.Live.accepts(m, msg) }
@@ -378,7 +378,7 @@ test "a finished recording can be restored again with other settings" {
         fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
         fx_tell(mut m, Msg.Send, fx_form("", 0, []))
         assert !m.sending && !fx_html(m).contains("Restore again")
-        moroi_jobs.work(l.dir, first, l.max_upload)?
+        moroi_jobs.work(l.dir, first, l.max_upload, .Nobody)?
         assert fx_go(mut m, "/jobs/$first/again")
         fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
         let html = fx_html(m)
@@ -398,7 +398,7 @@ test "a finished recording can be restored again with other settings" {
         // They share nothing but the bytes.
         moroi_jobs.remove(l.dir, first)?
         assert std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "input"))? == wav
-        moroi_jobs.work(l.dir, id, l.max_upload)?
+        moroi_jobs.work(l.dir, id, l.max_upload, .Nobody)?
         fx_tell(mut m, fx_ask(l, Msg.Look { id: id.clone() }))
         assert m.job is .Some(job) && job.phase is .Done && job.name == "Side \"A\".wav"
         let shown = fx_html(m)
@@ -432,7 +432,7 @@ test "the tracks of a side can be downloaded" {
             for (asked_for, count) in [(2u64, 2u64), (0, 0), (3, 2)] {
                 let id = moroi_jobs.create(l, moroi_jobs.Order { tracks: .Some(asked_for), ..fx_order(wav.len()) })?
                 let _ = moroi_jobs.append(l, id, 0, wav)?
-                moroi_jobs.work(l.dir, id, l.max_upload)?
+                moroi_jobs.work(l.dir, id, l.max_upload, .Nobody)?
                 let tracks = http.call_exchange(http.TestReq.get("/api/jobs/$id/report")).json<moroi_jobs.Outcome>()?.tracks ?? { assert false; return }
                 assert tracks.len() == count
                 for n in 1..=count {

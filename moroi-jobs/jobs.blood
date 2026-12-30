@@ -16,6 +16,8 @@ pub struct Limits {
     pub keep_ms: u64
     /// Uploads that stall go after this long.
     pub stall_ms: u64
+    /// Whether files of other kinds may go to an installed ffmpeg.
+    pub ffmpeg: bool = false
 }
 
 /// What the client asks for.
@@ -157,10 +159,13 @@ priv fn room_for(o: Order) -> u64 {
     small * if o.tracks is .Some(_) { 5 } else { 4 }
 }
 
+priv const SMALL: [str; 16] = [".mp3", ".m4a", ".mp4", ".aac", ".opus", ".ogg", ".oga", ".webm", ".mka", ".mkv", ".mov", ".wma", ".ac3", ".amr", ".3gp", ".mp2"]
+
 /// Whether a file with this name is compressed well below the size of a FLAC.
 pub fn is_small(name: str) -> bool {
     let low = std.text.ascii_lower_str(name)
-    low.ends_with(".mp3") || low.ends_with(".m4a") || low.ends_with(".mp4") || low.ends_with(".aac")
+    for end in SMALL { if low.ends_with(end) { return true } }
+    false
 }
 
 /// What a job takes now, leaving out its tracks.
