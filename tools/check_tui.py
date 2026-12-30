@@ -73,7 +73,7 @@ def main():
         assert "● Normal" in t.text() and "● FLAC" in t.text(), t.text()
         t.send(RIGHT)
         assert "‹ Shellac ›" in t.text() and "dense crackle" in t.text(), t.text()
-        t.send(DOWN * 6 + RIGHT)
+        t.send(DOWN * 7 + RIGHT)
         assert "‹ Split it at the silences ›" in t.text(), t.text()
         t.click("●─  Rebuild them")
         assert "─●  Rebuild them" in t.text(), t.text()

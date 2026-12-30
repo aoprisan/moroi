@@ -121,7 +121,7 @@ priv fn keys(mut v: tui.View<Msg>, all: Vec<(u32, str, str)>) {
     }
 }
 
-priv const LABELS: [str; 15] = ["Recording", "Preset", "Clicks", "Hiss", "Volume", "Loud peaks", "Dropouts", "Tracks", "Save as", "Channels", "Playback curve", "Steady tone", "Speed", "RIAA", "Restore"]
+priv const LABELS: [str; 15] = ["Recording", "Preset", "Clicks", "Hiss", "Volume", "Loud peaks", "Dropouts", "Save as", "Tracks", "Channels", "Playback curve", "Steady tone", "Speed", "RIAA", "Restore"]
 
 /// What the current line is about.
 priv fn about(s: State) -> str {
@@ -132,8 +132,8 @@ priv fn about(s: State) -> str {
             ""
         }
         n if n == CLICKS => "Clicks and crackle. Gentle keeps more of the music, strong takes out more of the damage."
-        n if n == HISS => "Steady noise behind the music. Gentle keeps more of the music."
-        n if n == VOLUME => "Hiss gets louder with the music, so turn it down first. “Loud” is what streaming services play at, and holds back the highest peaks."
+        n if n == HISS => "Steady noise behind the music. −6 dB keeps more of the music, −20 dB takes out more of the noise."
+        n if n == VOLUME => "Hiss gets louder with the music, so turn it down first. −14 LUFS is what streaming services play at, and holds back the highest peaks."
         n if n == DECLIP => "Rebuild peaks that were recorded too loud. The result gets quieter."
         n if n == DROPOUTS => "Only for tape, in stereo. Fills short moments where one channel sinks."
         n if n == TRACKS => "For a whole side of a record. You get the whole side too. The number from the sleeve helps when the silences are short."

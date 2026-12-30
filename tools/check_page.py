@@ -324,6 +324,20 @@ def opens_compressed(page, data, fixtures):
     ok("MP3 and M4A files are restored, and before and after are in step")
 
 
+def takes_drops(page, fixtures):
+    """Files dropped near the edges of the panel, also when one is chosen already. Anywhere else the browser would open them."""
+    page.goto(URL)
+    mouse = page.context.new_cdp_session(page)
+    for name, across, down in (("worn.wav", 0.95, 0.1), ("clean.wav", 0.05, 0.9), ("worn.wav", 0.95, 0.9), ("clean.wav", 0.05, 0.05), ("worn.wav", 0.5, 0.5)):
+        box = page.locator(".drop").bounding_box()
+        at = {"x": box["x"] + box["width"] * across, "y": box["y"] + box["height"] * down}
+        files = {"items": [], "files": [str(fixtures / name)], "dragOperationsMask": 1}
+        for kind in ("dragEnter", "dragOver", "drop"):
+            mouse.send("Input.dispatchDragEvent", {"type": kind, "data": files, **at})
+        page.wait_for_function("name => document.querySelector('#recording')?.files[0]?.name === name", arg=name, timeout=5_000)
+    ok("a file can be dropped anywhere on the panel, and another one after it")
+
+
 def refuses(page):
     page.click("text=Restore another")
     expect(page).to_have_url(URL + "/")
@@ -394,6 +408,7 @@ def main():
             opens_compressed(page, data, fixtures)
             refuses(page)
             server = outlives_a_restart(page, data, fixtures, server)
+            takes_drops(page, fixtures)
 
             phone = tab(viewport={"width": 375, "height": 700})
             phone.locator("summary").click()
