@@ -110,6 +110,8 @@ pub struct Restored {
     pub hum_hz: Option<u32>
     /// Whether noise was turned down. There may be none to find.
     pub denoised: bool
+    /// The music never paused to show its hiss, so some of what was turned down may be music.
+    pub hiss_guessed: bool
     /// The largest speed error that was corrected, in percent. `.None` when it was not asked for or
     /// the reference was of no use.
     pub wow_percent: Option<f64>
@@ -184,12 +186,14 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
 
     on_stage(.Filters)
     let denoised = false
+    let hiss_guessed = false
     for c in 0..sides.len() {
         if s.dehum is .Some(q) && hum is .Some(h) { sides[c] = dehum(sides[c], rate, h, q) }
         if s.rumble is .Some(hz) { sides[c] = remove_rumble(sides[c], rate, hz) }
         if s.denoise is .Some(most) && noise_of(sides[c], rate, s.noise_sample)? is .Some(noise) {
             sides[c] = denoise(sides[c], noise, most)
             denoised = true
+            hiss_guessed = hiss_guessed || noise.guessed
         }
     }
     if map is .Some(m) {
@@ -205,7 +209,7 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
     let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[1]) }
     let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))
     let wow_percent: Option<f64> = if map is .Some(m) { .Some(m.peak_percent) } else { .None }
-    Restored { samples: move out, peaks, clicks, crackles, hum_hz: hum_number(hum), denoised, wow_percent, gain_db }
+    Restored { samples: move out, peaks, clicks, crackles, hum_hz: hum_number(hum), denoised, hiss_guessed, wow_percent, gain_db }
 }
 
 /// What the repairs took out of `input` to give `output`, both in the same layout: clicks, hum, rumble and hiss. Music

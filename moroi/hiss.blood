@@ -1,0 +1,124 @@
+/// Finds the hiss of a tape or disc where the music pauses.
+///
+/// Cymbals and the upper partials of music hide hiss and look much like it, so its level can't be read while they
+/// sound. But a recording needs to pause only once, for a third of a second. What tells such a moment from music: the
+/// treble stands still, because hiss neither starts nor fades, and it is even across the spectrum, because hiss has no
+/// tones. Bass notes may ring on, as only the treble is looked at.
+///
+/// Known limits: music without any pause hides its hiss, and steady rain or applause passes for it.
+namespace moroi
+
+/// Hiss, and a moment in which nothing covers it.
+@derive(Copy, Eq, Show)
+pub struct Hiss {
+    /// RMS level between 3 and 12 kHz, or up to what the sample rate holds, in dBFS.
+    pub level_db: f64
+    /// The moment, in frames: the first, and the one after the last.
+    pub from: u64
+    pub to: u64
+}
+
+priv const HISS_LOW_HZ: f64 = 3000.0
+/// Quarter octaves, up to 12 kHz. Hiss is even within each, whatever its colour.
+priv const HISS_BANDS: u64 = 8
+/// Too little treble below this rate.
+priv const HISS_MIN_RATE: u32 = 16_000
+/// A moment is two halves of this many spectra each.
+priv const HISS_HALF: u64 = 4
+/// How far the treble may move within the moment, from the weakest to the strongest spectrum, in dB.
+priv const HISS_STEADY_DB: f64 = 2.0
+/// Geometric over arithmetic mean of the bands' bins. Averaged over a moment it is about 0.93 for noise, and near 0
+/// for tones.
+priv const HISS_FLATNESS: f64 = 0.88
+/// Nobody hears hiss below this, and the rounding of 16-bit files comes close to it.
+priv const HISS_FAINT_DB: f64 = -80.0
+
+/// Half a moment: the power per bin summed over its spectra, and the weakest and strongest of them.
+priv struct HalfMoment { power: Vec<f64>, weakest: f64, strongest: f64 }
+
+/// The hiss of `x` at the quietest moment that holds nothing else. `.None` when there is no such moment, or no hiss
+/// that anyone could hear.
+pub fn find_hiss(x: [f32], rate: SampleRate) -> Option<Hiss> {
+    let r: u32 = rate
+    if r < HISS_MIN_RATE { return .None }
+    let n = denoise_size(rate)
+    let edges = hiss_edges(n, r)
+    let half = HISS_HALF * n
+    let win = audio.hann_window(n)
+    // Turns the power of the bins on one side into a mean square.
+    let scale = 2.0 / (n.to_f64() * window_power(n))
+    let best: Option<Hiss> = .None
+    let last: Option<HalfMoment> = .None
+    for i in 0..x.len() / half {
+        let now = half_moment(x[i * half..(i + 1) * half], win, edges)
+        if last is .Some(before) {
+            let moves = power_db(std.f64.max(now.strongest, before.strongest) * scale) - power_db(std.f64.min(now.weakest, before.weakest) * scale)
+            let (level, flat) = evenness(before.power, now.power, edges)
+            let level_db = power_db(level * scale)
+            let quieter = if best is .Some(b) { level_db < b.level_db } else { true }
+            if quieter && level_db >= HISS_FAINT_DB && moves <= HISS_STEADY_DB && flat >= HISS_FLATNESS {
+                best = .Some(Hiss { level_db, from: (i - 1) * half, to: (i + 1) * half })
+            }
+        }
+        last = .Some(now)
+    }
+    best
+}
+
+/// The first bin of each band, and the one after the last band.
+priv fn hiss_edges(n: u64, rate: u32) -> Vec<u64> {
+    let bin = rate.to_f64() / n.to_f64()
+    let edges: Vec<u64> = []
+    for i in 0..=HISS_BANDS {
+        let hz = HISS_LOW_HZ * std.f64.pow(2.0, i.to_f64() / 4.0)
+        // Converters and codecs fade out near half the sample rate.
+        if hz > 0.45 * rate.to_f64() { break }
+        edges.push(std.f64.ceil(hz / bin).to_u64())
+    }
+    edges
+}
+
+/// The caller gives `HISS_HALF` windows of samples.
+priv fn half_moment(x: [f32], win: [f32], edges: [u64]) -> HalfMoment {
+    let n = win.len()
+    let first = edges[0]
+    let end = edges[edges.len() - 1]
+    let power: Vec<f64> = Vec.filled(end - first, 0.0)
+    let weakest = std.f64.MAX
+    let strongest = 0.0
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    for f in 0..HISS_HALF {
+        for i in 0..n {
+            re[i] = x[f * n + i] * win[i]
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        let total = 0.0
+        for b in first..end {
+            let p = bin_power(re, im, b)
+            power[b - first] = power[b - first] + p
+            total += p
+        }
+        weakest = std.f64.min(weakest, total)
+        strongest = std.f64.max(strongest, total)
+    }
+    HalfMoment { power: move power, weakest, strongest }
+}
+
+/// The mean power of a spectrum over both halves, and how even it is within the bands, from 0 to 1.
+priv fn evenness(a: [f64], b: [f64], edges: [u64]) -> (f64, f64) {
+    let total = 0.0
+    let even = 0.0
+    for k in 1..edges.len() {
+        let logs = 0.0
+        for i in edges[k - 1] - edges[0]..edges[k] - edges[0] {
+            let p = (a[i] + b[i]) / (2 * HISS_HALF).to_f64()
+            total += p
+            logs += std.f64.ln(std.f64.max(p, 1.0e-30))
+        }
+        let count = (edges[k] - edges[k - 1]).to_f64()
+        even += count * std.f64.exp(logs / count)
+    }
+    (total, if total > 0.0 { std.f64.min(even / total, 1.0) } else { 0.0 })
+}

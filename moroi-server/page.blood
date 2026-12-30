@@ -36,6 +36,8 @@ pub enum Msg {
     AskDelete
     KeepIt
     Delete
+    /// Restore again with one more repair.
+    Also { extra: moroi_jobs.Extra }
     // For `Desk`.
     Hello
     Take { file: dreyri.File, order: moroi_jobs.Order }
@@ -65,7 +67,7 @@ impl dreyri.Live<Msg> for Page {
 
     fn style(_m: Page) -> str { PAGE_CSS.clone() }
 
-    fn accepts(_m: Page, msg: Msg) -> bool { msg is .Send || msg is .AskDelete || msg is .KeepIt || msg is .Delete }
+    fn accepts(_m: Page, msg: Msg) -> bool { msg is .Send || msg is .Also || msg is .AskDelete || msg is .KeepIt || msg is .Delete }
 
     fn start(mut _m: Page, mut fx: dreyri.Effects<Msg>) { fx.ask(Msg.Hello, Msg.Busy) }
 
@@ -100,10 +102,20 @@ impl dreyri.Live<Msg> for Page {
                 m.sending = true
                 fx.ask(Msg.Take { file, order }, Msg.Busy)
             }
+            .Also(extra) => {
+                let .Some(job) = m.job else { return }
+                let .Some(before) = m.order else { return }
+                if m.sending || !(job.phase is .Done) { return }
+                let order = moroi_jobs.order_of(moroi_jobs.choices_with(before, extra), job.name, job.size) catch { moroi_jobs.Refused { msg: why, .. } => { m.problem = moroi_jobs.sentence(why); return } }
+                m.sending = true
+                fx.ask(Msg.Again { id: m.id.clone(), order }, Msg.Busy)
+            }
             .Taken(id) => {
+                // Whether it was asked for on the page of the job that is still open.
+                let mine = m.sending && m.job is .Some(_)
                 m.sending = false
                 // The tab may have gone to another job meanwhile. Otherwise `visit` opens this one.
-                if m.id == "" || m.again { fx.go("/jobs/$id") }
+                if m.id == "" || m.again || mine { fx.go("/jobs/$id") }
             }
             .Seen { job, order, outcome } => {
                 m.asking = false
@@ -149,7 +161,7 @@ impl dreyri.Live<Msg> for Page {
             if m.problem != "" { v.leaf("p", [("class", "problem"), ("role", "alert")], m.problem) }
             if m.sending {
                 deck(mut v, "turning") { mut v =>
-                    v.leaf("h1", [], if m.again { "Starting again" } else { "Uploaded" })
+                    v.leaf("h1", [], if m.job is .Some(_) { "Starting again" } else { "Uploaded" })
                     v.leaf("p", [("role", "status")], "Putting it in the queue")
                 }
             } else if m.id == "" || choosing(m) { form(mut v, m) }
@@ -342,8 +354,13 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     if moroi_jobs.louder_text(o) != "" { v.leaf("p", [("class", "hint"), ("id", "louder")], moroi_jobs.louder_text(o)) }
                     if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
                     v.leaf("p", [("id", "summary")], "${moroi_jobs.asked(m.order)}${moroi_jobs.sentence(o.summary)}")
-                    if m.order is .Some(asked_for) && moroi_jobs.was_too_loud(o, asked_for) {
-                        v.leaf("p", [("id", "clipped")], "This was recorded too loud: ${o.before.clipped_samples} samples are cut off. “Try other settings” can rebuild the peaks.")
+                    if m.order is .Some(asked_for) {
+                        for a in moroi_jobs.advice(o, asked_for) {
+                            v.el("p", [("class", "advice")]) { mut v =>
+                                v.leaf("span", [], a.why)
+                                v.button([("class", "plain"), ("data-dreyri-once", "")], moroi_jobs.capital(a.label), Msg.Also { extra: a.extra })
+                            }
+                        }
                     }
                     v.el("div", [("class", "actions")]) { mut v =>
                         v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${moroi_jobs.megabytes(job.output_size)})")
@@ -566,7 +583,7 @@ figcaption .before::before { background: var(--coral); }
 .versions label:hover span { background: #ffffff1f; }
 .versions :checked + span { background: #fff; color: #12142b; }
 .versions :focus-visible + span { outline: 3px solid #fff; outline-offset: 3px; }
-#clipped { margin-top: .75rem; }
+.deck .advice { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-top: 1rem; }
 .deck .hint { margin: -.5rem 0 1.5rem; font-size: .9375rem; }
 audio { display: none; width: 100%; height: 3.25rem; color-scheme: light; }
 .player:has([value=input]:checked) #audio-input, .player:has([value=output]:checked) #audio-output, .player:has([value=removed]:checked) #audio-removed { display: block; }

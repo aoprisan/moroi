@@ -183,3 +183,15 @@ test "the volume is full or a loudness" {
     assert rise_text(.None) == "" && rise_text(.Some(Rise { raised_db: 0.0, held_db: 0.0 })).contains("already")
     assert rise_text(.Some(Rise { raised_db: 8.76, held_db: 2.0 })) == ", then turned it up by 8.8 dB, holding back peaks by up to 2.0 dB"
 }
+
+test "advice names what was not asked for" {
+    let hiss: Vec<f32> = Vec.with_capacity(96_000)
+    let st: u64 = 5
+    for _ in 0..96_000 { hiss.push((audio.rng_u01(mut st) - 0.5) * 0.02) }
+    let r = grade_track("x", Track { sample_rate: 44_100, stereo: false, samples: move hiss })?
+    let s = moroi.Settings.vinyl()
+    let both = advice("a b.wav", r, s, 3)
+    assert both.contains("--denoise 12") && both.contains("3 tracks: moroi split \"a b.wav\" FOLDER")
+    s.denoise = moroi.Reduction.check(12.0)
+    assert advice("a.wav", r, s, 1) == "" && advice("a.wav", r, s, 0) == ""
+}

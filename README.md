@@ -132,9 +132,11 @@ In this order:
 4. **Decrackle** (`shellac` preset) does the same for dense, weak impulses, in two rounds.
 5. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
 6. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
-7. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. Point `--noise-sample
-   FROM-TO` at a stretch without music if there is one: an estimate from the music itself runs high, and
-   on a recording with hardly any hiss it does more harm than good.
+7. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. It learns
+   the hiss from a moment where the music pauses, a third of a second is enough, and from the quietest tenth of
+   each frequency. If the music never pauses, `moroi` says that it guesses. A guess runs high and can take more
+   from cymbals and guitars than from the hiss, so listen to what was removed. `--noise-sample FROM-TO` points
+   at a stretch without music by hand.
 8. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
    made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
@@ -155,6 +157,11 @@ In this order:
 
 On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
+
+After a restoration, `moroi` suggests what else would help: turning down hiss that is less than 45 dB below the
+loudness, splitting a side with several tracks and, on the page and in the terminal program, rebuilding peaks. The
+page has a button for each and the terminal program a key. Both restore the recording again, with everything else as
+it was, and keep the first result.
 
 Rebuilding peaks, denoising, speed correction and more volume are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
@@ -182,6 +189,7 @@ Live records and medleys have no gaps, and a long pause within a piece looks lik
 | `clicks_per_minute` | Impulses at least 8 robust deviations above what an autoregressive model predicts from both sides. One that hits both channels counts once. |
 | `crackle_density` | Weaker impulses (4.5 to 8 deviations) per second. |
 | `noise_floor_db` | Steady broadband noise from 200 Hz up, in dBFS RMS. An upper bound when the music never pauses. |
+| `hiss_db` | Hiss between 3 and 12 kHz, where the music pauses and shows it. None if it never does, below -80 dBFS, or below a sample rate of 16 kHz. |
 | `hum_hz`, `hum_level_db` | Mains hum at 50 or 60 Hz, and the RMS level of its harmonics. Needs 2 seconds of audio. |
 | `lufs`, `true_peak_db` | BS.1770-4 integrated loudness and 4x oversampled peak. Mono counts as one channel. |
 | `dc_offset` | Mean sample value of the worse channel. |

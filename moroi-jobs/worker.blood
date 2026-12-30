@@ -16,6 +16,8 @@ pub struct Outcome {
     pub tracks: Option<Vec<Cut>>
     /// How the result was made louder. `.None` when nobody asked for it.
     pub rise: Option<moroi_cli.Rise> = .None
+    /// How many tracks it seems to hold. `.None` when it was to be split, and in reports of older versions.
+    pub pieces: Option<u64> = .None
 }
 
 /// One track of the result, saved as `track-1` and so on.
@@ -161,6 +163,11 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
         tracks = .Some(save_tracks(dir, id, after, if n == 0 { .None } else { .Some(n) }, container)?)
     }
     show(dir, id, "Measuring the result", 92, began)
+    let pieces: Option<u64> = .None
+    if order.tracks is .None {
+        let found = moroi_cli.tracks_in("the result", after, .None) catch { e => fail unusable(e) }
+        pieces = .Some(found.len())
+    }
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
     let taken = moroi_cli.removed_track(before, repaired, settings, repairs) catch { e => fail unusable(e) }
     if taken is .Some(gone) {
@@ -170,7 +177,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     let summary = moroi_cli.repairs_text(repairs, settings)
     summary.push(moroi_cli.rise_text(rise))
     if by_ffmpeg { summary.push("; read with ffmpeg") }
-    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise }
+    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise, pieces }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 
