@@ -110,12 +110,13 @@ pub const CLICKS: u64 = 2
 pub const HISS: u64 = 3
 pub const VOLUME: u64 = 4
 pub const DECLIP: u64 = 5
-pub const TRACKS: u64 = 6
-pub const FORMAT: u64 = 7
-pub const CURVE: u64 = 8
-pub const TONE: u64 = 9
-pub const UNDO: u64 = 10
-pub const GO: u64 = 11
+pub const DROPOUTS: u64 = 6
+pub const TRACKS: u64 = 7
+pub const FORMAT: u64 = 8
+pub const CURVE: u64 = 9
+pub const TONE: u64 = 10
+pub const UNDO: u64 = 11
+pub const GO: u64 = 12
 
 priv const KEY_SPACE: u32 = 32
 
@@ -284,6 +285,7 @@ priv fn key_form(mut s: State, code: u32, mods: u8) -> tui.Action {
         n if n == RECORDING => if forward && s.again == "" { s.screen = .Files; s.pick = 0; s.asks.push(Ask.Open { path: s.dir.clone() }) }
         n if n == GO => if forward { go(mut s) }
         n if n == DECLIP => s.choices.declip = !s.choices.declip
+        n if n == DROPOUTS => s.choices.dropouts = !s.choices.dropouts
         n if n == UNDO => s.choices.undo = !s.choices.undo
         n if n == TONE => s.line = UNDO
         n => {

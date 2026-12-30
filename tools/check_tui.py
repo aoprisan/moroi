@@ -63,10 +63,10 @@ def main():
         assert "worn side.wav" in t.text()
         ok("a recording is chosen from the list of files")
 
-        t.send(UP * 10)
+        t.send(UP * 11)
         t.send(RIGHT)
         assert "‹ Shellac ›" in t.text() and "dense crackle" in t.text(), t.text()
-        t.send(DOWN * 5 + RIGHT)
+        t.send(DOWN * 6 + RIGHT)
         assert "‹ Split it at the silences ›" in t.text(), t.text()
         t.click("[ ] Rebuild them")
         assert "[x] Rebuild them" in t.text(), t.text()

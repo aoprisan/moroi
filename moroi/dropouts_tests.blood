@@ -1,0 +1,141 @@
+namespace moroi
+
+/// One band on both channels, a little of a second on each side, and hiss of their own.
+priv fn fx_stereo(n: u64, seed: u64) -> (Vec<f32>, Vec<f32>) {
+    let both = fx_music(n, seed)
+    let more = fx_music(n, seed + 100)
+    let left: Vec<f32> = Vec.with_capacity(n)
+    let right: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        left.push(both[i] + 0.5 * more[i])
+        right.push(0.8 * both[i] - 0.2 * more[i])
+    }
+    fx_add(mut left, fx_white(n, 0.0003, seed + 1))
+    fx_add(mut right, fx_white(n, 0.0003, seed + 2))
+    (left, right)
+}
+
+/// Lifts the tape off the head from `start` to `end`: `db` quieter, and duller, with edges of 6 ms.
+priv fn fx_lift(mut x: [f32], start: u64, end: u64, db: f64) {
+    let g = std.f64.pow(10.0, -db / 20.0)
+    let dull = x[start].to_f64()
+    for i in start..end {
+        let v = x[i].to_f64()
+        dull += 0.5 * (v - dull)
+        let edge = std.num.min(std.num.min(i - start, end - 1 - i), 288).to_f64() / 288.0
+        let e = 0.5 - 0.5 * std.f64.cos(std.f64.PI * edge)
+        x[i] = (v + e * (g * dull - v)).to_f32()
+    }
+}
+
+/// Mean power in dB.
+priv fn fx_power(x: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    for v in x { sum += v.to_f64() * v.to_f64() }
+    power_db(sum / x.len().to_f64())
+}
+
+test "dropouts are found and filled" {
+    for (seed, db) in [(1u64, 12.0f64), (2, 8.0), (3, 16.0)] {
+        let (a, b) = fx_stereo(480_000, seed)
+        let left = a.clone()
+        let right = b.clone()
+        // Left and right in turn, from 25 to 150 ms.
+        let truth: Vec<(u64, u64, u64)> = []
+        for k in 0..8u64 {
+            let start = 40_000 + 52_000 * k
+            let end = start + 1200 + 860 * k
+            truth.push((k % 2, start, end))
+            if k % 2 == 0 { fx_lift(mut left, start, end, db) } else { fx_lift(mut right, start, end, db) }
+        }
+        let worn = (left.clone(), right.clone())
+        let found = fill_dropouts(mut left, mut right, FS_OK)
+        let hits: u64 = 0
+        for (side, start, end) in truth {
+            let hit = false
+            for d in found { if side == d.side && d.start < end && start < d.end { hit = true } }
+            if !hit { continue }
+            hits += 1
+            let (clean, was, now) = if side == 0 { (a[start..end], worn.0[start..end], left[start..end]) } else { (b[start..end], worn.1[start..end], right[start..end]) }
+            let better = snr(clean, now) - snr(clean, was)
+            let _ = dbg("a dropout of $db dB and ${(end - start) / 48} ms: $better dB better")
+            assert better > 3.0
+        }
+        // The soft ones are easy to miss, but nothing else is taken for one.
+        assert hits >= 6 && found.len() == hits
+    }
+}
+
+test "music without dropouts stays exactly as it is" {
+    let (a, b) = fx_stereo(480_000, 4)
+    let left = a.clone()
+    let right = b.clone()
+    assert fill_dropouts(mut left, mut right, FS_OK).len() == 0 && left == a && right == b
+    // The same on both sides, two that have nothing in common, a silent side, and scraps.
+    let other = fx_music(480_000, 5)
+    let silence: Vec<f32> = Vec.filled(480_000, 0.0)
+    assert find_dropouts(a, a, FS_OK).len() == 0
+    assert find_dropouts(a, other, FS_OK).len() == 0
+    assert find_dropouts(a, silence, FS_OK).len() == 0 && find_dropouts(silence, silence, FS_OK).len() == 0
+    assert find_dropouts([], [], FS_OK).len() == 0 && find_dropouts([0.5], [0.5, 1.0], FS_OK).len() == 0
+}
+
+test "a dip in both channels, a short mono stretch and a long one are no dropouts" {
+    let (a, b) = fx_stereo(480_000, 6)
+    let left = a.clone()
+    let right = b.clone()
+    fx_lift(mut left, 100_000, 105_000, 12.0)
+    fx_lift(mut right, 100_000, 105_000, 12.0)
+    fx_lift(mut left, 300_000, 340_000, 12.0)
+    assert find_dropouts(left, right, FS_OK).len() == 0
+}
+
+test "every sample rate finds a dropout" {
+    for hz in [8000u32, 22_050, 44_100, 96_000, 192_000] {
+        let rate = SampleRate.check(hz) ?? { assert false; return }
+        let n = 4 * hz.to_u64()
+        // Noise has every frequency, so every band is heard.
+        let left = fx_pink(n, 0.1, 8)
+        let right = left.clone()
+        fx_add(mut left, fx_white(n, 0.001, 9))
+        let start = 2 * hz.to_u64()
+        for i in start..start + hz.to_u64() / 10 { right[i] = right[i] * 0.25 }
+        let found = find_dropouts(left, right, rate)
+        assert found.len() == 1 && found[0].side == 1
+        assert found[0].start + hz.to_u64() / 40 > start && found[0].start < start + hz.to_u64() / 40
+        assert (found[0].depth_db - 12.0).abs() < 1.0
+    }
+}
+
+test "only the tape preset fills dropouts, and only in stereo" {
+    let (left, right) = fx_stereo(240_000, 7)
+    fx_lift(mut right, 120_000, 125_000, 12.0)
+    let x = interleave(left, right)
+    let buf = audio.Buffer { sample_rate: FS, samples: x.clone() }
+    let out = restore(buf, Settings.tape())?
+    assert out.dropouts == 1 && out.samples.len() == x.len()
+    assert restore(audio.Buffer { sample_rate: FS, samples: x.clone() }, Settings.vinyl())?.dropouts == 0
+    assert restore_mono(right, FS, Settings.tape())?.dropouts == 0
+    // What was put back is not among what was taken out.
+    let gone = take_side(removed(x, out.samples, true, FS, Settings.tape(), out.gain_db)?, 1)
+    assert fx_power(gone[118_000..127_000]) < fx_power(right[118_000..127_000]) - 20.0
+}
+
+test "any sound keeps its length and stays finite" {
+    verify.property(seed: 11, trials: 60) { mut t =>
+        let n = t.uint_span(0, 30_000)
+        let left = fx_white(n, 0.2, t.draw<u64>())
+        let right = fx_white(n, 0.0001, t.draw<u64>())
+        for _ in 0..3u64 {
+            if n < 2 { break }
+            let from = t.uint_span(0, n - 1)
+            let to = std.num.min(n, from + t.uint_span(0, 9000))
+            for i in from..to { right[i] = if t.uint_span(0, 1) == 1 { left[i] * 1.0e6 } else { 0.0 } }
+        }
+        let _ = fill_dropouts(mut left, mut right, FS_OK)
+        let fine = left.len() == n && right.len() == n
+        for v in left { fine = fine && v.is_finite() }
+        for v in right { fine = fine && v.is_finite() }
+        fine
+    }
+}

@@ -192,6 +192,35 @@ def rebuilds_peaks(page, data, fixtures):
     ok("a recording that was too loud says so, and its peaks can be rebuilt")
 
 
+def fills_dropouts(page, data, fixtures):
+    """A tape with one weak moment on the right: it is filled, unless told not to."""
+    worn = data / "dropout.wav"
+    with wave.open(str(fixtures / "clean.wav")) as f:
+        params, pcm = f.getparams(), array.array("h", f.readframes(f.getnframes()))
+    for i in range(5000):
+        edge = min(i, 4999 - i, 300) / 300
+        at = 2 * (8 * params.framerate + i) + 1
+        pcm[at] = round(pcm[at] * (1 - 0.75 * edge))
+    with wave.open(str(worn), "wb") as f:
+        f.setparams(params)
+        f.writeframes(pcm.tobytes())
+    page.goto(URL)
+    page.set_input_files("#recording", worn)
+    page.get_by_text("Tape", exact=True).click()
+    expect(page.locator("#dropouts")).to_be_checked()
+    page.get_by_role("button", name="Restore", exact=True).click()
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#summary")).to_contain_text("filled 1 dropout,")
+    first = page.url
+    page.get_by_role("link", name="Try other settings").click()
+    page.locator("#dropouts").uncheck()
+    page.get_by_role("button", name="Restore", exact=False).click()
+    page.wait_for_url(lambda url: "/jobs/" in url and "again" not in url and url != first)
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#summary")).not_to_contain_text("dropout")
+    ok("a dropout of a tape is filled, and left alone when asked to")
+
+
 def splits(page, data, fixtures):
     """Two recordings with a silence between them, as on a record side. Each comes back as a track."""
     side = data / "side.wav"
@@ -335,6 +364,7 @@ def main():
             tries_again(other, data, job)
             deletes(other, data, job)
             rebuilds_peaks(other, data, fixtures)
+            fills_dropouts(other, data, fixtures)
             splits(other, data, fixtures)
             takes_large_parts()
             opens_compressed(page, data, fixtures)
