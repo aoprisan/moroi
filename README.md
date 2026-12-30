@@ -38,7 +38,7 @@ $ build/moroi-tui                                # or with a recording or a fold
 
 - It plays through a program that is already there: `afplay` on a Mac, otherwise PipeWire, PulseAudio, ALSA, FFmpeg, mpv or SoX. The first time, a version of a long side takes a few seconds to start. Over SSH, the sound comes out of the other computer.
 - It never writes over a file. The name it suggests is next to the recording, such as `Side A restored.flac`, with the tracks as `Side A restored 01.flac` and so on.
-- Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about ten times the recording, or fifty times for an MP3 or M4A.
+- Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about twelve times the recording, or sixty times for an MP3 or M4A.
 - It takes files up to 2147 MB.
 
 ## MP3 and M4A
@@ -140,6 +140,12 @@ In this order:
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
    pilot tone works far better than 50 Hz hum, which can only follow slow wow.
 9. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+10. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
+    `--volume 14` aims for −14 LUFS, about what streaming services play at, and holds back peaks that
+    would not fit, by 6 dB at most; it may stay below the target then. Neither makes a recording quieter.
+    Hiss and leftover clicks get louder too, so repair those first. Tracks of a side are raised by the same
+    amount. The players on the page and in the terminal play all versions equally loud, because louder
+    seems better than it is.
 
 | Preset | Repairs impulses from |
 |---|---|
@@ -150,7 +156,7 @@ In this order:
 On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
 
-Rebuilding peaks, denoising and speed correction are off in every preset. The level is lowered only when a repair would raise the
+Rebuilding peaks, denoising, speed correction and more volume are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
 to write over its input.
 

@@ -5,6 +5,7 @@
 ///     GET    /api/jobs/{id}                Status
 ///     GET    /api/jobs/{id}/report         the grades before and after
 ///     GET    /api/jobs/{id}/output         the restored recording
+///     GET    /api/jobs/{id}/level          the same before it was made louder, for comparing; the output if it was not
 ///     GET    /api/jobs/{id}/tracks/{n}     one track, from 1, if the order asked for them; the report lists them
 ///     GET    /api/jobs/{id}/removed        what the repairs took out, unless they corrected the speed
 ///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done. An MP3 or M4A comes as FLAC
@@ -27,6 +28,7 @@ priv const OUTPUT: u32 = 10
 priv const ORIGINAL: u32 = 11
 priv const REMOVED: u32 = 12
 priv const TRACK: u32 = 13
+priv const LEVEL: u32 = 14
 
 @derive(std.Json)
 pub struct Info {
@@ -50,6 +52,7 @@ pub layer Api(limits: moroi_jobs.Limits): http.App needs { std.sys.Stdio, std.sy
         b.add(.Get, "/api/jobs/{id}/output", OUTPUT)?
         b.add(.Get, "/api/jobs/{id}/input", ORIGINAL)?
         b.add(.Get, "/api/jobs/{id}/removed", REMOVED)?
+        b.add(.Get, "/api/jobs/{id}/level", LEVEL)?
         b.add(.Get, "/api/jobs/{id}/tracks/{n}", TRACK)?
     }
 
@@ -88,8 +91,11 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
             let text = std.sys.Fs.read_text(moroi_jobs.path_of(l.dir, id, "report.json")) catch { _ => fail moroi_jobs.refuse(500, "storage", "the report is missing") }
             http.Response.text(200, move text).with_content_type("application/json")
         }
-        OUTPUT => {
+        n if n == OUTPUT || n == LEVEL => {
             let (order, _) = result_of(l.dir, id)?
+            if n == LEVEL && moroi_jobs.size_of(l.dir, id, "level") > 0 {
+                return dreyri.send_file(moroi_jobs.path_of(l.dir, id, "level"), moroi_jobs.result_name(order, "level", "flac"), audio_type("flac")) catch { e => fail moroi_jobs.storage_fault(e) }
+            }
             dreyri.send_file(moroi_jobs.path_of(l.dir, id, "output"), moroi_jobs.result_name(order, "restored", order.format), audio_type(order.format)) catch { e => fail moroi_jobs.storage_fault(e) }
         }
         REMOVED => {

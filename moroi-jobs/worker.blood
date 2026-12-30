@@ -14,6 +14,8 @@ pub struct Outcome {
     pub shape: Option<Shape>
     /// The tracks that were saved. `.None` when nobody asked for them, empty when there was nothing to split.
     pub tracks: Option<Vec<Cut>>
+    /// How the result was made louder. `.None` when nobody asked for it.
+    pub rise: Option<moroi_cli.Rise> = .None
 }
 
 /// One track of the result, saved as `track-1` and so on.
@@ -111,6 +113,7 @@ pub fn work(dir: str, id: str, max_pcm: u64, help: moroi_cli.Help) needs { std.s
 
 priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_cli.Help) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let settings = settings_for(order)?
+    let how = volume_for(order)?
     let began = now_ms()
     show(dir, id, "Reading the file", 2, began)
     let data = std.sys.Fs.read_regular_bounded(path_of(dir, id, "input"), max_pcm) catch { e => fail storage_fault(e) }
@@ -129,7 +132,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     // Clicks and crackle are looked for in each channel in turn, and take most of the time.
     let rounds: u32 = (if before.stereo { 2 } else { 1 }) * (if settings.decrackle is .Some(_) { 2 } else { 1 })
     let round: u32 = 0
-    let (after, repairs) = moroi_cli.restore_track(order.name, before, settings, { stage =>
+    let (repaired, repairs) = moroi_cli.restore_track(order.name, before, settings, { stage =>
         let (note, percent): (str, u32) = match stage {
             .Peaks => ("Rebuilding clipped peaks", 12)
             .Clicks => ("Repairing clicks", 15 + 60 * round / rounds)
@@ -142,7 +145,13 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
         show(dir, id, note, std.num.min(percent, 82), began)
     }) catch { e => fail unusable(e) }
 
-    show(dir, id, "Writing the result", 87, began)
+    show(dir, id, "Writing the result", 85, began)
+    let (after, rise) = moroi_cli.raise_track(order.name, repaired, how) catch { e => fail unusable(e) }
+    if rise is .Some(r) && r.raised_db > 0.0 {
+        // For the players: louder seems better, so what is compared is equally loud.
+        let sound = moroi_cli.encode(repaired, .Flac) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "level"), sound) catch { e => fail storage_fault(e) }
+    }
     let container: moroi_cli.Container = if order.format == "wav" { .Wav } else { .Flac }
     let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
@@ -153,14 +162,15 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     }
     show(dir, id, "Measuring the result", 92, began)
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
-    let taken = moroi_cli.removed_track(before, after, settings, repairs) catch { e => fail unusable(e) }
+    let taken = moroi_cli.removed_track(before, repaired, settings, repairs) catch { e => fail unusable(e) }
     if taken is .Some(gone) {
         let sound = moroi_cli.encode(gone, .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "removed"), sound) catch { e => fail storage_fault(e) }
     }
-    let summary = moroi_cli.repairs_text(repairs, settings).trim().clone()
+    let summary = moroi_cli.repairs_text(repairs, settings)
+    summary.push(moroi_cli.rise_text(rise))
     if by_ffmpeg { summary.push("; read with ffmpeg") }
-    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, after)), tracks }
+    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 

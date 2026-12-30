@@ -175,3 +175,11 @@ test "a file that cannot be read says why" {
     assert complaint(b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00") == "M4A file holds no sound that can be read"
     assert complaint(b"hello") == "not a WAV, FLAC, MP3 or M4A file"
 }
+
+test "the volume is full or a loudness" {
+    assert volume_of(.None)? is .Same && volume_of(.Some("full"))? is .Full
+    for text in ["14", "-14", "14.0"] { assert volume_of(.Some(text.clone()))? is .Loudness(x) && x == -14.0 }
+    for text in ["loud", "5", "50", "nan", "1e999", ""] { assert text == "" || (try volume_of(.Some(text.clone()))).is_err() }
+    assert rise_text(.None) == "" && rise_text(.Some(Rise { raised_db: 0.0, held_db: 0.0 })).contains("already")
+    assert rise_text(.Some(Rise { raised_db: 8.76, held_db: 2.0 })) == ", then turned it up by 8.8 dB, holding back peaks by up to 2.0 dB"
+}

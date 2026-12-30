@@ -197,6 +197,7 @@ priv fn choices_of(input: dreyri.Input) -> moroi_jobs.Choices {
         denoise: input.get("denoise")
         reference: input.get("reference").trim().clone()
         tracks: input.get("tracks")
+        volume: input.get("volume")
     }
 }
 
@@ -241,8 +242,14 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 if m.order is .Some(o) && o.denoise is .Some(db) && db != 6.0 && db != 12.0 && db != 20.0 { levels.push((moroi_jobs.plain(db), "Up to ${moroi_jobs.plain(db)} dB less")) }
                 pick(mut v, "denoise", c.denoise, levels)
             }
+            option(mut v, "volume", "Volume") { mut v =>
+                let ways = moroi_jobs.volumes()
+                // A script may have asked for another one.
+                if c.volume != "" && c.volume != "full" && c.volume != "-14" { ways.push((c.volume.clone(), "${c.volume} LUFS")) }
+                pick(mut v, "volume", c.volume, ways)
+            }
         }
-        v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage.")
+        v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage. Hiss gets louder with the music, so turn it down first. “Loud” is what streaming services play at, and holds back the highest peaks.")
         v.el("label", [("class", "check")]) { mut v =>
             v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
             v.leaf("span", [], "Rebuild peaks that were recorded too loud. The result gets quieter.")
@@ -315,6 +322,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                 if m.outcome is .Some(o) {
                     if shape is .Some(s) { waves(mut v, s) }
                     v.el("div", [("class", "player")]) { mut v =>
+                        let louder = moroi_jobs.louder_text(o)
                         let all: Vec<(str, str)> = [("Before", "input"), ("After", "output")]
                         if job.removed { all.push(("Removed", "removed")) }
                         // One player to look at. There is one for each version, and the browser changes between them where
@@ -328,9 +336,10 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                             }
                         }
                         for (name, file) in all {
-                            v.leaf("audio", [("id", "audio-$file"), ("controls", ""), ("preload", "metadata"), ("src", "/api/jobs/${job.id}/$file"), ("aria-label", name.clone()), ("data-dreyri-together", "versions")], "")
+                            v.leaf("audio", [("id", "audio-$file"), ("controls", ""), ("preload", "metadata"), ("src", "/api/jobs/${job.id}/${if file == "output" && louder != "" { "level" } else { file }}"), ("aria-label", name.clone()), ("data-dreyri-together", "versions")], "")
                         }
                     }
+                    if moroi_jobs.louder_text(o) != "" { v.leaf("p", [("class", "hint"), ("id", "louder")], moroi_jobs.louder_text(o)) }
                     if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
                     v.leaf("p", [("id", "summary")], "${moroi_jobs.asked(m.order)}${moroi_jobs.sentence(o.summary)}")
                     if m.order is .Some(asked_for) && moroi_jobs.was_too_loud(o, asked_for) {

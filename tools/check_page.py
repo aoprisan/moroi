@@ -145,12 +145,21 @@ def tries_again(page, data, job):
     expect(page.locator("#download")).to_be_visible()
     page.go_back()
     page.select_option("#clicks", "off")
+    page.select_option("#volume", "full")
     page.wait_for_timeout(2500)  # The page asks about the job again and again. That must not undo the choice.
     expect(page.locator("#clicks")).to_have_value("off")
     page.get_by_role("button", name="Restore again").click()
     page.wait_for_url(lambda url: "/again" not in url)
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
     expect(page.locator("#summary")).to_contain_text("Settings: shellac, clicks off. Left clicks alone")
+    expect(page.locator("#summary")).to_contain_text("turned it up by")
+    # The players compare at one level, and the download is louder.
+    expect(page.locator("#louder")).to_contain_text("dB louder")
+    louder = page.url.split("/")[-1]
+    assert page.locator("#audio-output").get_attribute("src") == f"/api/jobs/{louder}/level"
+    report = json.loads(get(f"/api/jobs/{louder}/report"))
+    assert get(f"/api/jobs/{louder}/level") != get(f"/api/jobs/{louder}/output") and report["rise"]["raised_db"] > 0.5, report["rise"]
+    assert report["after"]["true_peak_db"] < -0.9 and report["after"]["clipped_samples"] == 0, report["after"]
     new = page.url.split("/")[-1]
     assert new != job and not sent, sent
     assert (data / new / "input").read_bytes() == (data / job / "input").read_bytes()

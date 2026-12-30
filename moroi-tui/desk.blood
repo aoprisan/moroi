@@ -173,7 +173,7 @@ priv fn start(mut d: Desk, take: u64, id: str, version: Version, at: f64) needs 
     if d.players.len() == 0 { fail moroi_jobs.refuse(404, "player", NO_PLAYER) }
     let dir = d.limits.dir.clone()
     // What the job read is there already, except for a WAV or FLAC.
-    let source = match version { .Before => if moroi_jobs.size_of(dir, id, "heard") > 0 { "heard" } else { "input" }, .After => "output", .Removed => "removed" }
+    let source = match version { .Before => if moroi_jobs.size_of(dir, id, "heard") > 0 { "heard" } else { "input" }, .After => if moroi_jobs.size_of(dir, id, "level") > 0 { "level" } else { "output" }, .Removed => "removed" }
     let ready = moroi_jobs.path_of(dir, id, "play-$source.wav")
     if !(std.sys.Fs.exists(ready) ?? false) {
         let data = std.sys.Fs.read_regular_bounded(moroi_jobs.path_of(dir, id, source), d.limits.max_upload) catch { e => fail moroi_jobs.storage_fault(e) }
