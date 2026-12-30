@@ -1,0 +1,43 @@
+# When a release is published: tests its tag, builds the programs and attaches them. Takes about ten minutes.
+name: release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag is the version
+        run: |
+          version=$(sh tools/version.sh)
+          [ "$TAG" = "v$version" ] || { echo "::error::The release is $TAG, but the code is version $version."; exit 1; }
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+  gate:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+  attach:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: build/release
+      - run: sha256sum -c SHA256SUMS
+        working-directory: build/release
+      - run: sh tools/attach.sh "$REPO" "$TAG" build/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}

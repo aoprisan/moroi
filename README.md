@@ -216,6 +216,8 @@ blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.w
 
 `tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. CI runs all of this on Linux for every push.
 
+To release, set the new version in every `package.blood` and in the three programs, run `blood pkg lock`, and merge that. `tools/version.sh` tells whether one was missed. Then publish a release on GitHub whose tag is `v` and that version. About ten minutes later `.github/workflows/release.yml` has tested the tag, built the programs and attached them with their checksums. If a check fails, the release stays without files, and the failed run says why.
+
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).
 
