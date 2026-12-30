@@ -239,19 +239,21 @@ def takes_large_parts():
     ok("a script can upload in parts as large as the server says")
 
 
-def opens_mp3(page, data, fixtures):
-    """Before and after of an MP3 have the same length, to the sample."""
-    side = data / "Side A.mp3"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", fixtures / "damaged.wav", "-c:a", "libmp3lame", "-b:a", "192k", side], check=True)
-    page.click("text=Restore another")
-    expect(page).to_have_url(URL + "/")
-    page.set_input_files("#recording", side)
-    page.get_by_role("button", name="Restore").click()
-    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
-    job = page.locator("#download").get_attribute("href").split("/")[3]
-    long = lambda name: int.from_bytes(get(f"/api/jobs/{job}/{name}")[21:26], "big") & 0xFFFFFFFFF
-    assert long("input") == long("output") == 882000, (long("input"), long("output"))
-    ok("an MP3 is restored, and before and after are in step")
+def opens_compressed(page, data, fixtures):
+    """Before and after of an MP3 and an M4A have the same length, to the sample."""
+    for name, codec in (("Side A.mp3", "libmp3lame"), ("Memo.m4a", "aac"), ("Memo.m4a", "alac")):
+        side = data / name
+        made = ["ffmpeg", "-v", "error", "-y", "-i", fixtures / "damaged.wav", "-c:a", codec, "-b:a", "192k", side]
+        subprocess.run(made, check=True)
+        page.click("text=Restore another")
+        expect(page).to_have_url(URL + "/")
+        page.set_input_files("#recording", side)
+        page.get_by_role("button", name="Restore").click()
+        expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+        job = page.locator("#download").get_attribute("href").split("/")[3]
+        long = lambda part: int.from_bytes(get(f"/api/jobs/{job}/{part}")[21:26], "big") & 0xFFFFFFFFF
+        assert long("input") == long("output") == 882000, (codec, long("input"), long("output"))
+    ok("MP3 and M4A files are restored, and before and after are in step")
 
 
 def refuses(page):
@@ -259,7 +261,7 @@ def refuses(page):
     expect(page).to_have_url(URL + "/")
     page.set_input_files("#recording", {"name": "no.wav", "mimeType": "audio/wav", "buffer": b"hello"})
     page.get_by_role("button", name="Restore").click()
-    expect(page.locator("#note.failed")).to_have_text("Not a WAV, FLAC or MP3 file.", timeout=15_000)
+    expect(page.locator("#note.failed")).to_have_text("Not a WAV, FLAC, MP3 or M4A file.", timeout=15_000)
     ok("a file that isn't audio fails with a reason")
 
 
@@ -320,7 +322,7 @@ def main():
             rebuilds_peaks(other, data, fixtures)
             splits(other, data, fixtures)
             takes_large_parts()
-            opens_mp3(page, data, fixtures)
+            opens_compressed(page, data, fixtures)
             refuses(page)
             server = outlives_a_restart(page, data, fixtures, server)
 

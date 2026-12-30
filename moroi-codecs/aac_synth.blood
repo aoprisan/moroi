@@ -1,0 +1,220 @@
+/// From spectral lines to samples: the inverse MDCT of AAC, its windows, and how blocks overlap.
+///
+/// The transform is a DCT-IV, done with a complex Fourier transform of half its size.
+namespace moroi_codecs
+
+/// Everything for one size of block.
+priv struct Turn {
+    /// How many lines.
+    size: u64
+    /// exp(-i pi (k + 1/8) / size), the real parts and the imaginary ones.
+    twist_re: Vec<f32>
+    twist_im: Vec<f32>
+    /// The factors of each pass of the Fourier transform, one after the other, repeated for each place that uses them.
+    pass_re: Vec<f32>
+    pass_im: Vec<f32>
+    /// The rising half of the sine window and of the Kaiser-Bessel one.
+    rise: [Vec<f32>; 2]
+    re: Vec<f32>
+    im: Vec<f32>
+    next_re: Vec<f32>
+    next_im: Vec<f32>
+    out: Vec<f32>
+}
+
+fn Turn.new(size: u64, alpha: f64) -> Turn {
+    let half = size / 2
+    let twist_re: Vec<f32> = []
+    let twist_im: Vec<f32> = []
+    for k in 0..half {
+        let a = -std.f64.PI * (k.to_f64() + 0.125) / size.to_f64()
+        twist_re.push(std.f64.cos(a).to_f32())
+        twist_im.push(std.f64.sin(a).to_f32())
+    }
+    let pass_re: Vec<f32> = []
+    let pass_im: Vec<f32> = []
+    let stride: u64 = 1
+    while stride < half {
+        for p in 0..half / 2 / stride {
+            let a = -std.f64.TAU * (p * stride).to_f64() / half.to_f64()
+            for _ in 0..stride {
+                pass_re.push(std.f64.cos(a).to_f32())
+                pass_im.push(std.f64.sin(a).to_f32())
+            }
+        }
+        stride *= 2
+    }
+    let sine: Vec<f32> = []
+    for i in 0..size { sine.push(std.f64.sin(std.f64.PI / (2 * size).to_f64() * (i.to_f64() + 0.5)).to_f32()) }
+    Turn {
+        size, twist_re, twist_im, pass_re, pass_im, rise: [move sine, kaiser(size, alpha)]
+        re: std.Vec.filled(half, 0.0), im: std.Vec.filled(half, 0.0), next_re: std.Vec.filled(half, 0.0), next_im: std.Vec.filled(half, 0.0)
+        out: std.Vec.filled(size, 0.0)
+    }
+}
+
+/// The Kaiser-Bessel derived window: the root of how much of a Kaiser window lies to the left.
+priv fn kaiser(size: u64, alpha: f64) -> Vec<f32> {
+    let sums: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..size + 1 {
+        let x = 2.0 * i.to_f64() / size.to_f64() - 1.0
+        sum += bessel(std.f64.PI * alpha * std.f64.sqrt(std.num.max(1.0 - x * x, 0.0)))
+        sums.push(sum)
+    }
+    let out: Vec<f32> = []
+    for i in 0..size { out.push(std.f64.sqrt(sums[i] / sum).to_f32()) }
+    out
+}
+
+/// The modified Bessel function of order 0.
+priv fn bessel(x: f64) -> f64 {
+    let sum: f64 = 1.0
+    let term: f64 = 1.0
+    let n: f64 = 1.0
+    while term > sum * 1.0e-18 {
+        term *= (x / 2.0 / n) * (x / 2.0 / n)
+        sum += term
+        n += 1.0
+    }
+    sum
+}
+
+/// `t.out[n]` = the sum over k of `x[from + step k]` cos(pi / size (n + 1/2)(k + 1/2)).
+priv fn Turn.run(mut t: Turn, x: [f32], from: u64) {
+    let size = t.size
+    let half = size / 2
+    for k in 0..half {
+        let a = x[from + 2 * k]
+        let b = x[from + size - 1 - 2 * k]
+        t.re[k] = a * t.twist_re[k] - b * t.twist_im[k]
+        t.im[k] = a * t.twist_im[k] + b * t.twist_re[k]
+    }
+    let stride: u64 = 1
+    let at: u64 = 0
+    while stride < half {
+        t.pass(at, stride)
+        std.mem.swap(mut t.re, mut t.next_re)
+        std.mem.swap(mut t.im, mut t.next_im)
+        at += half / 2
+        stride *= 2
+    }
+    for n in 0..half {
+        t.out[2 * n] = t.re[n] * t.twist_re[n] - t.im[n] * t.twist_im[n]
+        t.out[size - 1 - 2 * n] = -(t.re[n] * t.twist_im[n] + t.im[n] * t.twist_re[n])
+    }
+}
+
+/// One pass of a Stockham transform, which leaves its output in order.
+priv fn Turn.pass(mut t: Turn, at: u64, stride: u64) {
+    let quarter = t.size / 4
+    if stride < 8 {
+        for i in 0..quarter {
+            let j = 2 * (i / stride) * stride + i % stride
+            let (ar, ai) = (t.re[i], t.im[i])
+            let (br, bi) = (t.re[i + quarter], t.im[i + quarter])
+            let (wr, wi) = (t.pass_re[at + i], t.pass_im[at + i])
+            t.next_re[j] = ar + br
+            t.next_im[j] = ai + bi
+            t.next_re[j + stride] = (ar - br) * wr - (ai - bi) * wi
+            t.next_im[j + stride] = (ar - br) * wi + (ai - bi) * wr
+        }
+        return
+    }
+    let i: u64 = 0
+    while i < quarter {
+        let j = 2 * (i / stride) * stride + i % stride
+        let ar = std.simd.f32x8.load_slice(t.re, i)
+        let ai = std.simd.f32x8.load_slice(t.im, i)
+        let br = std.simd.f32x8.load_slice(t.re, i + quarter)
+        let bi = std.simd.f32x8.load_slice(t.im, i + quarter)
+        let wr = std.simd.f32x8.load_slice(t.pass_re, at + i)
+        let wi = std.simd.f32x8.load_slice(t.pass_im, at + i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.add(ar, br), mut t.next_re, j)
+        std.simd.f32x8.store_slice(std.simd.f32x8.add(ai, bi), mut t.next_im, j)
+        let dr = std.simd.f32x8.sub(ar, br)
+        let di = std.simd.f32x8.sub(ai, bi)
+        std.simd.f32x8.store_slice(std.simd.f32x8.sub(std.simd.f32x8.mul(dr, wr), std.simd.f32x8.mul(di, wi)), mut t.next_re, j + stride)
+        std.simd.f32x8.store_slice(std.simd.f32x8.add(std.simd.f32x8.mul(dr, wi), std.simd.f32x8.mul(di, wr)), mut t.next_im, j + stride)
+        i += 8
+    }
+}
+
+/// The rising half of a windowed block: moment `i` of `size`.
+@inline(always)
+priv fn Turn.rising(t: Turn, i: u64, shape: u64) -> f32 {
+    let half = t.size / 2
+    let v = if i < half { t.out[half + i] } else { -t.out[t.size + half - 1 - i] }
+    v * t.rise[shape][i]
+}
+
+/// The falling half.
+@inline(always)
+priv fn Turn.falling(t: Turn, i: u64, shape: u64) -> f32 {
+    let half = t.size / 2
+    let v = if i < half { -t.out[half - 1 - i] } else { -t.out[i - half] }
+    v * t.rise[shape][t.size - 1 - i]
+}
+
+struct Filter { long: Turn, short: Turn }
+
+fn Filter.new() -> Filter { Filter { long: Turn.new(1024, 4.0), short: Turn.new(128, 6.0) } }
+
+/// What a channel carries from block to block.
+struct Tail {
+    rest: Vec<f32>
+    /// The window that the last block ended with.
+    shape: u64 = 0
+}
+
+fn Tail.new() -> Tail { Tail { rest: std.Vec.filled(1024, 0.0) } }
+
+/// The samples of one block, at every `step`th place of `pcm` from `at` on. For short blocks, `x` holds eight times 128
+/// lines, one block after the other.
+fn Filter.run(mut f: Filter, x: [f32], kind: u32, shape: u64, mut tail: Tail, mut pcm: Vec<f32>, at: u64, step: u64) {
+    let before = tail.shape
+    tail.shape = shape
+    if kind == SHORT {
+        let new: Vec<f32> = std.Vec.filled(2048, 0.0)
+        for w in 0u64..8 {
+            f.short.run(x, 128 * w)
+            let from = 448 + 128 * w
+            for i in 0u64..128 {
+                new[from + i] += f.short.rising(i, if w == 0 { before } else { shape }) * SCALE_SHORT
+                new[from + 128 + i] = f.short.falling(i, shape) * SCALE_SHORT
+            }
+        }
+        for i in 0u64..1024 {
+            pcm[at + step * i] = tail.rest[i] + new[i]
+            tail.rest[i] = new[1024 + i]
+        }
+        return
+    }
+    f.long.run(x, 0)
+    if kind == STOP {
+        for i in 0u64..1024 {
+            let v: f32 = if i < 448 { 0.0 } else if i < 576 { f.long.flat(i) * f.short.rise[before][i - 448] } else { f.long.flat(i) }
+            pcm[at + step * i] = tail.rest[i] + v * SCALE_LONG
+        }
+    } else {
+        for i in 0u64..1024 { pcm[at + step * i] = tail.rest[i] + f.long.rising(i, before) * SCALE_LONG }
+    }
+    if kind == START {
+        for i in 0u64..1024 {
+            let v: f32 = if i < 448 { f.long.flat(1024 + i) } else if i < 576 { f.long.flat(1024 + i) * f.short.rise[shape][575 - i] } else { 0.0 }
+            tail.rest[i] = v * SCALE_LONG
+        }
+    } else {
+        for i in 0u64..1024 { tail.rest[i] = f.long.falling(i, shape) * SCALE_LONG }
+    }
+}
+
+/// Moment `i` of the 2048 of a long block, without its window.
+@inline(always)
+priv fn Turn.flat(t: Turn, i: u64) -> f32 {
+    if i < 512 { t.out[512 + i] } else if i < 1536 { -t.out[1535 - i] } else { -t.out[i - 1536] }
+}
+
+/// 2/N of the inverse transform, and full scale is 1 instead of 32768.
+priv const SCALE_LONG: f32 = 2.9802322387695312e-8
+priv const SCALE_SHORT: f32 = 2.384185791015625e-7

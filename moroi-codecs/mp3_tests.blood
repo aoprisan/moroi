@@ -1,7 +1,7 @@
 namespace moroi_codecs
 
 // The files here were built by tools/random_mp3.py, with 4 frames of a free bit rate each, except for the last one, which
-// LAME made. The samples to expect are what mpg123 gives. tools/check_mp3.py compares far more.
+// LAME made. The samples to expect are what mpg123 gives. tools/check_codecs.py compares far more.
 
 /// What a file must decode to: some of its samples, evenly spread.
 struct Case { rate: u32, stereo: bool, length: u64, want: Vec<f32>, file: str }

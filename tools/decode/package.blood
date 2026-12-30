@@ -1,4 +1,4 @@
-/// Writes what the decoders of moroi-codecs give as raw samples, for tools/check_mp3.py.
+/// Writes what the decoders of moroi-codecs give as raw samples, for tools/check_codecs.py.
 Package {
     name: "decode"
     version: "0.8.0"

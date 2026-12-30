@@ -1,0 +1,58 @@
+/// Reading bits, and codes of varying length.
+namespace moroi_codecs
+
+/// Reads bits, the highest first. The bytes must go on for at least 16 beyond the last bit that is read: `Bits` is only
+/// checked against `end` now and then, as the standard's loops do.
+@derive(Copy)
+struct Bits { at: u64, end: u64 }
+
+/// The next 32 bits.
+@inline
+fn Bits.peek(b: Bits, data: [u8]) -> u32 {
+    ((std.bytes.load_u64_be(data, b.at >> 3) << (b.at & 7)) >> 32).to_u32()
+}
+
+@inline
+fn Bits.take(mut b: Bits, data: [u8], n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let v = b.peek(data) >> (32 - n)
+    b.at += n.to_u64()
+    v
+}
+
+fn Bits.flag(mut b: Bits, data: [u8]) -> bool { b.take(data, 1) == 1 }
+
+/// Code books, ready to look up: the next 10 bits lead to a value, or to a second table for the 9 bits after them.
+struct Books { first: Vec<u32>, second: Vec<u32> }
+
+priv const FIRST: u32 = 10
+priv const SECOND: u32 = 9
+priv const FURTHER: u32 = 0x8000_0000
+
+fn Books.new(count: u64) -> Books { Books { first: std.Vec.filled(count << 10, 0), second: [] } }
+
+/// Adds a code of at most 19 bits. Its `value` has 16.
+fn Books.add(mut t: Books, book: u64, bits: u32, code: u32, value: u32) {
+    let entry = (bits << 16) + value
+    if bits <= FIRST {
+        let from = (book << 10) + (code << (FIRST - bits)).to_u64()
+        for j in from..from + (1u64 << (FIRST - bits).to_u64()) { t.first[j] = entry }
+        return
+    }
+    let root = (book << 10) + (code >> (bits - FIRST)).to_u64()
+    if t.first[root] == 0 {
+        t.first[root] = FURTHER + t.second.len().to_u32()
+        for _ in 0u64..512 { t.second.push(0) }
+    }
+    let rest = code & ((1u32 << (bits - FIRST)) - 1)
+    let from = (t.first[root] - FURTHER).to_u64() + (rest << (FIRST + SECOND - bits)).to_u64()
+    for j in from..from + (1u64 << (FIRST + SECOND - bits).to_u64()) { t.second[j] = entry }
+}
+
+/// The code that the bits in `w` begin with: its length times 65536, plus its value. 0 stands for bits that are no code.
+@inline
+fn Books.find(t: Books, book: u64, w: u32) -> u32 {
+    let e = t.first[(book << 10) + (w >> (32 - FIRST)).to_u64()]
+    if e < FURTHER { return e }
+    t.second[(e - FURTHER).to_u64() + ((w << FIRST) >> (32 - SECOND)).to_u64()]
+}

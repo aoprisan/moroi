@@ -1,0 +1,237 @@
+namespace moroi_codecs
+
+// The first two files here were built by tools/random_aac.py. The samples to expect are what FFmpeg and faad give.
+// tools/check_codecs.py compares far more.
+
+priv fn short_and_shaped() -> Case {
+    Case {
+        rate: 44100, stereo: true, length: 8192
+        want: [-0.0000003, 0.0002936, -0.0001941, -0.0000981, 0.0007757, -0.0011254, 0.0003977, -0.0001315, -0.0000274, 0.0001978, -0.0003324, 0.0000363, 0.0009025, -0.0018511, 0.0314005, -0.0013350, -0.0462904, 0.0065185, -0.0026286, 0.0035968, 0.0089515, -0.0288702, -0.0000855, 0.0004918]
+        file: "
+    //FQgD9//CCcO4AmChTmyoT/7e/6efv7/6f9P+fz+v+vXXfXtf9H7958eOP7a/X5+fx+fP73fj7Z/p9u8USjOZ59PRxztP9H5/D7R0y3rf1X8+
+    7j66uf7b9B39p9d+abP5t96f63/2/o//Z4voPRe75PQ97/4fkOrwY/P3c5Xme7//ZH67998f//zf2/t5/lJ5//dX//8/n1cP9/96PP+38f8/nw
+    4+EfQvJu3/Pq8nVh3+jzcw9ft/9+3X+fPq/z+PgXd+yeX1een/aP/aP1s5f/3Wf5/7/PX0+v5x/b+fn79vh+/x8f9/3V+JOv/PP9PP89frj/fp
+    57fd/v2qduOv5+7f+3+/v+f//T0+X39X69nn//6/4/58f/ef+Kfivl/5v4/3807vj/vj691P7ZeX/263DEe/10JFrWf4tGsHfislD0Oy3HivaV
+    DN+PSi9Tu8Sdpf10TvgtVe3vfhf/4K/hH7rsH/Hc79fw2SV7zudkH/TB97+I9H3u9ovsk0fb0nn8Xvw7rQeS7tTm/x89x3O7nDqEl8s/nfF36y
+    dS71Q//TH+VvXB8PLkr1ktx+h+Lleo77P48u/9vU7zu/+vdnf2HiixMEmR/H/T/2r+3j25/f4/c3oukjqk3d/dxcj6fkvLVV7/c36dP0r7z+6e
+    kf+kzgAAAAAAAAHA//FQgCQ//CBvSa8tMjjAV5/Tjr/+77fj9J++f1/f7fH6ceJxn3+N/xz/gdA/LvIfI/T3/a/ptnI0/yP7G1Kqj/G/tdwAfk
+    v7nTeV9i8n3KXUdp1m19bzb+z0HxP/jXbX0P+Pv4aCur+nlaQf6gi+v33O/Jn/7u/Yoa7/mn/Sjj7VL8ee7G5fjR+3rf3x8/4//+p/p+/+n8P3
+    /w/d/L/H0vu/p/p/v4/n9v7fn/To9v7P0/////+/8/9P/P9/8//P/P7f2/R/n8vL/Pz/f/9/p5f09/0R+P49fx+7/Tf4fz/Z/5/7+v+H5c/1+d
+    f+fP9f+3y+vs+fR+v/34/749f/H4+v/NV+f3/6/X8vokwDMP/H9rYaNyNOEZYp6fTV8/Vu4P/xUIBPP/wglkmY1SQ6pk+XMa2hrgDn+e/x9vHj
+    8df11n/34vv+un+vnqvF8S9f1/n+Pr/+TPH/9r2/z7z8yx5fZ/pf99z9/7f+9Ho/arv/PfVLJz33eVf4e79nVfYdn77+/3Xuf5vD9ei/z0R3i/
+    52W6pZp/fknUv4Yhb6b/pf9bi09ve+b/x/6b/+j0Ef9jn5P/rv7Puei8nz4/4vSe79Z/+bj6Hn+v974bOf/afLe2+psw9R/b7f9X/p93/05936
+    PA9dX6X98t2+m78JEFt0D/NGg9zLqdB/963G2sFsaD+NjFFZEIol17z3w9F9r/XR8fdaaLSuawp0iUKkMqGKItf3+/zX+/9/8/9v/L17fnj1+O
+    P6K7/zrnyf6/7/9N/9f6/j+v6/p/1/v/t/Vlxz7kH2okRyeEf3s+XGMdrej+/r0fH/3+I/56+n5/49Pw8Oinqlvlo//rDp/ou8/CHi+dbG/s//
+    NvueT9L4X47/WH7nlXU+R+G6T/3/r/z/Hs5/p//9H+/4fp+f7P9fX3Yx/79vp/j/8/78f8/q/9/b/p/78fs8v/Z/t/1//+71/w/0+XD/P/z6Pv
+    /h/TP9P7+z7/9P/Px+7/37v/v/nx+z+P3/j8/+/3f9dX8f7fZ/x+j/3/j+n0ej/b4f5//fy/j+34fo7uPy/R0/5x+f/H1f//t/3/H8f9Of8/xx
+    /78P//P/feP/fr/tv6/3z4c/j9jj+Pvp+fm/f0fn4z6M//fT1/X6cPb7r9n4/by/vP7/4/8ift5v/cB/b88V/3/P/ee337PnV//8/++/4L1fnf
+    yr5e9v7z4/48X+a/47/6/7/jF/j/3Lh+nh4P/xUIAHH/whYVQQFfYlRPKRAA4P+MTgeXL+n9P9/4OoKcFZUbg4wOKXBSXfO++d98vd1vI+72fA
+        "
+    }
+}
+
+priv fn low_rate_mono() -> Case {
+    Case {
+        rate: 16000, stereo: false, length: 4096
+        want: [-0.0001133, 0.0061878, -0.0126475, 0.0076897, 0.0054451, 0.0072400, -0.0035620, 0.0037184, -0.0209127, 0.0066980, 0.0065741, -0.0009286, -0.0015476, -0.0000835, 0.0006205, -0.0124703, 0.0097685, 0.0202497, -0.0017610, 0.0052910, -0.0157415, -0.0024008, -0.0040745, -0.0007950]
+        file: "
+    //FgQDX//AEyMwxOiUQuk+3P/d/r9e/n7f9X+m/7fv/b/T8/8f5/t7ev89+PH+3j4rn/f/X/v/xKHo/c7n/z9HA/N8j5PxvNH6Hhdfw/H/N/yf
+    5PW9h6p4ePh/9v7eV8L4vtVt3u+o28/+h9J3D8Pn/kXs934f7v1F4f916k9n/n+dr9ffE+hp7OfzP2P0f0TnfwP4Ps8/4f83ncf+Lz6+jxzNS1
+    Qwu9/W/0NHeztDXbGB3T8OFwOxdoP7u4H+53f/5+MXxm6SNfaZnL/0S78fT23eQo3+/B+rqvrfBvajU7Bzq+Gy7/e3t748zOX+NcN9AOH8P0x9
+    PFFE9nb7okfH5+7+JifubePFV+LTHReTxnPf6/wHxYz7zx5f9jGbF4ep+F/ofFE6+shFFF6CJHqXrnMR5+DicRf2yMyKKKKSDPy7j8Wh03En3/
+    rkOU1+oxRRSpun5Pk5Urx4vNgJ/qEvcUkXqv2ojvtfW/EQWfopfrnX/r8SL+Cq/2Tazn9tch83Prv9rpwj/b/a5+t949/yTPNehHSz/Q6Kw6dQ
+    6+tFpz0nhNYnX03X8EXJQ/jcD/8WBABH/8ATxlgU4f5fqcQP4C+BD0jzxwr6JA5wd99x/ZwP/xYEAfP/wBIJWEyqfguJaRmbTqi7bj8e/tx+30
+    /bn/T8+3t/X6fb98/n14/T/n7Pi/+k/HH2b7/z+n4/7//0/9Pt9fX8eOvUHr+c97/Tw7ez9/+f/3///3/Py8c/PPfTxfW/E/8dn3j/H4v4vnj+
+    z+74n6/T4f/X7j3Hn/s37f6fjeh8Tg+v7Hd/d2f2f839Xl9rm6f0v4PX+b7n9/58OHP1+Wv3Lswng94+Bf5+v7ST/Or7911/R+VrL7h1HFPz1f
+    8dZg/mZAY7k+35v7idnZem5+FxO/0f72UfDRhu8n/sv39Xp+vj6Ow/ru8sln/vciefz7/jdNHP/xYEATn/wA+Mqkijpqh9+O/9v/2+fx/t7fbm
+    n+3zvv8f3/0/+g7hs//t8Ry/mG3/P5ve+gc/1X7/9L/1/p/x+E/7+v/X9/f5fXz3pqNyiZoO4vteNFFoMO79C/3fr0Zmj44NExw7mIJD+X+WsR
+    RHxftYl111E78GBzeJ9Ri00USLb+27kN89eM5+19f0DnT4P9P7f9+efx///hwA==
+        "
+    }
+}
+
+/// 2400 samples of 440 Hz at 8 kHz as AAC in an M4A file.
+priv const MEMO: str = "
+    AAAAIGZ0eXBNNEEgAAAAAE00QSBtcDQyaXNvbQAAAAAAAAAIZnJlZQAAB4htZGF0AUBCgKN/+IUtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS
+    0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t
+    LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS
+    0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0u9cEKWlpa
+    WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWl
+    paWlpaWlpaWlpaWlpaWlpaWlpeAPqfmD834zo3xKC2b4DlEoQ5ON8+MXZ92ARSS00YA9MAuaYBc0oCE+O8eJ8j5OT590Un13txPtvgcn5n9nE/
+    ePUyHlj4XkPaPkUh1HmZDmfGiG618ua/wagA5S8Mr7xSjNuSJmiRMIiFMOyYHZ0s6WZ2ZrKsqqqqqqamoYiwTk5GNFBAEWer3xbMNtYr1N4fPW
+    YZiy7yxld09fXYd2CQodsJ9005JfZyfmZBJ3HCfokF2y8qi7mhvmUa2KL7a4llxKvsii1Hlo96ljWMxKYKxWAfrf1v639b+t/W/rf1v639aAAA
+    AAAAAAAAAAYtqnQ3KMrFsWSS4t4AJ/uYXQWLl10tB3rexe9pEKWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa
+    WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaXgAQT0KPZKQYQo
+    OzuvQ8uJ7NlqmF/x8Qsjidp2nacTGuE1m2rq3WurZVHDsZGy4nE4mNcMrNx7sXo3WsqfnnlOc8d6r1XKX1Subzr8F/y//qacUB9NIgKRXDIy8W
+    RX4KJeNfJRLAZwlga5KfJJRHklnJED962c/ncjicTYY3KVLqSs2KxU8qKRMtWuJnWpKDJs2nmyoJEyxa9V2mwkppLFbVlVijihZGdsrVSScEaN
+    KvwuE33whS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS
+    0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t
+    LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0vASI0LohRGAhIQhHQQqt5v5+uNcWuLFtjUWULVWUweACIiL7xIP
+    yf8fN/iH+TiHD/+fg+lP9H3ibf7/9u9vsGAA0x6OTADw/Vn/D0jIuVwf156+qf2Mk/S8fgvPRH5zbmZ/0/N8dfXPmIr9j9fq/xD/88MrcXo9bn
+    I2xfr8vqX/D8RDeM+a330h980Jh/a+X8ifbPYIj533neX8DAAaY8T/z8l54IAD+40rk8H7+evqn7SkfT/v+c9+fnNkX3/z9Lo79J9oivyf2fr/
+    on8TYG6/1/VdwfgPYI5+v/Fw7tz5j4VtKRqNWNHbAEZ8RRD4GA+kYH0gCNsARnxBEPgYD2bPHhKNkQEwkBckScJR2r0SQCNkZt57qjS2G2pjvE
+    d5GOxI2yGvR2ulFaM/8bSAj2CQWDvBUkWAzZ7G5kMQse8W/pMRGC2exlWSwSpPFr3jEPiezx41ksBNfscuQxD5vEhClpaWlpaWlpaWlpaWlpaW
+    lpaWlpaWlpaWlpaWlpaWl4ARo0LGhWESaCE6COaqt7OuJdyS/w1VgrcAB4+PiiURUQmevuW3q9+u9gxD4b5qN+3fyNoAwAT8LQpUR0aSCoWQpK
+    aFFQWJp3Fsbe2+ZiFeZ2H4d0fG7Rk5/d9v3mzZ+b4dh+N2jJz+77fvN4YDIoodA/JejXKh7DtsB2LjTfjvWYTgutU2F9FxtS7Ft0HynoKjgutX
+    ew9ZtOG7Fjqj2HbWHKt+aIUtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS
+    0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0t
+    LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLwAAADh21vb3YAAABs
+    bXZoZAAAAADnWmcd51pnHQAAH0AAABQAAAEAAAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAHYdHJhawAAAFx0a2hkAAAAB+daZx3nWmcdAAAAAQAAAAAAABQAAAAAAAAAAAAAAAAAAQAAAAABAAAA
+    AAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAABdG1kaWEAAAAgbWRoZAAAAADnWmcd51pnHQAAH0AAABQAVcQAAAAAAC
+    FoZGxyAAAAAAAAAABzb3VuAAAAAAAAAAAAAAAAAAAAASttaW5mAAAAEHNtaGQAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1
+    cmwgAAAAAQAAAO9zdGJsAAAAZ3N0c2QAAAAAAAAAAQAAAFdtcDRhAAAAAAAAAAEAAAAAAAAAAAABABAAAAAAH0AAAAAAADNlc2RzAAAAAAOAgI
+    AiAAAABICAgBRAFQABgAAAXcAAAF3ABYCAgAIViAaAgIABAgAAABhzdHRzAAAAAAAAAAEAAAAFAAAEAAAAAChzdHNjAAAAAAAAAAIAAAABAAAA
+    AwAAAAEAAAACAAAAAgAAAAEAAAAoc3RzegAAAAAAAAAAAAAABQAAAYAAAAGAAAABgAAAAYAAAAGAAAAAGHN0Y28AAAAAAAAAAgAAADAAAASwAA
+    ABO3VkdGEAAAEzbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAEGaWxzdAAAAEKpdG9vAAAAOmRhdGEAAAABAAAA
+    AGZka2FhYyAxLjAuMCwgbGliZmRrLWFhYyA0LjAuMSwgQ0JSIDI0a2JwcwAAALwtLS0tAAAAHG1lYW4AAAAAY29tLmFwcGxlLmlUdW5lcwAAAB
+    RuYW1lAAAAAGlUdW5TTVBCAAAAhGRhdGEAAAABAAAAACAwMDAwMDAwMCAwMDAwMDgwMCAwMDAwMDJBMCAwMDAwMDAwMDAwMDAwOTYwIDAwMDAw
+    MDAwIDAwMDAwMDAwIDAwMDAwMDAwIDAwMDAwMDAwIDAwMDAwMDAwIDAwMDAwMDAwIDAwMDAwMDAwIDAwMDAwMDAw
+"
+
+/// The same as ALAC.
+priv const LOSSLESS: str = "
+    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
+    Tz9HUIa1R8
+"
+
+priv const PLENTY_OF_AAC: u64 = 1_000_000
+
+test "rare features of AAC decode like in FFmpeg" {
+    for c in [short_and_shaped(), low_rate_mono()] {
+        let data = bytes_of(c.file)?
+        assert format_of(data) == .Some(.Aac)
+        let a = decode(data, PLENTY_OF_AAC)?
+        assert a.sample_rate == c.rate && a.stereo == c.stereo && a.damaged == 0
+        assert a.samples.len() == c.length
+        let step = c.length / 24 + 1
+        for i in 0..c.want.len() { assert (a.samples[5 + step * i] - c.want[i]).abs() < 1.0e-5 }
+    }
+}
+
+/// How far `x` is from the tone, as a share of its energy.
+priv fn miss(x: [f32]) -> f64 {
+    let off: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 200u64..2200 {
+        let want = 16000.0 / 32768.0 * std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 8000.0)
+        off += (x[i].to_f64() - want) * (x[i].to_f64() - want)
+        all += want * want
+    }
+    off / all
+}
+
+test "a tone in an M4A file keeps its length, its place and its level" {
+    for (text, most) in [(MEMO, 1.0e-3f64), (LOSSLESS, 1.0e-8f64)] {
+        let data = bytes_of(text)?
+        assert format_of(data) == .Some(.M4a)
+        let a = decode(data, PLENTY_OF_AAC)?
+        assert a.sample_rate == 8000 && !a.stereo && a.damaged == 0
+        assert a.samples.len() == 2400
+        assert miss(a.samples) < most
+        assert (try decode(data, 2399)) is .Err(.TooLong)
+    }
+}
+
+test "what an M4A file says about its codec" {
+    assert aac_config(b"\x12\x10")? == AacConfig { rate: 44100, row: 4, channels: 2 }
+    // A rate that is not in the table takes the bands of the one near it.
+    assert aac_config(b"\x17\x80\x5f\x5a\x08")? == AacConfig { rate: 48820, row: 3, channels: 1 }
+    // High efficiency, said at the front or at the end.
+    assert (try aac_config(b"\x2b\x92\x08\x00")) is .Err(.HighEfficiency)
+    assert (try aac_config(b"\x13\x90\x56\xe5\xa0")) is .Err(.HighEfficiency)
+    assert aac_config(b"\x13\x90\x56\xe5\x00")? == AacConfig { rate: 22050, row: 7, channels: 2 }
+    // Six channels, another codec, and nothing.
+    assert (try aac_config(b"\x12\x30")) is .Err(.Channels)
+    assert (try aac_config(b"\x0a\x10")) is .Err(.Unsupported)
+    assert !(try aac_config([])).is_ok()
+}
+
+test "high efficiency that only the blocks show" {
+    let data: Vec<u8> = []
+    for _ in 0u64..5 { data.push_bytes(b"\xff\xf1\x5c\x40\x01\xdf\xfc\x00\xc8\x00\x06\x2d\x00\x0e") }
+    assert (try decode(data, PLENTY_OF_AAC)) is .Err(.HighEfficiency)
+}
+
+test "an empty filling that gives its length twice" {
+    let data: Vec<u8> = []
+    for _ in 0u64..9 { data.push_bytes(b"\xff\xf1\x5c\x40\x01\x5f\xfc\xde\x01\xc0") }
+    assert decode(data, PLENTY_OF_AAC)?.damaged == 9
+}
+
+/// The place of a box's name in the file.
+priv fn place_of(data: [u8], name: [u8]) -> u64 { std.bytes.find(data, 0, data.len(), name) }
+
+test "copy protection and missing parts are said" {
+    let data = bytes_of(MEMO)?
+    let at = place_of(data, b"mp4a")
+    for i in 0u64..4 { data[at + i] = b"drms"[i] }
+    assert (try decode(data, PLENTY_OF_AAC)) is .Err(.Protected)
+    data = bytes_of(MEMO)?
+    data[place_of(data, b"moov")] = 0
+    assert (try decode(data, PLENTY_OF_AAC)) is .Err(.NoAudio)
+}
+
+priv fn is_sane_sound(data: [u8]) -> bool {
+    match (try decode(data, PLENTY_OF_AAC)) {
+        .Err(_) => true
+        .Ok(a) => {
+            for v in a.samples { if !(v.abs() <= ABSURD) { return false } }
+            a.samples.len() <= PLENTY_OF_AAC
+        }
+    }
+}
+
+test "AAC and ALAC files cut anywhere do no harm" {
+    for text in [short_and_shaped().file, MEMO.clone(), LOSSLESS.clone()] {
+        let data = bytes_of(text)?
+        for i in 0..data.len() / 7 { assert is_sane_sound(data[..7 * i]) && is_sane_sound(data[7 * i..]) }
+    }
+}
+
+test "broken AAC and ALAC files do no harm" {
+    let seeds = [bytes_of(short_and_shaped().file)?, bytes_of(low_rate_mono().file)?, bytes_of(MEMO)?, bytes_of(LOSSLESS)?]
+    verify.property(seed: 6, trials: 400) { mut t =>
+        let data = seeds[t.uint_span(0, 3)].clone()
+        for _ in 0..t.uint_span(1, 20) { data[t.uint_span(0, data.len() - 1)] = t.uint_span(0, 255).to_u8() }
+        is_sane_sound(data)
+    }
+}

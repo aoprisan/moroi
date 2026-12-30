@@ -1,27 +1,6 @@
 /// From the bits of an MP3 frame to spectral lines.
 namespace moroi_codecs
 
-/// Reads bits, the highest first. The bytes must go on for at least 16 beyond the last bit that is read: `Bits` is only
-/// checked against `end` now and then, as the standard's loops do.
-@derive(Copy)
-struct Bits { at: u64, end: u64 }
-
-/// The next 32 bits.
-@inline
-fn Bits.peek(b: Bits, data: [u8]) -> u32 {
-    ((std.bytes.load_u64_be(data, b.at >> 3) << (b.at & 7)) >> 32).to_u32()
-}
-
-@inline
-fn Bits.take(mut b: Bits, data: [u8], n: u32) -> u32 {
-    if n == 0 { return 0 }
-    let v = b.peek(data) >> (32 - n)
-    b.at += n.to_u64()
-    v
-}
-
-fn Bits.flag(mut b: Bits, data: [u8]) -> bool { b.take(data, 1) == 1 }
-
 /// How one channel of one granule is coded.
 @derive(Copy)
 struct Side {
@@ -177,49 +156,18 @@ priv fn read_low_factors(data: [u8], mut b: Bits, s: Side, beside: bool, mut f: 
     way == 2
 }
 
-/// Code books, ready to look up: the next 10 bits lead to a value, or to a second table for the 9 bits after them.
-struct Books { first: Vec<u32>, second: Vec<u32> }
-
-priv const FIRST: u32 = 10
-priv const SECOND: u32 = 9
-priv const FURTHER: u32 = 0x8000_0000
-
-/// An entry is the length of the code times 256, plus the value. 0 stands for bits that are no code.
-fn Books.new() -> Books {
-    let first: Vec<u32> = std.Vec.filled(17 << 10, 0)
-    let second: Vec<u32> = []
+/// The books of MP3, one after the other.
+fn mp3_books() -> Books {
+    let t = Books.new(17)
     let at: u64 = 0
     for book in 0u64..17 {
         let side = if book < 15 { BOOK_SIDES[book] } else { 4 }
         for i in 0..side * side {
-            let bits = CODE_BITS[at].to_u32()
-            let code = CODES[at].to_u32()
+            t.add(book, CODE_BITS[at].to_u32(), CODES[at].to_u32(), if book < 15 { (i / side * 16 + i % side).to_u32() } else { i.to_u32() })
             at += 1
-            let value = if book < 15 { (i / side * 16 + i % side).to_u32() } else { i.to_u32() }
-            let entry = bits * 256 + value
-            if bits <= FIRST {
-                let from = (book << 10) + (code << (FIRST - bits)).to_u64()
-                for j in from..from + (1u64 << (FIRST - bits).to_u64()) { first[j] = entry }
-            } else {
-                let root = (book << 10) + (code >> (bits - FIRST)).to_u64()
-                if first[root] == 0 {
-                    first[root] = FURTHER + second.len().to_u32()
-                    for _ in 0u64..512 { second.push(0) }
-                }
-                let rest = code & ((1u32 << (bits - FIRST)) - 1)
-                let from = (first[root] - FURTHER).to_u64() + (rest << (FIRST + SECOND - bits)).to_u64()
-                for j in from..from + (1u64 << (FIRST + SECOND - bits).to_u64()) { second[j] = entry }
-            }
         }
     }
-    Books { first, second }
-}
-
-@inline
-fn Books.find(t: Books, book: u64, w: u32) -> u32 {
-    let e = t.first[(book << 10) + (w >> (32 - FIRST)).to_u64()]
-    if e < FURTHER { return e }
-    t.second[(e - FURTHER).to_u64() + ((w << FIRST) >> (32 - SECOND)).to_u64()]
+    t
 }
 
 /// Reads the lines of a granule. Returns how many there are before only zeros follow, or `.None` if it is damaged.
@@ -240,7 +188,7 @@ priv fn read_lines(t: Books, data: [u8], mut b: Bits, s: Side, mut q: [i32; 576]
             if b.at >= b.end { return .None }
             let e = t.find(book, b.peek(data))
             if e == 0 { return .None }
-            b.at += (e >> 8).to_u64()
+            b.at += (e >> 16).to_u64()
             q[i] = b.value(data, (e >> 4) & 15, more)
             q[i + 1] = b.value(data, e & 15, more)
             i += 2
@@ -250,7 +198,7 @@ priv fn read_lines(t: Books, data: [u8], mut b: Bits, s: Side, mut q: [i32; 576]
     while i + 4 <= 576 && b.at < b.end {
         let e = t.find(15 + s.fours, b.peek(data))
         if e == 0 { return .None }
-        b.at += (e >> 8).to_u64()
+        b.at += (e >> 16).to_u64()
         for j in 0u32..4 { q[i + j.to_u64()] = b.value(data, (e >> (3 - j)) & 1, 0) }
         // Some encoders end in the middle of a code, which then does not count.
         if b.at > b.end { break }

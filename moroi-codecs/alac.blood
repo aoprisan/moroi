@@ -1,0 +1,213 @@
+/// ALAC, Apple's lossless codec, one or two channels.
+namespace moroi_codecs
+
+@derive(Copy, Eq, Show)
+struct AlacConfig {
+    rate: u32
+    channels: u64
+    /// The most moments in a block.
+    length: u64
+    depth: u32
+    /// How the codes for the numbers adapt.
+    speed: u32
+    start: u32
+    widest: u32
+}
+
+/// The 24 bytes that describe a file.
+priv fn alac_config(c: [u8]) -> AlacConfig fails { Error } {
+    if c.len() < 24 { fail .NoAudio }
+    let a = AlacConfig {
+        rate: std.bytes.load_u32_be(c, 20), channels: c[9].to_u64(), length: std.bytes.load_u32_be(c, 0).to_u64()
+        depth: c[5].to_u32(), speed: c[6].to_u32(), start: c[7].to_u32(), widest: c[8].to_u32()
+    }
+    if a.channels == 0 || a.channels > 2 { fail .Channels }
+    if a.length == 0 || a.length > 65536 || a.rate == 0 || a.widest > 31 { fail .Unsupported }
+    if a.depth != 16 && a.depth != 20 && a.depth != 24 && a.depth != 32 { fail .Unsupported }
+    a
+}
+
+/// How one channel of a block is predicted.
+@derive(Copy)
+priv struct Prediction { mode: u32 = 0, shift: i32 = 0, speed: u32 = 0, order: u64 = 0 }
+
+struct AlacDecoder {
+    config: AlacConfig
+    channels: [Vec<i32>; 2]
+    /// The lowest bits of each sample, which are sent as they are.
+    low: Vec<i32>
+}
+
+fn AlacDecoder.new(config: AlacConfig) -> AlacDecoder { AlacDecoder { config, channels: [[], []], low: [] } }
+
+/// Decodes a block to `pcm`, interleaved. Returns false if it is damaged, and leaves silence then.
+fn AlacDecoder.block(mut d: AlacDecoder, block: [u8], mut pcm: Vec<f32>) -> bool {
+    let c = d.config
+    let data: Vec<u8> = std.Vec.with_capacity(block.len() + 128)
+    data.push_bytes(block)
+    data.resize_u8(block.len() + 128, 0)
+    let b = Bits { at: 0, end: 8 * block.len() }
+    pcm.clear()
+    match d.element(data, mut b) {
+        .Some(length) => {
+            let scale = std.f64.exp2(1.0 - c.depth.to_f64()).to_f32()
+            for i in 0..length { for ch in 0..c.channels { pcm.push(d.channels[ch][i].to_f32() * scale) } }
+            true
+        }
+        .None => {
+            for _ in 0..c.length * c.channels { pcm.push(0.0) }
+            false
+        }
+    }
+}
+
+/// Finds the sound among the elements of a block, and decodes it to `channels`. Returns its length.
+priv fn AlacDecoder.element(mut d: AlacDecoder, data: [u8], mut b: Bits) -> Option<u64> {
+    loop {
+        if b.at + 3 > b.end { return .None }
+        let kind = b.take(data, 3)
+        if kind == 0 || kind == 1 { return if kind.to_u64() + 1 == d.config.channels { d.sound(data, mut b) } else { .None } }
+        let _ = if kind == 4 { b.take(data, 4) } else { 0 }
+        let whole = kind == 4 && b.flag(data)
+        // Data for something else, or nothing at all.
+        let count: u64 = if kind == 4 {
+            let n = b.take(data, 8).to_u64()
+            if n == 255 { n += b.take(data, 8).to_u64() }
+            n
+        } else if kind == 6 {
+            let n = b.take(data, 4).to_u64()
+            if n == 15 { n = 14 + b.take(data, 8).to_u64() }
+            n
+        } else { return .None }
+        if whole { b.align() }
+        b.at += 8 * count
+    }
+}
+
+priv fn AlacDecoder.sound(mut d: AlacDecoder, data: [u8], mut b: Bits) -> Option<u64> {
+    let c = d.config
+    if b.take(data, 4 + 12) & 0xfff != 0 { return .None }
+    let part = b.flag(data)
+    let low = 8 * b.take(data, 2)
+    let plain = b.flag(data)
+    let length = if part { b.take(data, 32).to_u64() } else { c.length }
+    if length > c.length || low >= c.depth || low > 16 { return .None }
+    for ch in 0..c.channels {
+        d.channels[ch].clear()
+        for _ in 0..length { d.channels[ch].push(0) }
+    }
+    if plain {
+        if b.at + length * c.channels * c.depth.to_u64() > b.end { return .None }
+        for i in 0..length { for ch in 0..c.channels { d.channels[ch][i] = signed(b.take(data, c.depth), c.depth) } }
+        return .Some(length)
+    }
+    // The difference of two channels needs one bit more.
+    let depth = c.depth - low + c.channels.to_u32() - 1
+    if depth > 32 { return .None }
+    let mix_shift = b.take(data, 8).to_i32()
+    let mix = signed(b.take(data, 8), 8)
+    if mix_shift > 31 { return .None }
+    let ways: [Prediction; 2] = [Prediction { }; 2]
+    let factors: [[i32; 32]; 2] = [[0; 32]; 2]
+    for ch in 0..c.channels {
+        let p = Prediction { mode: b.take(data, 4), shift: b.take(data, 4).to_i32(), speed: b.take(data, 3), order: b.take(data, 5).to_u64() }
+        for i in 0..p.order { factors[ch][i] = signed(b.take(data, 16), 16) }
+        ways[ch] = p
+    }
+    if low > 0 {
+        d.low.clear()
+        if b.at + length * c.channels * low.to_u64() > b.end { return .None }
+        for _ in 0..length * c.channels { d.low.push(b.take(data, low).to_i32()) }
+    }
+    for ch in 0..c.channels {
+        let p = ways[ch]
+        if !residuals(data, mut b, c, c.speed * p.speed / 4, depth, mut d.channels[ch]) { return .None }
+        if p.mode != 0 { add_up(depth, mut d.channels[ch]) }
+        if p.order == 31 { add_up(depth, mut d.channels[ch]) } else if p.order > 0 { predict(p.order, p.shift, depth, mut factors[ch], mut d.channels[ch]) }
+    }
+    if c.channels == 2 && mix != 0 {
+        for i in 0..length {
+            let side = d.channels[1][i]
+            let left = d.channels[0][i].wrapping_add(side).wrapping_sub(side.wrapping_mul(mix) >> mix_shift)
+            d.channels[0][i] = left
+            d.channels[1][i] = left.wrapping_sub(side)
+        }
+    }
+    if low > 0 {
+        for i in 0..length { for ch in 0..c.channels { d.channels[ch][i] = (d.channels[ch][i] << low.to_i32()) | d.low[c.channels * i + ch] } }
+    }
+    .Some(length)
+}
+
+/// The lowest `bits` bits of `v` as a signed number.
+@inline(always)
+priv fn signed(v: u32, bits: u32) -> i32 { (v << (32 - bits)).to_i32() >> (32 - bits).to_i32() }
+
+/// Reads what the prediction missed. The codes adapt to the sizes that came before.
+priv fn residuals(data: [u8], mut b: Bits, c: AlacConfig, speed: u32, depth: u32, mut out: Vec<i32>) -> bool {
+    let mean = c.start
+    let odd: u32 = 0
+    let i: u64 = 0
+    while i < out.len() {
+        if b.at > b.end { return false }
+        let k = 31 - ((mean >> 9) + 3).leading_zeros()
+        let v = b.adaptive(data, std.num.min(k, c.widest), depth).wrapping_add(odd)
+        out[i] = (v >> 1).to_i32() ^ -((v & 1).to_i32())
+        i += 1
+        mean = if v > 0xffff { 0xffff } else { mean.wrapping_add(speed.wrapping_mul(v)).wrapping_sub(speed.wrapping_mul(mean) >> 9) }
+        odd = 0
+        if mean < 128 && i < out.len() {
+            // A run of zeros.
+            let k = mean.leading_zeros() - 24 + ((mean + 16) >> 6)
+            let zeros = b.adaptive(data, std.num.min(k, c.widest), 16)
+            if zeros < 0xffff { odd = 1 }
+            i += zeros.to_u64()
+            mean = 0
+        }
+    }
+    i == out.len() && b.at <= b.end
+}
+
+/// Up to eight ones and a zero, then `k` bits or one less. Nine ones stand in front of a number of `depth` bits.
+@inline
+priv fn Bits.adaptive(mut b: Bits, data: [u8], k: u32, depth: u32) -> u32 {
+    let ones = (b.peek(data) ^ 0xffff_ffff).leading_zeros()
+    if ones >= 9 {
+        b.at += 9
+        return b.take(data, depth)
+    }
+    b.at += ones.to_u64() + 1
+    if k <= 1 { return if k == 1 { ones } else { 0 } }
+    let base = (ones << k) - ones
+    let rest = b.take(data, k - 1)
+    if rest == 0 { return base }
+    base + 2 * rest + b.take(data, 1) - 1
+}
+
+priv fn add_up(depth: u32, mut x: Vec<i32>) {
+    for i in 1..std.num.max(x.len(), 1) { x[i] = signed(x[i].wrapping_add(x[i - 1]).to_u32(), depth) }
+}
+
+/// Adds the prediction from the `order` samples before. The factors learn from every miss.
+priv fn predict(order: u64, shift: i32, depth: u32, mut factors: [i32; 32], mut x: Vec<i32>) {
+    for i in 1..std.num.min(order + 1, std.num.max(x.len(), 1)) { x[i] = signed(x[i].wrapping_add(x[i - 1]).to_u32(), depth) }
+    let half: i32 = if shift > 0 { 1i32 << (shift - 1) } else { 0 }
+    for i in order + 1..std.num.max(x.len(), order + 1) {
+        let miss = x[i]
+        let base = x[i - order - 1]
+        let sum: i32 = 0
+        for j in 0..order { sum = sum.wrapping_add(factors[j].wrapping_mul(x[i - 1 - j].wrapping_sub(base))) }
+        x[i] = signed(miss.wrapping_add(base).wrapping_add(sum.wrapping_add(half) >> shift).to_u32(), depth)
+        if miss == 0 { continue }
+        let way: i32 = if miss > 0 { 1 } else { -1 }
+        // From the oldest sample to the newest, until the miss is made up for.
+        for n in 0..order {
+            let j = order - 1 - n
+            let gap = base.wrapping_sub(x[i - 1 - j])
+            let sign: i32 = if gap > 0 { 1 } else if gap < 0 { -1 } else { 0 }
+            factors[j] = signed(factors[j].wrapping_sub(way * sign).to_u32(), 16)
+            miss = miss.wrapping_sub((n.to_i32() + 1).wrapping_mul((way * sign).wrapping_mul(gap) >> shift))
+            if (way > 0 && miss <= 0) || (way < 0 && miss >= 0) { break }
+        }
+    }
+}

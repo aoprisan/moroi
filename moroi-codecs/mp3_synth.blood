@@ -59,7 +59,7 @@ fn Tables.new() -> Tables {
         let v = if i <= 256 { WINDOW[i] } else if i % 64 == 0 { WINDOW[512 - i] } else { -WINDOW[512 - i] }
         window.push((v.to_f64() / 65536.0).to_f32())
     }
-    Tables { books: Books.new(), powers, long, short, shapes, turns, window }
+    Tables { books: mp3_books(), powers, long, short, shapes, turns, window }
 }
 
 priv fn narrow(i: u64) -> f32 { std.f64.sin(std.f64.PI / 12.0 * (i.to_f64() + 0.5)).to_f32() }

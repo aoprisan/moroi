@@ -1,0 +1,325 @@
+/// The container of M4A and MP4 files: boxes within boxes, which say where the blocks of sound are.
+namespace moroi_codecs
+
+/// What stands in a box, as places in the file.
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+
+/// The box at `at`, its four letters, and where the next one starts.
+priv fn box_at(data: [u8], at: u64, end: u64) -> Option<(u32, Span, u64)> {
+    if end > data.len() || at > end || end - at < 8 { return .None }
+    let size = std.bytes.load_u32_be(data, at).to_u64()
+    let name = std.bytes.load_u32_be(data, at + 4)
+    let head: u64 = 8
+    if size == 1 {
+        if end - at < 16 { return .None }
+        size = std.bytes.load_u64_be(data, at + 8)
+        head = 16
+    } else if size == 0 { size = end - at }
+    if size < head { return .None }
+    // The last box of a file that was cut off goes on to its end.
+    let to = if size > end - at { end } else { at + size }
+    .Some((name, Span { from: at + head, to }, to))
+}
+
+priv fn letters(s: str) -> u32 { std.bytes.load_u32_be(std.bytes.of_str(s), 0) }
+
+/// All boxes of this name directly within `s`.
+priv fn boxes(data: [u8], s: Span, name: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let want = letters(name)
+    let at = s.from
+    loop {
+        let (found, inside, next) = box_at(data, at, s.to) ?? { return out }
+        if found == want { out.push(inside) }
+        at = next
+    }
+}
+
+/// The first box at the end of a path.
+priv fn box(data: [u8], s: Span, path: [str]) -> Option<Span> {
+    let at = s
+    for name in path {
+        let all = boxes(data, at, name)
+        if all.len() == 0 { return .None }
+        at = all[0]
+    }
+    .Some(at)
+}
+
+priv fn Span.len(s: Span) -> u64 { s.to - s.from }
+
+/// A number of four bytes, or 0 beyond the end.
+priv fn Span.word(s: Span, data: [u8], at: u64) -> u32 { if at + 4 <= s.len() { std.bytes.load_u32_be(data, s.from + at) } else { 0 } }
+
+priv fn Span.long(s: Span, data: [u8], at: u64) -> u64 { (s.word(data, at).to_u64() << 32) + s.word(data, at + 4).to_u64() }
+
+/// How many entries a table has: as many as it says, but no more than there is room for.
+priv fn Span.count(s: Span, data: [u8], at: u64, size: u64) -> u64 {
+    if s.len() < at + 4 { return 0 }
+    std.num.min(s.word(data, at).to_u64(), (s.len() - at - 4) / size)
+}
+
+@derive(Copy)
+enum Codec { Aac(AacConfig), Alac(AlacConfig) }
+
+/// Whether this is an MP4 file, going by its content.
+priv fn is_mp4(data: [u8]) -> bool { data.len() >= 12 && std.slice.eq(data[4..8], b"ftyp") }
+
+/// Decodes the first track of sound in an MP4 file.
+priv fn decode_mp4(data: [u8], max_samples: u64) -> Audio fails { Error } {
+    let all = Span { from: 0, to: data.len() }
+    let movie = box(data, all, ["moov"]) ?? { fail .NoAudio }
+    for track in boxes(data, movie, "trak") {
+        let media = box(data, track, ["mdia"]) ?? { continue }
+        let kind = box(data, media, ["hdlr"]) ?? { continue }
+        if kind.word(data, 8) != letters("soun") { continue }
+        let table = box(data, media, ["minf", "stbl"]) ?? { fail .NoAudio }
+        let codec = codec_of(data, table)?
+        let (rate, channels, length) = match codec {
+            .Aac(c) => (c.rate, c.channels, 1024u64)
+            .Alac(c) => (c.rate, c.channels, c.length)
+        }
+        let blocks = blocks_of(data, table)
+        let after = pieces_of(data, movie, track)
+        blocks.append_copy(after)
+        if blocks.len() == 0 { fail .NoAudio }
+        // Only the last block can be shorter.
+        if (blocks.len() - 1).saturating_mul(length * channels) > max_samples { fail .TooLong }
+        let sound = decode_blocks(data, codec, blocks, max_samples)?
+        let whole = sound.samples.len() / channels
+        let cuts = cuts_of(data, movie, track, media, table, rate, whole)
+        let samples = cut_out(move sound.samples, cuts, channels, max_samples)?
+        return Audio { sample_rate: rate, stereo: channels == 2, samples: move samples, damaged: sound.damaged }
+    }
+    fail .NoAudio
+}
+
+priv fn decode_blocks(data: [u8], codec: Codec, blocks: Vec<Span>, max_samples: u64) -> Sound fails { Error } {
+    let sound = Sound { most: max_samples }
+    match codec {
+        .Aac(c) => {
+            let d = AacDecoder.new(c)
+            let after: u64 = 0
+            for s in blocks {
+                let fine = d.block(data[s.from..s.to], mut sound.pcm, mut after)
+                if d.split { sound.split += 1 }
+                sound.add(fine)?
+            }
+        }
+        .Alac(c) => {
+            let d = AlacDecoder.new(c)
+            for s in blocks {
+                let fine = d.block(data[s.from..s.to], mut sound.pcm)
+                sound.add(fine)?
+            }
+        }
+    }
+    sound.close()?
+    sound
+}
+
+priv fn codec_of(data: [u8], table: Span) -> Codec fails { Error } {
+    let list = box(data, table, ["stsd"]) ?? { fail .NoAudio }
+    let (name, entry, _) = box_at(data, list.from + 8, list.to) ?? { fail .NoAudio }
+    if name == letters("drms") || name == letters("enca") { fail .Protected }
+    // QuickTime has longer descriptions, and hides the codec's in a box of its own.
+    let head: u64 = match entry.word(data, 8) >> 16 { 1 => 44, 2 => 64, _ => 28 }
+    if entry.len() < head { fail .NoAudio }
+    let inside = Span { from: entry.from + head, to: entry.to }
+    if box(data, inside, ["wave"]) is .Some(w) { inside = w }
+    if name == letters("alac") {
+        let c = box(data, inside, ["alac"]) ?? { fail .Unsupported }
+        if c.len() < 4 { fail .Unsupported }
+        return .Alac(alac_config(data[c.from + 4..c.to])?)
+    }
+    if name != letters("mp4a") { fail .Unsupported }
+    let e = box(data, inside, ["esds"]) ?? { fail .Unsupported }
+    .Aac(aac_config(descriptor(data, e) ?? { fail .Unsupported })?)
+}
+
+/// The bytes for the AAC decoder, from descriptors within descriptors.
+priv fn descriptor(data: [u8], e: Span) -> Option<Vec<u8>> {
+    let at = e.from + 4
+    while at + 2 <= e.to {
+        let tag = data[at]
+        at += 1
+        let size: u64 = 0
+        for _ in 0u64..4 {
+            if at >= e.to { return .None }
+            let v = data[at]
+            at += 1
+            size = size * 128 + (v & 0x7f).to_u64()
+            if v < 128 { break }
+        }
+        match tag {
+            3 => {
+                if at + 3 > e.to { return .None }
+                let flags = data[at + 2]
+                at += 3
+                if (flags & 0x80) != 0 { at += 2 }
+                if (flags & 0x40) != 0 {
+                    if at >= e.to { return .None }
+                    at += 1 + data[at].to_u64()
+                }
+                if (flags & 0x20) != 0 { at += 2 }
+            }
+            4 => {
+                // MPEG-4 audio, or the low complexity profile of MPEG-2.
+                if at + 13 > e.to || (data[at] != 0x40 && data[at] != 0x67) { return .None }
+                at += 13
+            }
+            5 => return .Some(data[at..std.num.min(at + size, e.to)].to_vec())
+            _ => at += size
+        }
+    }
+    .None
+}
+
+/// Where each block of sound is. Ends where the file ends too early.
+priv fn blocks_of(data: [u8], table: Span) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let sizes = box(data, table, ["stsz"]) ?? { return out }
+    let runs = box(data, table, ["stsc"]) ?? { return out }
+    let (places, wide) = match box(data, table, ["stco"]) {
+        .Some(s) => (s, 4u64)
+        .None => (box(data, table, ["co64"]) ?? { return out }, 8u64)
+    }
+    let same = sizes.word(data, 4).to_u64()
+    // Each block takes at least a byte of the file.
+    let count = if same > 0 { std.num.min(sizes.word(data, 8).to_u64(), data.len()) } else { sizes.count(data, 8, 4) }
+    let chunks = places.count(data, 4, wide)
+    let run_count = runs.count(data, 4, 12)
+    let run: u64 = 0
+    for chunk in 0..chunks {
+        while run + 1 < run_count && runs.word(data, 8 + 12 * (run + 1)).to_u64() <= chunk + 1 { run += 1 }
+        let at = if wide == 4 { places.word(data, 8 + 4 * chunk).to_u64() } else { places.long(data, 8 + 8 * chunk) }
+        for _ in 0..runs.word(data, 12 + 12 * run) {
+            if out.len() == count { return out }
+            let size = if same > 0 { same } else { sizes.word(data, 12 + 4 * out.len()).to_u64() }
+            if at > data.len() || size > data.len() - at { return out }
+            out.push(Span { from: at, to: at + size })
+            at += size
+        }
+    }
+    out
+}
+
+/// The blocks of a file that was written piece by piece, as some recorders do.
+priv fn pieces_of(data: [u8], movie: Span, track: Span) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let head = box(data, track, ["tkhd"]) ?? { return out }
+    let id = head.word(data, if head.word(data, 0) >> 24 == 1 { 20 } else { 12 })
+    let usual: u32 = 0
+    if box(data, movie, ["mvex"]) is .Some(m) { for t in boxes(data, m, "trex") { if t.word(data, 4) == id { usual = t.word(data, 16) } } }
+    for piece in boxes(data, Span { from: 0, to: data.len() }, "moof") {
+        for part in boxes(data, piece, "traf") {
+            let h = box(data, part, ["tfhd"]) ?? { continue }
+            if h.word(data, 4) != id { continue }
+            let flags = h.word(data, 0)
+            let base = piece.from - 8
+            let at: u64 = 8
+            if (flags & 1) != 0 { base = h.long(data, at); at += 8 }
+            if (flags & 2) != 0 { at += 4 }
+            if (flags & 8) != 0 { at += 4 }
+            let size = if (flags & 0x10) != 0 { h.word(data, at) } else { usual }
+            let place = base
+            for r in boxes(data, part, "trun") {
+                let flags = r.word(data, 0)
+                let at: u64 = 8
+                if (flags & 1) != 0 { place = base.wrapping_add(r.word(data, 8).to_i32().to_i64().to_u64()); at += 4 }
+                if (flags & 4) != 0 { at += 4 }
+                let before: u64 = if (flags & 0x100) != 0 { 4 } else { 0 }
+                let step = before + (if (flags & 0x200) != 0 { 4u64 } else { 0 }) + (if (flags & 0x400) != 0 { 4u64 } else { 0 }) + (if (flags & 0x800) != 0 { 4u64 } else { 0 })
+                for i in 0..r.word(data, 4).to_u64() {
+                    if step > 0 && at + step * (i + 1) > r.len() { break }
+                    let n = (if (flags & 0x200) != 0 { r.word(data, at + step * i + before) } else { size }).to_u64()
+                    if n == 0 || place > data.len() || n > data.len() - place || out.len() >= data.len() { return out }
+                    out.push(Span { from: place, to: place + n })
+                    place += n
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `n` ticks of a clock, as samples.
+priv fn moments(n: u64, ticks: u64, rate: u32) -> u64 { (n.to_f64() * rate.to_f64() / ticks.to_f64() + 0.5).to_u64() }
+
+/// Which parts of the decoded sound belong to the recording. Encoders start and end with some silence.
+priv fn cuts_of(data: [u8], movie: Span, track: Span, media: Span, table: Span, rate: u32, whole: u64) -> Vec<Span> {
+    let head = box(data, media, ["mdhd"]) ?? { return [Span { from: 0, to: whole }] }
+    let own = head.word(data, if head.word(data, 0) >> 24 == 1 { 20 } else { 12 }).to_u64()
+    if own == 0 { return [Span { from: 0, to: whole }] }
+    // How long the blocks last, if the last one is not used up.
+    let end = whole
+    if box(data, table, ["stts"]) is .Some(t) {
+        let sum: u64 = 0
+        for i in 0..t.count(data, 4, 8) { sum = sum.saturating_add(t.word(data, 8 + 8 * i).to_u64() * t.word(data, 12 + 8 * i).to_u64()) }
+        if sum > 0 { end = std.num.min(end, moments(sum, own, rate)) }
+    }
+    let parts: Vec<Span> = []
+    if box(data, movie, ["mvhd"]) is .Some(m) && box(data, track, ["edts", "elst"]) is .Some(e) {
+        let ticks = std.num.max(m.word(data, if m.word(data, 0) >> 24 == 1 { 20 } else { 12 }), 1).to_u64()
+        let long = e.word(data, 0) >> 24 == 1
+        let size: u64 = if long { 20 } else { 12 }
+        for i in 0..e.count(data, 4, size) {
+            let at = 8 + size * i
+            let (lasts, start) = if long { (e.long(data, at), e.long(data, at + 8).to_i64()) } else { (e.word(data, at).to_u64(), e.word(data, at + 4).to_i32().to_i64()) }
+            // A pause before the sound.
+            if start < 0 { continue }
+            let from = std.num.min(moments(start.to_u64(), own, rate), end)
+            let to = from.saturating_add(moments(lasts, ticks, rate))
+            // The length is often rounded to a thousandth of a second.
+            if lasts == 0 || to.saturating_add(rate.to_u64() / ticks + 1) >= end { to = end }
+            parts.push(Span { from, to })
+        }
+    }
+    if parts.len() < 2 {
+        if box(data, movie, ["udta"]) is .Some(u) && told(data, u) is .Some(s) {
+            if s.to <= whole && (parts.len() == 0 || parts[0].from == 0 || parts[0].from == s.from) { return [s] }
+        }
+    }
+    if parts.len() == 0 { parts.push(Span { from: 0, to: end }) }
+    parts
+}
+
+/// What iTunes and others write as a comment: how much silence comes first, how much last, and how long the sound is.
+priv fn told(data: [u8], s: Span) -> Option<Span> {
+    let text = data[s.from..s.to]
+    let at = std.bytes.find(text, 0, text.len(), b"iTunSMPB")
+    if at == text.len() { return .None }
+    // Behind the name comes another box: its head, a type and a language.
+    let from = at + 8 + 16
+    let numbers: [u64; 4] = [0; 4]
+    for i in 0u64..4 {
+        while from < text.len() && text[from] == 32 { from += 1 }
+        let digits: u64 = 0
+        while from < text.len() && text[from] != 32 {
+            let v = std.enc.hex_nibble(text[from]) ?? { return .None }
+            digits += 1
+            if digits > 16 { return .None }
+            numbers[i] = (numbers[i] << 4) + v.to_u64()
+            from += 1
+        }
+    }
+    if numbers[3] == 0 { return .None }
+    .Some(Span { from: numbers[1], to: numbers[1].saturating_add(numbers[3]) })
+}
+
+priv fn cut_out(move samples: Vec<f32>, cuts: Vec<Span>, channels: u64, max_samples: u64) -> Vec<f32> fails { Error } {
+    if cuts.len() == 1 {
+        let c = cuts[0]
+        samples.truncate(c.to * channels)
+        samples.copy_within(0, c.from * channels, samples.len() - c.from * channels)
+        samples.truncate(samples.len() - c.from * channels)
+        return samples
+    }
+    let out: Vec<f32> = []
+    for c in cuts {
+        if out.len() + (c.to - c.from) * channels > max_samples { fail .TooLong }
+        for v in samples[c.from * channels..c.to * channels] { out.push(v) }
+    }
+    out
+}

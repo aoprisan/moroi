@@ -117,11 +117,7 @@ def build(
                     pairs = min(pairs, R(0, 60))
                 if sw:
                     tabs = [R(0, 31) for _ in range(2)] + [0]
-                    b2 = (
-                        3 * SHORT[row][3]
-                        if (bt == 2 and not mix)
-                        else 36 if bt == 2 and 3 <= row <= 5 else LONG[row][8]
-                    )
+                    b2 = 3 * SHORT[row][3] if (bt == 2 and not mix) else 36 if bt == 2 and 3 <= row <= 5 else LONG[row][8]
                     b3 = 576
                     r0 = r1 = 0
                 else:
@@ -141,9 +137,7 @@ def build(
                     bits, codes = books[src(t)]
                     w = int(len(bits) ** 0.5)
                     lim = w - 1 + ((1 << LIN[t]) - 1 if LIN[t] else 0)
-                    x, y = [
-                        min(lim, int(r.exponential(1 + min(lim, 40) * 0.35))) if R(0, 30) else R(0, lim) for _ in "xy"
-                    ]
+                    x, y = [min(lim, int(r.exponential(1 + min(lim, 40) * 0.35))) if R(0, 30) else R(0, lim) for _ in "xy"]
                     cx, cy = min(x, w - 1), min(y, w - 1)
                     h.put(codes[cx * w + cy], bits[cx * w + cy])
                     for v, cv in ((x, cx), (y, cy)):
