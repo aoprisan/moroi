@@ -128,8 +128,7 @@ pub fn decode_mp3(data: [u8], max_samples: u64) -> Audio fails { Error } {
         // If frames are missing or were added, the end of the file is not the end that the encoder meant.
         let to = if e.frames == frames && e.after > DELAY { whole - std.num.min(e.after - DELAY, whole - from) } else { whole }
         samples.truncate(to * wide)
-        samples.copy_within(0, from * wide, samples.len() - from * wide)
-        samples.truncate(samples.len() - from * wide)
+        samples.drop_front(from * wide)
     }
     Audio { sample_rate: first.rate, stereo: first.stereo, samples: move samples, damaged }
 }

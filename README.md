@@ -192,7 +192,7 @@ Levels bottom out at -120. `moroi.analyze` also returns the position and length 
 
 ## Development
 
-Blood 0.0.26 is pinned in `workspace.blood`.
+Blood 0.0.27 is pinned in `workspace.blood`.
 
 ```sh
 blood check --all-errors && blood test && blood lint

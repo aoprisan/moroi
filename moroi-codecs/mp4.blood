@@ -312,8 +312,7 @@ priv fn cut_out(move samples: Vec<f32>, cuts: Vec<Span>, channels: u64, max_samp
     if cuts.len() == 1 {
         let c = cuts[0]
         samples.truncate(c.to * channels)
-        samples.copy_within(0, c.from * channels, samples.len() - c.from * channels)
-        samples.truncate(samples.len() - c.from * channels)
+        samples.drop_front(c.from * channels)
         return samples
     }
     let out: Vec<f32> = []
