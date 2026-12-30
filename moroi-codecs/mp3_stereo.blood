@@ -1,0 +1,80 @@
+/// Undoes what joint stereo did to the two channels.
+namespace moroi_codecs
+
+priv const HALF_ROOT: f32 = 0.70710678
+
+/// Two channels of lines, as they come from the file, become left and right.
+priv fn joint(h: Header, s: Side, f: Factors, mut a: [f32; 576], mut b: [f32; 576]) {
+    if !h.intensity {
+        if h.middle_side { middle_side(mut a, mut b, 0, 1, 576) }
+        return
+    }
+    // Where the right channel has nothing more to say, its scale factors tell where the left one comes from.
+    let row = h.row
+    let long = long_bands(s, h.low())
+    let silent = true
+    if s.block == 2 {
+        let quiet: [bool; 3] = [true; 3]
+        let lowest: u64 = if long == 0 { 0 } else { 3 }
+        let band: u64 = 13
+        while band > lowest {
+            band -= 1
+            let from = SHORT_BANDS[row][band]
+            let wide = SHORT_BANDS[row][band + 1] - from
+            // The last band has no factor of its own.
+            let named = std.num.min(band, 11)
+            for w in 0u64..3 {
+                let first = 3 * from + w
+                if quiet[w] { quiet[w] = is_quiet(b, first, 3, wide) }
+                let i = 3 * named + w
+                side(h, s, quiet[w], f.short[i], f.short_top[i], mut a, mut b, first, 3, wide)
+            }
+        }
+        silent = quiet[0] && quiet[1] && quiet[2]
+    }
+    let band = long
+    while band > 0 {
+        band -= 1
+        let from = LONG_BANDS[row][band]
+        let wide = LONG_BANDS[row][band + 1] - from
+        if silent { silent = is_quiet(b, from, 1, wide) }
+        let i = std.num.min(band, 20)
+        side(h, s, silent, f.long[i], f.long_top[i], mut a, mut b, from, 1, wide)
+    }
+}
+
+priv fn is_quiet(x: [f32; 576], from: u64, step: u64, n: u64) -> bool {
+    for i in 0..n { if x[from + step * i] != 0.0 { return false } }
+    true
+}
+
+/// One band: spread by its direction if it has one, else middle and side if the frame uses that.
+priv fn side(h: Header, s: Side, quiet: bool, way: u32, top: bool, mut a: [f32; 576], mut b: [f32; 576], from: u64, step: u64, n: u64) {
+    if !quiet || (if h.low() { top } else { way >= 7 }) {
+        if h.middle_side { middle_side(mut a, mut b, from, step, n) }
+        return
+    }
+    let (l, r) = if h.low() {
+        // Each step is 1.5 dB, or 3 dB if the last bit of the packing is set, and odd numbers turn the left one down.
+        let down = std.f64.exp2(-((way + 1) / 2).to_f64() * if (s.packing & 1) == 1 { 0.5 } else { 0.25 })
+        if (way & 1) == 1 { (down, 1.0f64) } else { (1.0f64, down) }
+    } else if way == 6 { (1.0f64, 0.0f64) } else {
+        let t = std.f64.sin(way.to_f64() * std.f64.PI / 12.0) / std.f64.cos(way.to_f64() * std.f64.PI / 12.0)
+        (t / (1.0 + t), 1.0 / (1.0 + t))
+    }
+    for i in 0..n {
+        let v = a[from + step * i]
+        a[from + step * i] = v * l.to_f32()
+        b[from + step * i] = v * r.to_f32()
+    }
+}
+
+priv fn middle_side(mut a: [f32; 576], mut b: [f32; 576], from: u64, step: u64, n: u64) {
+    for i in 0..n {
+        let j = from + step * i
+        let m = a[j]
+        let d = b[j]
+        a[j] = (m + d) * HALF_ROOT
+        b[j] = (m - d) * HALF_ROOT
+    }
+}

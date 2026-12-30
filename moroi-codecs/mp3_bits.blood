@@ -1,0 +1,250 @@
+/// From the bits of an MP3 frame to spectral lines.
+namespace moroi_codecs
+
+/// How one channel of one granule is coded.
+@derive(Copy)
+struct Side {
+    bits: u64 = 0
+    pairs: u64 = 0
+    gain: u32 = 0
+    packing: u32 = 0
+    /// 0 is a normal block, 1 and 3 lead to and from short ones, and 2 is three short blocks.
+    block: u32 = 0
+    /// The lowest lines of three short blocks are one long block.
+    mixed: bool = false
+    books: [u8; 3] = [0; 3]
+    window_gain: [u8; 3] = [0; 3]
+    /// The lines where the second and the third code book take over.
+    second: u64 = 0
+    third: u64 = 0
+    raised: bool = false
+    coarse: bool = false
+    fours: u64 = 0
+}
+
+struct SideInfo {
+    /// How many bytes before this frame its sound starts.
+    back: u64
+    /// Which groups of scale factors the second granule takes from the first, for each channel.
+    shared: [u32; 2]
+    /// By granule, then channel.
+    parts: [Side; 4]
+}
+
+priv fn side_info(data: [u8], h: Header) -> SideInfo {
+    let b = Bits { at: 0, end: 0 }
+    let low = h.low()
+    let info = SideInfo { back: b.take(data, if low { 8 } else { 9 }).to_u64(), shared: [0; 2], parts: [Side { }; 4] }
+    let _ = b.take(data, if low { if h.stereo { 2 } else { 1 } } else if h.stereo { 3 } else { 5 })
+    if !low { for c in 0..h.channels() { info.shared[c] = b.take(data, 4) } }
+    for g in 0..h.granules() {
+        for c in 0..h.channels() {
+            let s = Side { }
+            s.bits = b.take(data, 12).to_u64()
+            s.pairs = b.take(data, 9).to_u64()
+            s.gain = b.take(data, 8)
+            s.packing = b.take(data, if low { 9 } else { 4 })
+            if b.flag(data) {
+                s.block = b.take(data, 2)
+                s.mixed = b.flag(data)
+                s.books[0] = b.take(data, 5).to_u8()
+                s.books[1] = b.take(data, 5).to_u8()
+                for w in 0u64..3 { s.window_gain[w] = b.take(data, 3).to_u8() }
+                // For mixed blocks of MPEG 2 the standard can be read in two ways. This is how mpg123 does it.
+                s.second = if s.block == 2 && !s.mixed { 3 * SHORT_BANDS[h.row][3] } else if s.block == 2 && h.row >= 3 && h.row <= 5 { 36 } else { LONG_BANDS[h.row][8] }
+                s.third = 576
+            } else {
+                for i in 0u64..3 { s.books[i] = b.take(data, 5).to_u8() }
+                let first = b.take(data, 4).to_u64() + 1
+                let second = first + b.take(data, 3).to_u64() + 1
+                s.second = LONG_BANDS[h.row][first]
+                s.third = LONG_BANDS[h.row][std.num.min(second, 22)]
+            }
+            if !low { s.raised = b.flag(data) }
+            s.coarse = b.flag(data)
+            s.fours = b.take(data, 1).to_u64()
+            info.parts[2 * g + c] = s
+        }
+    }
+    info
+}
+
+/// The scale factors of one channel: 22 bands of a long block, 13 bands of three windows for short ones.
+struct Factors {
+    long: [u32; 22] = [0; 22]
+    short: [u32; 39] = [0; 39]
+    /// Whether a factor is the highest that its bits allow. In MPEG 2 that means "not intensity stereo".
+    long_top: [bool; 22] = [false; 22]
+    short_top: [bool; 39] = [false; 39]
+}
+
+/// How many bands of a mixed block are long.
+priv fn long_bands(s: Side, low: bool) -> u64 {
+    if s.block != 2 { 22 } else if !s.mixed { 0 } else if low { 6 } else { 8 }
+}
+
+priv const FIRST_BITS: [u32; 16] = [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4]
+priv const LATER_BITS: [u32; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3]
+/// Where the groups of bands begin that granules can share.
+priv const GROUPS: [u64; 5] = [0, 6, 11, 16, 21]
+
+/// The scale factors of MPEG 1. `f` still holds those of the granule before.
+priv fn read_factors(data: [u8], mut b: Bits, s: Side, shared: u32, mut f: Factors) {
+    let first = FIRST_BITS[s.packing.to_u64()]
+    let later = LATER_BITS[s.packing.to_u64()]
+    if s.block != 2 {
+        for g in 0u64..4 {
+            if ((shared >> (3 - g).to_u32()) & 1) == 1 { continue }
+            for i in GROUPS[g]..GROUPS[g + 1] { f.long[i] = b.take(data, if g < 2 { first } else { later }) }
+        }
+        f.long[21] = 0
+        return
+    }
+    let long = long_bands(s, false)
+    for i in 0..long { f.long[i] = b.take(data, first) }
+    for i in (if long > 0 { 9u64 } else { 0u64 })..36 { f.short[i] = b.take(data, if i < 18 { first } else { later }) }
+    for i in 36u64..39 { f.short[i] = 0 }
+}
+
+/// How many factors of MPEG 2 have the same number of bits: by way of packing, then long, short or mixed blocks.
+priv const RUNS: [[[u64; 4]; 3]; 6] = [
+    [[6, 5, 5, 5], [9, 9, 9, 9], [6, 9, 9, 9]],
+    [[6, 5, 7, 3], [9, 9, 12, 6], [6, 9, 12, 6]],
+    [[11, 10, 0, 0], [18, 18, 0, 0], [15, 18, 0, 0]],
+    [[7, 7, 7, 0], [12, 12, 12, 0], [6, 15, 12, 0]],
+    [[6, 6, 6, 3], [12, 9, 9, 6], [6, 12, 9, 6]],
+    [[8, 8, 5, 0], [15, 12, 9, 0], [6, 18, 9, 0]],
+]
+
+/// The scale factors of MPEG 2 and 2.5. `beside` is for the right channel with intensity stereo, where they are
+/// directions. Says whether the high bands are raised.
+priv fn read_low_factors(data: [u8], mut b: Bits, s: Side, beside: bool, mut f: Factors) -> bool {
+    let p = s.packing
+    let (way, size) = if beside {
+        let h = p >> 1
+        if h < 180 { (3u64, [h / 36, (h % 36) / 6, h % 6, 0u32]) } else if h < 244 { (4u64, [((h - 180) >> 4) & 3, ((h - 180) >> 2) & 3, (h - 180) & 3, 0u32]) } else { (5u64, [(h - 244) / 3, (h - 244) % 3, 0u32, 0u32]) }
+    } else if p < 400 { (0u64, [(p >> 4) / 5, (p >> 4) % 5, (p >> 2) & 3, p & 3]) } else if p < 500 { (1u64, [((p - 400) >> 2) / 5, ((p - 400) >> 2) % 5, (p - 400) & 3, 0u32]) } else { (2u64, [(p - 500) / 3, (p - 500) % 3, 0u32, 0u32]) }
+    let long = long_bands(s, true)
+    let kind = if s.block != 2 { 0u64 } else if s.mixed { 2u64 } else { 1u64 }
+    // Mixed blocks go on with the short bands where the long ones end.
+    let i: u64 = 0
+    for part in 0u64..4 {
+        let n = size[part]
+        for _ in 0..RUNS[way][kind][part] {
+            let v = b.take(data, n)
+            let top = n > 0 && v == (1u32 << n) - 1
+            if i < long {
+                f.long[i] = v
+                f.long_top[i] = top
+            } else {
+                let j = if long == 6 { i - 6 + 9 } else { i }
+                f.short[j] = v
+                f.short_top[j] = top
+            }
+            i += 1
+        }
+    }
+    if s.block != 2 {
+        f.long[21] = 0
+        f.long_top[21] = false
+    } else {
+        for j in 36u64..39 {
+            f.short[j] = 0
+            f.short_top[j] = false
+        }
+    }
+    way == 2
+}
+
+/// The books of MP3, one after the other.
+fn mp3_books() -> Books {
+    let t = Books.new(17)
+    let at: u64 = 0
+    for book in 0u64..17 {
+        let side = if book < 15 { BOOK_SIDES[book] } else { 4 }
+        for i in 0..side * side {
+            t.add(book, CODE_BITS[at].to_u32(), CODES[at].to_u32(), if book < 15 { (i / side * 16 + i % side).to_u32() } else { i.to_u32() })
+            at += 1
+        }
+    }
+    t
+}
+
+/// Reads the lines of a granule. Returns how many there are before only zeros follow, or `.None` if it is damaged.
+priv fn read_lines(t: Books, data: [u8], mut b: Bits, s: Side, mut q: [i32; 576]) -> Option<u64> {
+    if s.pairs > 288 { return .None }
+    let i: u64 = 0
+    let big = 2 * s.pairs
+    while i < big {
+        let (number, to) = if i < s.second { (s.books[0], std.num.min(big, s.second)) } else if i < s.third { (s.books[1], std.num.min(big, s.third)) } else { (s.books[2], big) }
+        let book = BOOK_OF[number.to_u64()]
+        if book == 99 {
+            if number != 0 { return .None }
+            while i < to { q[i] = 0; i += 1 }
+            continue
+        }
+        let more = MORE_BITS[number.to_u64()]
+        while i < to {
+            if b.at >= b.end { return .None }
+            let e = t.find(book, b.peek(data))
+            if e == 0 { return .None }
+            b.at += (e >> 16).to_u64()
+            q[i] = b.value(data, (e >> 4) & 15, more)
+            q[i + 1] = b.value(data, e & 15, more)
+            i += 2
+        }
+    }
+    if b.at > b.end { return .None }
+    while i + 4 <= 576 && b.at < b.end {
+        let e = t.find(15 + s.fours, b.peek(data))
+        if e == 0 { return .None }
+        b.at += (e >> 16).to_u64()
+        for j in 0u32..4 { q[i + j.to_u64()] = b.value(data, (e >> (3 - j)) & 1, 0) }
+        // Some encoders end in the middle of a code, which then does not count.
+        if b.at > b.end { break }
+        i += 4
+    }
+    let used = i
+    while i < 576 { q[i] = 0; i += 1 }
+    while used > 0 && q[used - 1] == 0 { used -= 1 }
+    .Some(used)
+}
+
+@inline
+fn Bits.value(mut b: Bits, data: [u8], v: u32, more: u32) -> i32 {
+    if v == 0 { return 0 }
+    let n = v
+    if v == 15 && more > 0 { n += b.take(data, more) }
+    if b.take(data, 1) == 1 { -n.to_i32() } else { n.to_i32() }
+}
+
+priv const RAISED: [u32; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0]
+
+/// Turns the numbers into spectral lines. Those of short blocks come out by frequency, the three windows next to each
+/// other. `powers` holds n^(4/3).
+priv fn scale(powers: [f32], q: [i32; 576], used: u64, s: Side, raised: bool, f: Factors, h: Header, mut x: [f32; 576]) {
+    let step = if s.coarse { 1.0 } else { 0.5 }
+    let base = (s.gain.to_f64() - 210.0) / 4.0
+    let long = long_bands(s, h.low())
+    for band in 0..long {
+        let from = LONG_BANDS[h.row][band]
+        let to = LONG_BANDS[h.row][band + 1]
+        let n = f.long[band] + if raised { RAISED[band] } else { 0 }
+        let g = std.f64.exp2(base - step * n.to_f64()).to_f32()
+        for i in from..to { x[i] = line(powers, q[i], g) }
+    }
+    if long == 22 { return }
+    for band in (if long == 0 { 0u64 } else { 3u64 })..13 {
+        let from = SHORT_BANDS[h.row][band]
+        let wide = SHORT_BANDS[h.row][band + 1] - from
+        for w in 0u64..3 {
+            let g = std.f64.exp2(base - 2.0 * s.window_gain[w].to_f64() - step * f.short[3 * band + w].to_f64()).to_f32()
+            for i in 0..wide { x[3 * (from + i) + w] = line(powers, q[3 * from + w * wide + i], g) }
+        }
+    }
+}
+
+@inline
+priv fn line(powers: [f32], q: i32, g: f32) -> f32 {
+    if q >= 0 { powers[q.to_u64()] * g } else { -powers[(-q).to_u64()] * g }
+}

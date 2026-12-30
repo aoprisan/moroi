@@ -3,9 +3,9 @@ namespace moroi_tui
 
 /// Restore worn recordings in the terminal
 @derive(cli.Command)
-@cli.Command(name: "moroi-tui", version: "0.8.0")
+@cli.Command(name: "moroi-tui", version: "0.9.0")
 priv struct Options {
-    @cli.Command(positional: true, help: "WAV or FLAC file to restore, or a folder to choose one from")
+    @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file to restore, or a folder to choose one from")
     recording: Option<str>
 }
 
@@ -19,6 +19,8 @@ priv struct Work {
     id: str,
     @cli.Command(help: "Most bytes of PCM", default: "2147483648")
     max_pcm: u64,
+    @cli.Command(help: "Let ffmpeg read files of other kinds")
+    ffmpeg: bool,
 }
 
 /// A WAV file can't be longer.
@@ -28,7 +30,7 @@ priv const DAY_NS: u64 = 86_400_000_000_000
 
 /// Keeps the jobs of this session under `dir`, and returns the exit status.
 priv fn session(dir: str, recording: str) -> i32 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
-    let limits = moroi_jobs.Limits { dir: dir.clone(), max_upload: MAX_BYTES, max_stored: 1_000_000_000_000_000, max_jobs: 1000, keep_ms: 0, stall_ms: 0 }
+    let limits = moroi_jobs.Limits { dir: dir.clone(), max_upload: MAX_BYTES, max_stored: 1_000_000_000_000_000, max_jobs: 1000, keep_ms: 0, stall_ms: 0, ffmpeg: true }
     let config = tui.RunConfig { title: "moroi" }
     let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
@@ -95,7 +97,7 @@ pub fn main() -> u8 {
             // A file could be called `work`, but only the program itself says more after it.
             if args.len() > 2 && args[0] == "work" {
                 let w = cli.parse<Work>(args[1..args.len()].to_vec())?
-                moroi_jobs.work(w.data, w.id, w.max_pcm)?
+                moroi_jobs.work(w.data, w.id, w.max_pcm, if w.ffmpeg { .Ffmpeg } else { .Nobody })?
                 0
             } else { open(cli.parse<Options>(args)?) }
         } catch {

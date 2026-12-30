@@ -1,0 +1,129 @@
+/// Files that moroi has no decoder for, read by an installed `ffmpeg` program. It is a program of its own, so whatever a
+/// broken file does to it stays there.
+namespace moroi_cli
+
+/// What ffmpeg may take a file for. Playlists are not among them, because they name other files and addresses to open.
+priv const FOREIGN_FILES: str = "aac,ac3,aiff,amr,amrnb,amrwb,ape,asf,au,avi,caf,dsf,eac3,flv,loas,matroska,mov,mp3,mpc,mpc8,mpeg,mpegts,ogg,rm,tak,tta,w64,wv"
+
+/// Sound decoders alone. ffmpeg would open those for pictures too, just to look at a file.
+priv const FOREIGN_SOUND: str = "aac,aac_latm,libfdk_aac,ac3,eac3,alac,amrnb,amrwb,libopencore_amrnb,libopencore_amrwb,ape,atrac3,atrac3p,cook,dca,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,flac,mlp,mp1,mp1float,mp2,mp2float,mp3,mp3float,mpc7,mpc8,opus,libopus,qdm2,speex,libspeex,tak,truehd,tta,vorbis,libvorbis,wavpack,wmalossless,wmapro,wmav1,wmav2,wmavoice,adpcm_ima_qt,adpcm_ima_wav,adpcm_ms,mace3,mace6,pcm_alaw,pcm_mulaw,pcm_f32be,pcm_f32le,pcm_f64be,pcm_f64le,pcm_s8,pcm_u8,pcm_s16be,pcm_s16le,pcm_s24be,pcm_s24le,pcm_s32be,pcm_s32le,pcm_bluray,pcm_dvd"
+
+/// Seconds without any sound from ffmpeg after which it is stopped.
+priv const PATIENCE_S: u64 = 60
+
+/// No recording is this loud: such a sample is a broken one.
+priv const BROKEN_LEVEL: f32 = 1000.0
+
+/// Sound that was read, and whether ffmpeg did it.
+pub struct Heard {
+    pub track: Track
+    pub by_ffmpeg: bool
+}
+
+/// What to do about a file of an unknown kind.
+@derive(Copy, Eq, Show)
+pub enum Help { Ffmpeg, Nobody }
+
+/// Like `decode_within`, for `data` that is all of the file at `path`. With `.Ffmpeg`, kinds that moroi doesn't know go
+/// to that program if there is one. A file that is damaged, protected or too long does not.
+pub fn decode_or_ask(path: str, data: [u8], max_pcm: u64, help: Help) -> Heard needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+    match move read_known(data, max_pcm)? {
+        .Known(track) => Heard { track: move track, by_ffmpeg: false }
+        .Foreign(why) => {
+            if help is .Nobody { fail Fault { msg: move why } }
+            let program = std.sys.which("ffmpeg", .AllowScripts) ?? { fail Fault { msg: "$why; if you install ffmpeg, moroi tries that" } }
+            Heard { track: ask_ffmpeg(program, path, max_pcm, why)?, by_ffmpeg: true }
+        }
+    }
+}
+
+/// The first sound of the file, as an AU file on a pipe: its header tells the rate and channels, and it needs no length.
+/// If moroi is stopped, the pipe breaks, and ffmpeg ends.
+priv fn ffmpeg_args(program: str, path: str) -> Vec<str> {
+    // The shell sets the most memory it may have, in KB, where the system knows such a limit.
+    let args: Vec<str> = ["-c", "ulimit -v 2000000 2>/dev/null; exec \"$$0\" \"$$@\"", program.clone()]
+    args.append_move([
+        "-nostdin", "-hide_banner", "-loglevel", "quiet", "-threads", "1", "-timelimit", "600", "-max_alloc", "268435456",
+        "-protocol_whitelist", "file", "-format_whitelist", FOREIGN_FILES.clone(), "-codec_whitelist", FOREIGN_SOUND.clone(),
+        "-i", "file:$path", "-map", "0:a:0", "-af", "aformat=channel_layouts=mono|stereo",
+        "-c:a", "pcm_f32be", "-f", "au", "pipe:1",
+    ])
+    args
+}
+
+priv fn ask_ffmpeg(program: str, path: str, max_pcm: u64, why: str) -> Track needs { std.sys.Process } fails { Fault } {
+    let command = std.sys.Command { program: "/bin/sh", args: ffmpeg_args(program, path), cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0 }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { e => fail Fault { msg: "$why; ffmpeg could not be started: ${e.kind.message()}" } }
+    let sound = Incoming { head: std.bytes.Bytes.new(), format: .None, samples: [], rest: [] }
+    let problem = ""
+    let piece = std.bytes.Bytes.new()
+    loop {
+        piece.clear()
+        let n = std.sys.IoChild.read_stdout_within(mut child, mut piece, PATIENCE_S * 1_000_000_000) catch { e => {
+            problem = if e.kind is .TimedOut { "$why; ffmpeg took too long over it" } else { "$why; ffmpeg stopped answering" }
+            break
+        } }
+        if n == 0 { break }
+        sound.take(piece.view_of()) catch { Fault { msg } => { problem = msg.clone(); break } }
+        // 16 bits a sample, like for the other compressed files.
+        if sound.samples.len() > max_pcm / 2 { problem = "the file holds more audio than fits here"; break }
+    }
+    if problem.len() > 0 {
+        std.sys.IoChild.abort(move child)
+        fail Fault { msg: move problem }
+    }
+    let ended = std.sys.IoChild.wait(move child) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$why; ffmpeg was lost: ${kind.message()}" } }
+    if !(ended is .Code { code: 0 }) || sound.samples.len() == 0 { fail Fault { msg: "$why, and ffmpeg can't read it either" } }
+    let (rate, stereo) = sound.format ?? { fail Fault { msg: "$why, and ffmpeg can't read it either" } }
+    Track { sample_rate: rate, stereo, samples: move sound.samples }
+}
+
+/// An AU file that comes in pieces.
+struct Incoming {
+    head: std.bytes.Bytes
+    /// Rate, and whether it is stereo, once the header is complete.
+    format: Option<(u32, bool)>
+    samples: Vec<f32>
+    /// The first bytes of a sample whose end has not come yet.
+    rest: Vec<u8>
+}
+
+fn Incoming.take(mut s: Incoming, piece: [u8]) fails { Fault } {
+    if s.format is .Some(_) {
+        s.add(piece)
+        return
+    }
+    s.head.push_bytes(piece)
+    let h = s.head.view_of()
+    if h.len() < 24 { return }
+    let odd = Fault { msg: "ffmpeg's answer makes no sense" }
+    let from = std.bytes.load_u32_be(h, 4).to_u64()
+    let channels = std.bytes.load_u32_be(h, 20)
+    if !std.slice.eq(h[0..4], b".snd") || std.bytes.load_u32_be(h, 12) != 6 || from < 24 || from > 65_536 || channels < 1 || channels > 2 { fail odd }
+    if h.len() < from { return }
+    s.format = .Some((std.bytes.load_u32_be(h, 16), channels == 2))
+    let first = h[from..h.len()].to_vec()
+    s.head = std.bytes.Bytes.new()
+    s.add(first)
+}
+
+fn Incoming.add(mut s: Incoming, piece: [u8]) {
+    let at: u64 = 0
+    if s.rest.len() > 0 {
+        while s.rest.len() < 4 && at < piece.len() {
+            s.rest.push(piece[at])
+            at += 1
+        }
+        if s.rest.len() < 4 { return }
+        s.samples.push(sane(std.f32.from_bits(std.bytes.load_u32_be(s.rest, 0))))
+        s.rest.clear()
+    }
+    while at + 4 <= piece.len() {
+        s.samples.push(sane(std.f32.from_bits(std.bytes.load_u32_be(piece, at))))
+        at += 4
+    }
+    for i in at..piece.len() { s.rest.push(piece[i]) }
+}
+
+priv fn sane(v: f32) -> f32 { if v.abs() <= BROKEN_LEVEL { v } else { 0.0 } }

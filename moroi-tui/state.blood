@@ -108,13 +108,14 @@ pub const RECORDING: u64 = 0
 pub const PRESET: u64 = 1
 pub const CLICKS: u64 = 2
 pub const HISS: u64 = 3
-pub const DECLIP: u64 = 4
-pub const TRACKS: u64 = 5
-pub const FORMAT: u64 = 6
-pub const CURVE: u64 = 7
-pub const TONE: u64 = 8
-pub const UNDO: u64 = 9
-pub const GO: u64 = 10
+pub const VOLUME: u64 = 4
+pub const DECLIP: u64 = 5
+pub const TRACKS: u64 = 6
+pub const FORMAT: u64 = 7
+pub const CURVE: u64 = 8
+pub const TONE: u64 = 9
+pub const UNDO: u64 = 10
+pub const GO: u64 = 11
 
 priv const KEY_SPACE: u32 = 32
 
@@ -304,6 +305,7 @@ pub fn choices_at(s: State, line: u64) -> Vec<(str, str)> {
         n if n == PRESET => for (value, name, _) in moroi_jobs.presets() { all.push((value.clone(), name.clone())) }
         n if n == CLICKS => all = moroi_jobs.strengths()
         n if n == HISS => all = moroi_jobs.hiss_levels()
+        n if n == VOLUME => all = moroi_jobs.volumes()
         n if n == TRACKS => all = moroi_jobs.splits()
         n if n == FORMAT => all = moroi_jobs.formats()
         _ => for c in moroi_jobs.curve_names() { all.push((c.name.clone(), c.label.clone())) }
@@ -320,6 +322,7 @@ pub fn value_at(s: State, line: u64) -> str {
         n if n == PRESET => s.choices.preset.clone()
         n if n == CLICKS => s.choices.clicks.clone()
         n if n == HISS => s.choices.denoise.clone()
+        n if n == VOLUME => s.choices.volume.clone()
         n if n == TRACKS => s.choices.tracks.clone()
         n if n == FORMAT => s.choices.format.clone()
         _ => s.choices.curve.clone()
@@ -331,6 +334,7 @@ priv fn set_at(mut s: State, line: u64, value: str) {
         n if n == PRESET => s.choices.preset = value.clone()
         n if n == CLICKS => s.choices.clicks = value.clone()
         n if n == HISS => s.choices.denoise = value.clone()
+        n if n == VOLUME => s.choices.volume = value.clone()
         n if n == TRACKS => s.choices.tracks = value.clone()
         n if n == FORMAT => s.choices.format = value.clone()
         _ => s.choices.curve = value.clone()

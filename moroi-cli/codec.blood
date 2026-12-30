@@ -16,15 +16,32 @@ pub struct Track {
     pub samples: Vec<f32>
 }
 
-/// Decodes a WAV or FLAC file.
+/// Decodes a WAV, FLAC, MP3, AAC or M4A file.
 pub fn decode(data: [u8]) -> Track fails { Fault } { decode_within(data, MAX_BYTES)? }
 
-/// Like `decode`, but refuses a FLAC that would expand to more than `max_pcm` bytes. A tiny file
+/// Like `decode`, but refuses a compressed file that would expand to more than `max_pcm` bytes. A tiny file
 /// can hold hours of silence.
 pub fn decode_within(data: [u8], max_pcm: u64) -> Track fails { Fault } {
-    if has_tag(data, b"RIFF") { return decode_wav(data)? }
-    if has_tag(data, b"fLaC") { return decode_flac(data, max_pcm)? }
-    fail Fault { msg: "not a WAV or FLAC file" }
+    match move read_known(data, max_pcm)? {
+        .Known(track) => track
+        .Foreign(why) => fail Fault { msg: move why }
+    }
+}
+
+/// A file that was read, or why there is no decoder for it here.
+enum Reading { Known(Track), Foreign(str) }
+
+fn read_known(data: [u8], max_pcm: u64) -> Reading fails { Fault } {
+    if has_tag(data, b"RIFF") { return .Known(decode_wav(data)?) }
+    if has_tag(data, b"fLaC") { return .Known(decode_flac(data, max_pcm)?) }
+    let format = moroi_codecs.format_of(data) ?? { return .Foreign("not a WAV, FLAC, MP3 or M4A file") }
+    // Most of these have no bit depth of their own, so they count as 16 bit.
+    let a = moroi_codecs.decode(data, max_pcm / 2) catch { e => {
+        let why = "${format.name()} file ${e.message()}"
+        if e is .HighEfficiency || e is .Channels || e is .Unsupported { return .Foreign(move why) }
+        fail Fault { msg: move why }
+    } }
+    .Known(Track { sample_rate: a.sample_rate, stereo: a.stereo, samples: move a.samples })
 }
 
 priv fn has_tag(data: [u8], tag: [u8]) -> bool {
@@ -60,6 +77,10 @@ priv fn decode_flac(data: [u8], max_pcm: u64) -> Track fails { Fault } {
     }
     Track { sample_rate: format.sample_rate, stereo: format.channels == 2, samples: move samples }
 }
+
+/// Whether a file is best played from its decoded samples. Players start an MP3 or M4A at slightly different places, and
+/// then it is out of step with its result. Many cannot play ALAC at all.
+pub fn needs_copy(data: [u8]) -> bool { !has_tag(data, b"RIFF") && !has_tag(data, b"fLaC") }
 
 /// A sign-extended little-endian integer of 1 to 4 bytes.
 priv fn pcm_at(pcm: [u8], at: u64, width: u64) -> i32 {

@@ -5,7 +5,8 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | Package | What it is |
 |---|---|
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
-| `moroi-cli` | What the `moroi` command does. Reads and writes mono or stereo WAV and FLAC. |
+| `moroi-codecs` | Decodes MP3, AAC and ALAC, and reads M4A files. Pure as well, and knows nothing of `moroi`. |
+| `moroi-cli` | What the `moroi` command does. Reads mono or stereo WAV, FLAC, MP3 and M4A, and writes WAV and FLAC. |
 | `moroi-program` | The `moroi` command itself: `main`, around `moroi-cli`. |
 | `moroi-server` | A web page that takes a recording, restores it and offers the result. |
 | `moroi-tui` | The same as the page, in a terminal. |
@@ -37,8 +38,32 @@ $ build/moroi-tui                                # or with a recording or a fold
 
 - It plays through a program that is already there: `afplay` on a Mac, otherwise PipeWire, PulseAudio, ALSA, FFmpeg, mpv or SoX. The first time, a version of a long side takes a few seconds to start. Over SSH, the sound comes out of the other computer.
 - It never writes over a file. The name it suggests is next to the recording, such as `Side A restored.flac`, with the tracks as `Side A restored 01.flac` and so on.
-- Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about ten times the recording.
+- Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about twelve times the recording, or sixty times for an MP3 or M4A.
 - It takes files up to 2147 MB.
+
+## MP3 and M4A
+
+`moroi` has decoders of its own for these:
+
+- MP3: MPEG 1, 2 and 2.5, layer III.
+- M4A and MP4: AAC-LC, which phones record, and ALAC, Apple's lossless format. In a video, it takes the first track of sound.
+- AAC files without a container.
+
+A lossless recording (WAV, FLAC or ALAC) is better if you have the choice: compression smears clicks, so at 128 kbit/s some are missed, and the click count can come out far too high.
+
+- Silence that the encoder says it added at both ends is left out, so the length is that of the original.
+- Damaged pieces become silence, and the rest stays in time.
+- Bought music with copy protection is refused with a reason.
+
+## Other files
+
+If `ffmpeg` is installed, `moroi` and `moroi-tui` use it for the kinds of files they cannot read themselves: AIFF, CAF, Opus, Ogg, WMA, AC-3, HE-AAC, sound in most videos and others. `moroi` says so when it does. `moroi` does not include or need ffmpeg.
+
+- It reads the first track of sound, and mixes more than two channels down to stereo. A WAV or FLAC with more than two channels is refused.
+- Files that `moroi` knows but finds broken, too long or protected do not go to ffmpeg.
+- ffmpeg runs as a program of its own, may only open files of a fixed list of kinds (no playlists, which name other files) and no network addresses, and is stopped if it sends nothing for a minute or has used ten minutes of processor time. On Linux it gets at most 2 GB of memory.
+
+The server only does this when started with `--ffmpeg`. It then hands files from strangers to a large program with a history of security holes, so keep ffmpeg up to date, and give the server a container or an account that can reach nothing else.
 
 ## Server
 
@@ -52,7 +77,8 @@ The page is a [dreyri](https://github.com/aoprisan/dreyri) app: it runs on the s
 - Jobs run one at a time, each in a process of its own, so a file that breaks the restoration cannot take the server down. Jobs are folders in the data folder. After a restart, the queue goes on where it was.
 - Each job has an address of its own, `/jobs/…`. The page goes there after the upload, so a reload or a bookmark finds it again.
 - Uploads on their way take room on top of `--max-stored`: up to a quarter of it.
-- The size limit also applies to the uncompressed audio in a FLAC file.
+- The page plays an MP3 or M4A from its decoded sound, which is kept with the job, so that it is in step with the result. Such a file counts eight times as much against `--max-stored` as other recordings, because its results are so much bigger.
+- The size limit also applies to the uncompressed audio in a compressed file.
 - A job is only protected by its random 128-bit address, and anyone may upload. Add a password in the proxy if the server is reachable from the internet.
 
 The server speaks plain HTTP and listens on 127.0.0.1 only. Blood's TLS and its HTTP package are young and unaudited, so put a proxy in front that handles HTTPS. For Caddy:
@@ -114,6 +140,12 @@ In this order:
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
    pilot tone works far better than 50 Hz hum, which can only follow slow wow.
 9. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+10. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
+    `--volume 14` aims for −14 LUFS, about what streaming services play at, and holds back peaks that
+    would not fit, by 6 dB at most; it may stay below the target then. Neither makes a recording quieter.
+    Hiss and leftover clicks get louder too, so repair those first. Tracks of a side are raised by the same
+    amount. The players on the page and in the terminal play all versions equally loud, because louder
+    seems better than it is.
 
 | Preset | Repairs impulses from |
 |---|---|
@@ -124,7 +156,7 @@ In this order:
 On the page, and with `clicks` in a server order, the repair of clicks and crackle can also be gentle (1.5 times these
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
 
-Rebuilding peaks, denoising and speed correction are off in every preset. The level is lowered only when a repair would raise the
+Rebuilding peaks, denoising, speed correction and more volume are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
 to write over its input.
 
@@ -166,10 +198,11 @@ Blood 0.0.26 is pinned in `workspace.blood`.
 blood check --all-errors && blood test && blood lint
 blood build moroi_program.main -o build/moroi
 blood build moroi_tui.main -o build/moroi-tui
+blood build decode.main -o build/decode
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
 
-`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. CI runs all of this on Linux for every push.
+`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. CI runs all of this on Linux for every push.
 
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).

@@ -1,0 +1,217 @@
+/// From spectral lines to samples: butterflies against aliasing, the inverse MDCT, and the 32-band synthesis filter.
+///
+/// Both transforms are plain sums over a table of cosines, halved by their symmetries. They work on many bands or moments
+/// side by side.
+namespace moroi_codecs
+
+/// Everything that is the same for every file.
+struct Tables {
+    books: Books
+    /// n^(4/3), for every number a code book can give.
+    powers: Vec<f32>
+    /// 18 of the 36 outputs of the long MDCT for each of 18 inputs; the others mirror them.
+    long: Vec<f32>
+    /// 6 of 12 outputs of the short MDCT for each of 6 inputs.
+    short: Vec<f32>
+    /// The windows of the four block types, 36 values each. That of short blocks has 12.
+    shapes: Vec<f32>
+    /// The even rows of the synthesis filter's cosines, then the odd ones: 16 outputs for each of 16 inputs.
+    turns: Vec<f32>
+    window: Vec<f32>
+}
+
+/// Against the aliasing between neighbouring bands, from the constants of the standard.
+priv const LEAKS: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
+
+fn Tables.new() -> Tables {
+    let powers: Vec<f32> = []
+    for n in 0u64..8207 { powers.push(std.f64.pow(n.to_f64(), 4.0 / 3.0).to_f32()) }
+    let long: Vec<f32> = []
+    for k in 0u64..18 {
+        for j in 0u64..18 {
+            let i = if j < 9 { j } else { j + 9 }
+            long.push(std.f64.cos(std.f64.PI / 72.0 * ((2 * i + 19) * (2 * k + 1)).to_f64()).to_f32())
+        }
+    }
+    let short: Vec<f32> = []
+    for k in 0u64..6 {
+        for j in 0u64..6 {
+            let i = if j < 3 { j } else { j + 3 }
+            short.push(std.f64.cos(std.f64.PI / 24.0 * ((2 * i + 7) * (2 * k + 1)).to_f64()).to_f32())
+        }
+    }
+    let shapes: Vec<f32> = std.Vec.filled(144, 0.0)
+    for i in 0u64..36 {
+        let wide = std.f64.sin(std.f64.PI / 36.0 * (i.to_f64() + 0.5)).to_f32()
+        shapes[i] = wide
+        shapes[36 + i] = if i < 18 { wide } else if i < 24 { 1.0 } else if i < 30 { narrow(i - 18) } else { 0.0 }
+        shapes[72 + i] = if i < 12 { narrow(i) } else { 0.0 }
+        shapes[108 + i] = if i < 6 { 0.0 } else if i < 12 { narrow(i - 6) } else if i < 18 { 1.0 } else { wide }
+    }
+    let turns: Vec<f32> = []
+    for odd in 0u64..2 {
+        for k in 0u64..16 {
+            for i in 0u64..16 { turns.push(std.f64.cos(std.f64.PI / 64.0 * ((2 * i + odd) * (2 * k + 1)).to_f64()).to_f32()) }
+        }
+    }
+    let window: Vec<f32> = []
+    for i in 0u64..512 {
+        let v = if i <= 256 { WINDOW[i] } else if i % 64 == 0 { WINDOW[512 - i] } else { -WINDOW[512 - i] }
+        window.push((v.to_f64() / 65536.0).to_f32())
+    }
+    Tables { books: mp3_books(), powers, long, short, shapes, turns, window }
+}
+
+priv fn narrow(i: u64) -> f32 { std.f64.sin(std.f64.PI / 12.0 * (i.to_f64() + 0.5)).to_f32() }
+
+/// What one channel carries from granule to granule.
+struct Channel {
+    /// The second half of the last inverse MDCT: 18 moments of 32 bands.
+    rest: Vec<f32>
+    /// The last 16 outputs of the filter's transform, 64 values each, in a ring.
+    ring: Vec<f32>
+    slot: u64 = 0
+    /// Working space.
+    lines: Vec<f32>
+    raw: Vec<f32>
+}
+
+fn Channel.new() -> Channel {
+    Channel { rest: std.Vec.filled(576, 0.0), ring: std.Vec.filled(1024, 0.0), lines: std.Vec.filled(576, 0.0), raw: std.Vec.filled(1152, 0.0) }
+}
+
+priv fn soften(leaks: [(f32, f32); 8], s: Side, mut x: [f32; 576]) {
+    // Short blocks have none, and mixed ones only between their two long bands.
+    let to: u64 = if s.block != 2 { 32 } else if s.mixed { 2 } else { 1 }
+    for band in 1..to {
+        for i in 0u64..8 {
+            let (c, a) = leaks[i]
+            let u = x[18 * band - 1 - i]
+            let d = x[18 * band + i]
+            x[18 * band - 1 - i] = u * c - d * a
+            x[18 * band + i] = d * c + u * a
+        }
+    }
+}
+
+priv fn leak_table() -> [(f32, f32); 8] {
+    let out: [(f32, f32); 8] = [(0.0, 0.0); 8]
+    for i in 0u64..8 {
+        let r = std.f64.sqrt(1.0 + LEAKS[i] * LEAKS[i])
+        out[i] = ((1.0 / r).to_f32(), (LEAKS[i] / r).to_f32())
+    }
+    out
+}
+
+/// Adds `x[from..from + 32]` times `c` to `y[to..to + 32]`.
+@inline(always)
+priv fn add_row(x: [f32], from: u64, c: f32, mut y: [f32], to: u64) {
+    let k = std.simd.f32x8.splat(c)
+    for i in 0u64..4 {
+        let v = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, from + 8 * i), k, std.simd.f32x8.load_slice(y, to + 8 * i))
+        std.simd.f32x8.store_slice(v, mut y, to + 8 * i)
+    }
+}
+
+/// One granule of 576 lines becomes 18 moments of 32 bands in `out`. `used` lines are not zero.
+priv fn overlap(t: Tables, s: Side, x: [f32; 576], used: u64, mut c: Channel, mut out: Vec<f32>) {
+    for band in 0u64..32 { for k in 0u64..18 { c.lines[32 * k + band] = x[18 * band + k] } }
+    if s.block != 2 || s.mixed {
+        inverse_long(t, mut c, used)
+        let shape = if s.block == 2 { 0 } else { 36 * s.block.to_u64() }
+        join(t, shape, 0, if s.block == 2 { 2 } else { 32 }, mut c, mut out)
+    }
+    if s.block == 2 {
+        inverse_short(t, mut c)
+        join(t, 999, if s.mixed { 2 } else { 0 }, 32, mut c, mut out)
+    }
+    // Every other band runs backwards in frequency.
+    for i in 0u64..9 {
+        for band in 0u64..16 { out[32 * (2 * i + 1) + 2 * band + 1] = -out[32 * (2 * i + 1) + 2 * band + 1] }
+    }
+}
+
+priv fn inverse_long(t: Tables, mut c: Channel, used: u64) {
+    for v in mut c.raw { v = 0.0 }
+    if used == 0 { return }
+    for k in 0u64..18 {
+        for j in 0u64..18 { add_row(c.lines, 32 * k, t.long[18 * k + j], mut c.raw, 32 * (if j < 9 { j } else { j + 9 })) }
+    }
+    for j in 0u64..9 {
+        for band in 0u64..32 {
+            c.raw[32 * (17 - j) + band] = -c.raw[32 * j + band]
+            c.raw[32 * (35 - j) + band] = c.raw[32 * (18 + j) + band]
+        }
+    }
+}
+
+/// Three short transforms, windowed and laid over each other within 36 moments.
+priv fn inverse_short(t: Tables, mut c: Channel) {
+    for v in mut c.raw { v = 0.0 }
+    for w in 0u64..3 {
+        for k in 0u64..6 {
+            for j in 0u64..6 {
+                let v = t.short[6 * k + j]
+                let (at, mirror, sign): (u64, u64, f32) = if j < 3 { (j, 5 - j, -1.0) } else { (j + 3, 14 - j, 1.0) }
+                add_row(c.lines, 32 * (3 * k + w), v * t.shapes[72 + at], mut c.raw, 32 * (6 + 6 * w + at))
+                add_row(c.lines, 32 * (3 * k + w), v * sign * t.shapes[72 + mirror], mut c.raw, 32 * (6 + 6 * w + mirror))
+            }
+        }
+    }
+}
+
+/// Adds the first half to what the granule before left, and keeps the second. `shape` is where the window starts, or 999
+/// if it is applied already.
+priv fn join(t: Tables, shape: u64, from: u64, to: u64, mut c: Channel, mut out: Vec<f32>) {
+    for i in 0u64..18 {
+        let (a, b) = if shape == 999 { (1.0f32, 1.0f32) } else { (t.shapes[shape + i], t.shapes[shape + 18 + i]) }
+        for band in from..to {
+            out[32 * i + band] = c.raw[32 * i + band] * a + c.rest[32 * i + band]
+            c.rest[32 * i + band] = c.raw[32 * (18 + i) + band] * b
+        }
+    }
+}
+
+/// 32 bands at one moment, `bands[from..from + 32]`, become 32 samples, written to every `step`th place from `at` on.
+priv fn synthesise(t: Tables, bands: Vec<f32>, from: u64, mut c: Channel, mut out: Vec<f32>, at: u64, step: u64) {
+    // cos(n(2k + 1)pi/64) for all n from 16 to 79 follows from n below 32, and that from 16 sums and 16 differences.
+    let even: [f32; 16] = [0.0; 16]
+    let odd: [f32; 16] = [0.0; 16]
+    for k in 0u64..16 {
+        let sum = std.simd.f32x8.splat(bands[from + k] + bands[from + 31 - k])
+        let gap = std.simd.f32x8.splat(bands[from + k] - bands[from + 31 - k])
+        for i in 0u64..2 {
+            let e = std.simd.f32x8.fma(sum, std.simd.f32x8.load_slice(t.turns, 16 * k + 8 * i), std.simd.f32x8.load_slice(even, 8 * i))
+            std.simd.f32x8.store_slice(e, mut even, 8 * i)
+            let o = std.simd.f32x8.fma(gap, std.simd.f32x8.load_slice(t.turns, 256 + 16 * k + 8 * i), std.simd.f32x8.load_slice(odd, 8 * i))
+            std.simd.f32x8.store_slice(o, mut odd, 8 * i)
+        }
+    }
+    let turned: [f32; 32] = [0.0; 32]
+    for i in 0u64..16 {
+        turned[2 * i] = even[i]
+        turned[2 * i + 1] = odd[i]
+    }
+    c.slot = (c.slot + 15) % 16
+    let base = 64 * c.slot
+    for i in 0u64..16 {
+        c.ring[base + i] = turned[16 + i]
+        c.ring[base + 48 + i] = -turned[i]
+    }
+    c.ring[base + 16] = 0.0
+    for i in 17u64..48 { c.ring[base + i] = -turned[48 - i] }
+    let sums: [f32; 32] = [0.0; 32]
+    for i in 0u64..8 {
+        add_product(c.ring, 64 * ((c.slot + 2 * i) % 16), t.window, 64 * i, mut sums)
+        add_product(c.ring, 64 * ((c.slot + 2 * i + 1) % 16) + 32, t.window, 64 * i + 32, mut sums)
+    }
+    for i in 0u64..32 { out[at + step * i] = sums[i] }
+}
+
+@inline(always)
+priv fn add_product(x: [f32], from: u64, w: [f32], at: u64, mut y: [f32; 32]) {
+    for i in 0u64..4 {
+        let v = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, from + 8 * i), std.simd.f32x8.load_slice(w, at + 8 * i), std.simd.f32x8.load_slice(y, 8 * i))
+        std.simd.f32x8.store_slice(v, mut y, 8 * i)
+    }
+}

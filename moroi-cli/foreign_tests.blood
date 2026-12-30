@@ -1,0 +1,46 @@
+namespace moroi_cli
+
+/// An AU file as ffmpeg sends it, with a comment in its header, holding `count` samples of value i / 8.
+priv fn fx_au(channels: u32, count: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b".snd")
+    for v in [32u32, 0xFFFF_FFFFu32, 6u32, 44_100u32, channels, 0u32, 0u32] { out.push_u32_be(v) }
+    for i in 0..count { out.push_u32_be(std.f32.to_bits(i.to_f32() / 8.0)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn fx_incoming() -> Incoming { Incoming { head: std.bytes.Bytes.new(), format: .None, samples: [], rest: [] } }
+
+test "sound arrives whole in pieces of any size" {
+    let data = fx_au(2, 50)
+    for size in 1u64..90 {
+        let s = fx_incoming()
+        let at: u64 = 0
+        while at < data.len() {
+            let to = std.num.min(at + size, data.len())
+            s.take(data[at..to])?
+            at = to
+        }
+        assert s.format == .Some((44_100, true)) && s.samples.len() == 50
+        for i in 0..s.samples.len() { assert s.samples[i] == i.to_f32() / 8.0 }
+    }
+}
+
+test "an answer that makes no sense is refused" {
+    let s = fx_incoming()
+    assert (try s.take(fx_au(6, 4))).is_err()
+    s = fx_incoming()
+    assert (try s.take(b"RIFF0000WAVEfmt 0000000000000000")).is_err()
+}
+
+test "numbers that are no sound become silence" {
+    assert sane(0.5) == 0.5 && sane(std.f32.NAN) == 0.0 && sane(std.f32.INFINITY) == 0.0 && sane(-1.0e30) == 0.0
+}
+
+test "only files of unknown kinds are foreign" {
+    assert read_known(b"OggS\x00\x02\x00\x00", 1000)? is .Foreign(_)
+    assert (try read_known(b"fLaC\x00\x00", 1000)).is_err()
+    assert (try read_known(b"RIFF\x00\x00\x00\x00WAVE", 1000)).is_err()
+    // An M4A without sound is a broken one.
+    assert (try read_known(b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00", 1000)).is_err()
+}

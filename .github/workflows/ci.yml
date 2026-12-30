@@ -10,7 +10,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: pip install --break-system-packages playwright==1.66.1 pyte==0.8.2
+      - run: pip install --break-system-packages playwright==1.66.1 pyte==0.8.2 numpy
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg mpg123 faad fdkaac
       - run: playwright install --with-deps chromium
       - name: Install Blood
         run: |
@@ -30,9 +31,12 @@ jobs:
       - run: blood build moroi_server.main -o build/moroi-server
       - run: blood build moroi_tui.main -o build/moroi-tui
       - run: python3 tools/make_fixture.py build/fixture
+      - run: blood build decode.main -o build/decode
+      - run: python3 tools/check_codecs.py build/fixture
       - name: Restore a recording with the command
         run: |
           build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac
           build/moroi analyze build/worn.flac
+      - run: python3 tools/check_ffmpeg.py build/fixture
       - run: python3 tools/check_page.py build/fixture
       - run: python3 tools/check_tui.py build/fixture

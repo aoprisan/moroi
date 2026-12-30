@@ -1,0 +1,680 @@
+/// AAC, the low complexity profile (MPEG-4 audio object type 2, and the same in MPEG-2), one or two channels.
+namespace moroi_codecs
+
+/// The orders of a block's windows.
+priv const START: u32 = 1
+priv const SHORT: u32 = 2
+priv const STOP: u32 = 3
+
+/// Code books that stand for something else than numbers.
+priv const NOISE: u8 = 13
+priv const OPPOSITE: u8 = 14
+priv const BESIDE: u8 = 15
+
+priv const AAC_RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+/// What the decoder has to know before the first block.
+@derive(Copy, Eq, Show)
+struct AacConfig {
+    rate: u32
+    /// Which of the twelve sampling rates decides about the bands.
+    row: u64
+    channels: u64
+}
+
+/// Any rate has the bands of the standard rate that is near it.
+priv fn row_of(rate: u32) -> u64 {
+    let from: [u32; 11] = [92017, 75132, 55426, 46009, 37566, 27713, 23004, 18783, 13856, 11502, 9391]
+    let row: u64 = 0
+    while row < 11 && rate < from[row] { row += 1 }
+    row
+}
+
+/// The AudioSpecificConfig of an MP4 file.
+priv fn aac_config(bytes: [u8]) -> AacConfig fails { Error } {
+    let data = bytes[..std.num.min(bytes.len(), 256)].to_vec()
+    data.resize_u8(data.len() + 320, 0)
+    let b = Bits { at: 0, end: 8 * bytes.len() }
+    let kind = b.object(data)
+    let rate = b.rate(data) ?? { fail .Unsupported }
+    let layout = b.take(data, 4)
+    if kind == 5 || kind == 29 { fail .HighEfficiency }
+    if kind != 2 { fail .Unsupported }
+    // Blocks of 960 lines, or a second layer.
+    if b.flag(data) || b.flag(data) { fail .Unsupported }
+    let _ = b.flag(data)
+    let channels = if layout == 0 { b.program(data) } else if layout < 8 { [0u64, 1, 2, 3, 4, 5, 6, 8][layout.to_u64()] } else { fail .Unsupported }
+    // Behind it may stand that the upper half of the spectrum is coded in another way.
+    if b.at + 17 <= b.end && b.take(data, 11) == 0x2b7 && b.object(data) == 5 && b.flag(data) { fail .HighEfficiency }
+    if channels == 0 || channels > 2 { fail .Channels }
+    if rate == 0 { fail .NoAudio }
+    AacConfig { rate, row: row_of(rate), channels }
+}
+
+priv fn Bits.object(mut b: Bits, data: [u8]) -> u32 {
+    let v = b.take(data, 5)
+    if v == 31 { 32 + b.take(data, 6) } else { v }
+}
+
+priv fn Bits.rate(mut b: Bits, data: [u8]) -> Option<u32> {
+    let i = b.take(data, 4)
+    if i == 15 { return .Some(b.take(data, 24)) }
+    if i > 12 { return .None }
+    .Some(AAC_RATES[i.to_u64()])
+}
+
+/// A program config element. Returns how many channels it has.
+priv fn Bits.program(mut b: Bits, data: [u8]) -> u64 {
+    let _ = b.take(data, 10)
+    let sides = b.take(data, 4) + b.take(data, 4)
+    let back = b.take(data, 4)
+    let low = b.take(data, 2)
+    let more = b.take(data, 3)
+    let coupled = b.take(data, 4)
+    for _ in 0u64..2 { if b.flag(data) { let _ = b.take(data, 4) } }
+    if b.flag(data) { let _ = b.take(data, 3) }
+    let channels: u64 = low.to_u64()
+    for _ in 0..sides + back { channels += if b.flag(data) { 2 } else { 1 }; let _ = b.take(data, 4) }
+    for _ in 0..low + more { let _ = b.take(data, 4) }
+    for _ in 0..coupled { let _ = b.take(data, 5) }
+    b.align()
+    let comment = b.take(data, 8).to_u64()
+    b.at += 8 * comment
+    channels
+}
+
+fn Bits.align(mut b: Bits) { b.at = (b.at + 7) / 8 * 8 }
+
+/// The windows of a block, and how short ones share their scale factors.
+@derive(Copy, Eq)
+priv struct Layout {
+    kind: u32 = 0
+    shape: u64 = 0
+    /// How many bands are coded.
+    bands: u64 = 0
+    groups: u64 = 1
+    /// How many windows each group has.
+    lengths: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0]
+}
+
+priv struct Shaper { from: u64, to: u64, order: u64, down: bool, factors: [f32; 13] }
+
+/// One channel of a block.
+priv struct Stream {
+    layout: Layout
+    /// The code book and the scale factor of each band, 64 for each group.
+    books: Vec<u8>
+    factors: Vec<i32>
+    numbers: Vec<i32>
+    lines: Vec<f32>
+    /// By window.
+    shapers: Vec<(u64, Shaper)>
+}
+
+fn Stream.new() -> Stream {
+    Stream { layout: Layout { }, books: std.Vec.filled(512, 0), factors: std.Vec.filled(512, 0), numbers: std.Vec.filled(1024, 0), lines: std.Vec.filled(1024, 0.0), shapers: [] }
+}
+
+struct AacDecoder {
+    config: AacConfig
+    books: Books
+    powers: Vec<f32>
+    filter: Filter
+    streams: [Stream; 2]
+    tails: [Tail; 2]
+    seed: u32
+    /// Whether the last block had a second part for the high frequencies.
+    split: bool
+}
+
+fn AacDecoder.new(config: AacConfig) -> AacDecoder {
+    let books = Books.new(12)
+    let at: u64 = 0
+    for book in 0u64..11 {
+        let (side, wide): (u64, u64) = if book < 4 { (3, 4) } else if book < 6 { (9, 2) } else if book < 8 { (8, 2) } else if book < 10 { (13, 2) } else { (17, 2) }
+        for i in 0..(if wide == 4 { 81 } else { side * side }) {
+            // The first number has the highest place.
+            let value = if wide == 4 { i / 27 * 4096 + i / 9 % 3 * 256 + i / 3 % 3 * 16 + i % 3 } else { i / side * 256 + i % side }
+            books.add(book, AAC_BITS[at].to_u32(), AAC_CODES[at].to_u32(), value.to_u32())
+            at += 1
+        }
+    }
+    for i in 0u64..121 { books.add(11, STEP_BITS[i].to_u32(), STEP_CODES[i], i.to_u32()) }
+    let powers: Vec<f32> = []
+    for n in 0u64..8192 { powers.push(std.f64.pow(n.to_f64(), 4.0 / 3.0).to_f32()) }
+    AacDecoder {
+        config, books, powers, filter: Filter.new(), streams: [Stream.new(), Stream.new()], tails: [Tail.new(), Tail.new()], seed: 1, split: false
+    }
+}
+
+/// Decodes a block of 1024 moments to `pcm`, interleaved. Returns false if it is damaged, and leaves silence then.
+/// `after` tells where the block ends.
+fn AacDecoder.block(mut d: AacDecoder, block: [u8], mut pcm: Vec<f32>, mut after: u64) -> bool {
+    let n = d.config.channels
+    pcm.clear()
+    for _ in 0..1024 * n { pcm.push(0.0) }
+    let fine = d.elements(block, mut pcm, mut after)
+    if fine { for v in pcm { if !(v.abs() <= ABSURD) { fine = false; break } } }
+    if !fine {
+        d.tails = [Tail.new(), Tail.new()]
+        for v in mut pcm { v = 0.0 }
+    }
+    fine
+}
+
+priv fn AacDecoder.elements(mut d: AacDecoder, block: [u8], mut pcm: Vec<f32>, mut after: u64) -> bool {
+    let data: Vec<u8> = std.Vec.with_capacity(block.len() + 128)
+    data.push_bytes(block)
+    // `Bits` is only checked now and then, and no element without such a check is longer than this.
+    data.resize_u8(block.len() + 128, 0)
+    let b = Bits { at: 0, end: 8 * block.len() }
+    let n = d.config.channels
+    let done: u64 = 0
+    d.split = false
+    loop {
+        if b.at + 3 > b.end { return false }
+        match b.take(data, 3) {
+            // One channel. 3 is one for low frequencies only, which a stereo recording doesn't have.
+            0 | 3 => {
+                let _ = b.take(data, 4)
+                if !d.stream(data, mut b, 0, false) || done + 1 > n { return false }
+                d.dequantise(0)
+                d.noise(0)
+                d.shape(0)
+                d.sound(0, done, mut pcm)
+                done += 1
+            }
+            1 => {
+                if done + 2 > n || !d.pair(data, mut b, mut pcm) { return false }
+                done += 2
+            }
+            // Data for something else.
+            4 => {
+                let _ = b.take(data, 4)
+                let whole = b.flag(data)
+                let count = b.take(data, 8).to_u64()
+                if count == 255 { count += b.take(data, 8).to_u64() }
+                if whole { b.align() }
+                b.at += 8 * count
+            }
+            5 => { let _ = b.program(data) }
+            6 => {
+                let count = b.take(data, 4).to_u64()
+                if count == 15 { count = 14 + b.take(data, 8).to_u64() }
+                if b.at + 8 * count > b.end { return false }
+                // 13 and 14 are for spectral band replication.
+                if count > 0 && (b.peek(data) >> 28 == 13 || b.peek(data) >> 28 == 14) { d.split = true }
+                b.at += 8 * count
+            }
+            7 => break
+            _ => return false
+        }
+        if b.at > b.end { return false }
+    }
+    if b.at > b.end { return false }
+    b.align()
+    after = b.at / 8
+    done == n
+}
+
+priv fn AacDecoder.pair(mut d: AacDecoder, data: [u8], mut b: Bits, mut pcm: Vec<f32>) -> bool {
+    let _ = b.take(data, 4)
+    let common = b.flag(data)
+    let joint: [bool; 512] = [false; 512]
+    let kind: u32 = 0
+    if common {
+        let l = b.layout(data, d.config.row) ?? { return false }
+        d.streams[0].layout = l
+        d.streams[1].layout = l
+        kind = b.take(data, 2)
+        if kind == 3 { return false }
+        for g in 0..l.groups { for band in 0..l.bands { joint[64 * g + band] = kind == 2 || (kind == 1 && b.flag(data)) } }
+    }
+    for c in 0u64..2 {
+        if !d.stream(data, mut b, c, common) { return false }
+        d.dequantise(c)
+    }
+    if d.streams[0].layout == d.streams[1].layout { d.join(joint, kind == 1) } else {
+        d.noise(0)
+        d.noise(1)
+    }
+    for c in 0u64..2 {
+        d.shape(c)
+        d.sound(c, c, mut pcm)
+    }
+    true
+}
+
+priv fn Bits.layout(mut b: Bits, data: [u8], row: u64) -> Option<Layout> {
+    let l = Layout { }
+    let _ = b.take(data, 1)
+    l.kind = b.take(data, 2)
+    l.shape = b.take(data, 1).to_u64()
+    if l.kind == SHORT {
+        l.bands = b.take(data, 4).to_u64()
+        for i in 0u32..7 {
+            if (b.peek(data) >> (31 - i)) & 1 == 0 { l.groups += 1 }
+            l.lengths[l.groups - 1] += 1
+        }
+        b.at += 7
+        if l.bands > SHORT_COUNT[BANDS_OF[row]] { return .None }
+    } else {
+        l.bands = b.take(data, 6).to_u64()
+        // Prediction from earlier blocks belongs to other profiles.
+        if b.flag(data) || l.bands > LONG_COUNT[BANDS_OF[row]] { return .None }
+    }
+    .Some(l)
+}
+
+/// Where band `i` starts.
+@inline
+priv fn AacDecoder.band(d: AacDecoder, l: Layout, i: u64) -> u64 {
+    let set = BANDS_OF[d.config.row]
+    if l.kind == SHORT { AAC_SHORT[set][i] } else { AAC_LONG[set][i] }
+}
+
+/// Reads one channel: its scale factors, tools and numbers. False if it is damaged.
+priv fn AacDecoder.stream(mut d: AacDecoder, data: [u8], mut b: Bits, c: u64, common: bool) -> bool {
+    let gain = b.take(data, 8).to_i32()
+    if !common { d.streams[c].layout = b.layout(data, d.config.row) ?? { return false } }
+    let l = d.streams[c].layout
+    for v in mut d.streams[c].books { v = 0 }
+    for v in mut d.streams[c].factors { v = 0 }
+
+    // Runs of bands with the same code book.
+    let (wide, all): (u32, u64) = if l.kind == SHORT { (3, 7) } else { (5, 31) }
+    for g in 0..l.groups {
+        let band: u64 = 0
+        while band < l.bands {
+            let book = b.take(data, 4).to_u8()
+            let run: u64 = 0
+            loop {
+                if b.at > b.end { return false }
+                let more = b.take(data, wide).to_u64()
+                run += more
+                if more < all { break }
+            }
+            if book == 12 || band + run > l.bands { return false }
+            for i in band..band + run { d.streams[c].books[64 * g + i] = book }
+            band += run
+        }
+    }
+
+    // Scale factors, directions and levels of noise each count on from the last of their kind.
+    let factor = gain
+    let level = gain - 90
+    let place: i32 = 0
+    let first = true
+    for g in 0..l.groups {
+        for band in 0..l.bands {
+            let book = d.streams[c].books[64 * g + band]
+            if book == 0 { continue }
+            if b.at > b.end { return false }
+            if book == NOISE && first {
+                first = false
+                level += b.take(data, 9).to_i32() - 256
+                d.streams[c].factors[64 * g + band] = level
+                continue
+            }
+            let e = d.books.find(11, b.peek(data))
+            b.at += (e >> 16).to_u64()
+            let step = (e & 0xffff).to_i32() - 60
+            let v: i32 = 0
+            if book == NOISE { level += step; v = level } else if book >= OPPOSITE { place += step; v = place } else {
+                factor += step
+                v = factor
+                if v < 0 || v > 255 { return false }
+            }
+            d.streams[c].factors[64 * g + band] = v
+        }
+    }
+
+    let pulses: [(u64, i32); 4] = [(0, 0); 4]
+    let count: u64 = 0
+    if b.flag(data) {
+        if l.kind == SHORT { return false }
+        count = b.take(data, 2).to_u64() + 1
+        let from = b.take(data, 6).to_u64()
+        if from >= LONG_COUNT[BANDS_OF[d.config.row]] { return false }
+        let at = d.band(l, from)
+        for i in 0..count {
+            at += b.take(data, 5).to_u64()
+            pulses[i] = (at, b.take(data, 4).to_i32())
+            if at >= 1024 { return false }
+        }
+    }
+    d.streams[c].shapers.clear()
+    if b.flag(data) && !d.shapers(data, mut b, c) { return false }
+    // Gain control belongs to another profile.
+    if b.flag(data) || b.at > b.end { return false }
+    if !d.numbers(data, mut b, c) { return false }
+    for i in 0..count {
+        let (at, more) = pulses[i]
+        let v = d.streams[c].numbers[at]
+        d.streams[c].numbers[at] = if v > 0 { v + more } else { v - more }
+    }
+    true
+}
+
+/// Reads the filters that shape the noise in time.
+priv fn AacDecoder.shapers(mut d: AacDecoder, data: [u8], mut b: Bits, c: u64) -> bool {
+    let l = d.streams[c].layout
+    let short = l.kind == SHORT
+    let set = BANDS_OF[d.config.row]
+    let all = if short { SHORT_COUNT[set] } else { LONG_COUNT[set] }
+    let most = std.num.min(l.bands, if short { SHAPED_SHORT[d.config.row] } else { SHAPED_LONG[d.config.row] })
+    for w in 0..(if short { 8u64 } else { 1u64 }) {
+        let count = b.take(data, if short { 1 } else { 2 })
+        if count == 0 { continue }
+        let bits = 3 + b.take(data, 1)
+        let top = all
+        for _ in 0..count {
+            let length = b.take(data, if short { 4 } else { 6 }).to_u64()
+            let order = b.take(data, if short { 3 } else { 5 }).to_u64()
+            let bottom = if length > top { 0 } else { top - length }
+            if order > 12 || b.at > b.end { return false }
+            if order > 0 {
+                let down = b.flag(data)
+                let sent = bits - b.take(data, 1)
+                let a: [f64; 13] = [0.0; 13]
+                a[0] = 1.0
+                for m in 1..order + 1 {
+                    let v = b.take(data, sent).to_i32()
+                    if v >= 1i32 << (sent - 1).to_i32() { v -= 1i32 << sent.to_i32() }
+                    let half = (1u32 << (bits - 1)).to_f64()
+                    let r = std.f64.sin(v.to_f64() * (std.f64.PI / 2.0) / (if v >= 0 { half - 0.5 } else { half + 0.5 }))
+                    // From reflection to direct factors.
+                    let old = a
+                    for i in 1..m { a[i] = old[i] + r * old[m - i] }
+                    a[m] = r
+                }
+                let factors: [f32; 13] = [0.0; 13]
+                for i in 0u64..13 { factors[i] = a[i].to_f32() }
+                let from = d.band(l, std.num.min(bottom, most))
+                let to = d.band(l, std.num.min(top, most))
+                d.streams[c].shapers.push((w, Shaper { from, to, order, down, factors }))
+            }
+            top = bottom
+        }
+    }
+    true
+}
+
+/// Reads the quantised lines. Those of short blocks are sorted by window here.
+priv fn AacDecoder.numbers(mut d: AacDecoder, data: [u8], mut b: Bits, c: u64) -> bool {
+    let l = d.streams[c].layout
+    for v in mut d.streams[c].numbers { v = 0 }
+    let window: u64 = 0
+    for g in 0..l.groups {
+        let length = l.lengths[g].to_u64()
+        for band in 0..l.bands {
+            let book = d.streams[c].books[64 * g + band]
+            if book == 0 || book > 11 { continue }
+            let from = d.band(l, band)
+            let to = d.band(l, band + 1)
+            for w in window..window + length {
+                let i = 128 * w + from
+                let end = 128 * w + to
+                while i < end {
+                    if b.at > b.end { return false }
+                    let e = d.books.find(book.to_u64() - 1, b.peek(data))
+                    b.at += (e >> 16).to_u64()
+                    if book <= 4 {
+                        for k in 0u32..4 {
+                            let v = ((e >> (12 - 4 * k)) & 15).to_i32()
+                            if book <= 2 { v -= 1 } else if v != 0 && b.take(data, 1) == 1 { v = -v }
+                            d.streams[c].numbers[i + k.to_u64()] = v
+                        }
+                        i += 4
+                        continue
+                    }
+                    let x = ((e >> 8) & 255).to_i32()
+                    let y = (e & 255).to_i32()
+                    if book <= 6 { x -= 4; y -= 4 } else {
+                        let left = x != 0 && b.take(data, 1) == 1
+                        let right = y != 0 && b.take(data, 1) == 1
+                        if book == 11 {
+                            if x == 16 { x = b.far(data) ?? { return false } }
+                            if y == 16 { y = b.far(data) ?? { return false } }
+                        }
+                        if left { x = -x }
+                        if right { y = -y }
+                    }
+                    d.streams[c].numbers[i] = x
+                    d.streams[c].numbers[i + 1] = y
+                    i += 2
+                }
+            }
+        }
+        window += length
+    }
+    b.at <= b.end
+}
+
+/// A number of 16 or more.
+priv fn Bits.far(mut b: Bits, data: [u8]) -> Option<i32> {
+    let n: u32 = 4
+    while b.flag(data) {
+        n += 1
+        if n > 12 { return .None }
+    }
+    .Some(((1u32 << n) + b.take(data, n)).to_i32())
+}
+
+/// Turns the numbers into spectral lines.
+priv fn AacDecoder.dequantise(mut d: AacDecoder, c: u64) {
+    let l = d.streams[c].layout
+    let window: u64 = 0
+    for v in mut d.streams[c].lines { v = 0.0 }
+    for g in 0..l.groups {
+        let length = l.lengths[g].to_u64()
+        for band in 0..l.bands {
+            let book = d.streams[c].books[64 * g + band]
+            if book == 0 || book > 11 { continue }
+            let step = std.f64.exp2((d.streams[c].factors[64 * g + band] - 100).to_f64() / 4.0).to_f32()
+            let from = d.band(l, band)
+            let to = d.band(l, band + 1)
+            for w in window..window + length {
+                for i in 128 * w + from..128 * w + to {
+                    let v = d.streams[c].numbers[i]
+                    let size = d.powers[std.num.min(v.abs().to_u64(), 8191)] * step
+                    d.streams[c].lines[i] = if v < 0 { -size } else { size }
+                }
+            }
+        }
+        window += length
+    }
+}
+
+/// Fills bands with noise of the level that is given.
+priv fn AacDecoder.noise(mut d: AacDecoder, c: u64) {
+    let l = d.streams[c].layout
+    let window: u64 = 0
+    for g in 0..l.groups {
+        let length = l.lengths[g].to_u64()
+        for band in 0..l.bands {
+            if d.streams[c].books[64 * g + band] == NOISE { for w in window..window + length { d.fill(c, g, band, w) } }
+        }
+        window += length
+    }
+}
+
+priv fn AacDecoder.fill(mut d: AacDecoder, c: u64, g: u64, band: u64, w: u64) {
+    let l = d.streams[c].layout
+    let from = 128 * w + d.band(l, band)
+    let to = 128 * w + d.band(l, band + 1)
+    let sum: f64 = 0.0
+    for i in from..to {
+        d.seed = d.seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        let v = d.seed.to_i32().to_f64() / 2147483648.0
+        d.streams[c].lines[i] = v.to_f32()
+        sum += v * v
+    }
+    let level = (std.f64.exp2(std.num.min(d.streams[c].factors[64 * g + band], 400).to_f64() / 4.0) / std.f64.sqrt(sum + 1.0e-30)).to_f32()
+    for i in from..to { d.streams[c].lines[i] *= level }
+}
+
+/// Undoes joint stereo: middle and side, a direction instead of a right channel, or the same noise on both sides.
+/// `turns` tells whether `joint` also turns directions over.
+priv fn AacDecoder.join(mut d: AacDecoder, joint: [bool; 512], turns: bool) {
+    let l = d.streams[0].layout
+    let window: u64 = 0
+    for g in 0..l.groups {
+        let length = l.lengths[g].to_u64()
+        for band in 0..l.bands {
+            let k = 64 * g + band
+            let (left, right) = (d.streams[0].books[k], d.streams[1].books[k])
+            let from = d.band(l, band)
+            let to = d.band(l, band + 1)
+            for w in window..window + length {
+                let seed = d.seed
+                if left == NOISE { d.fill(0, g, band, w) }
+                if right == NOISE {
+                    if left == NOISE && joint[k] { d.seed = seed }
+                    d.fill(1, g, band, w)
+                }
+                if right >= OPPOSITE {
+                    let step = std.f64.exp2(-(d.streams[1].factors[k].to_f64()) / 4.0).to_f32()
+                    if (right == OPPOSITE) != (turns && joint[k]) { step = -step }
+                    for i in 128 * w + from..128 * w + to { d.streams[1].lines[i] = d.streams[0].lines[i] * step }
+                } else if joint[k] && left != NOISE && right != NOISE {
+                    for i in 128 * w + from..128 * w + to {
+                        let (m, s) = (d.streams[0].lines[i], d.streams[1].lines[i])
+                        d.streams[0].lines[i] = m + s
+                        d.streams[1].lines[i] = m - s
+                    }
+                }
+            }
+        }
+        window += length
+    }
+}
+
+/// Filters across the spectrum, which shapes the noise in time.
+priv fn AacDecoder.shape(mut d: AacDecoder, c: u64) {
+    let shapers: Vec<(u64, Shaper)> = []
+    std.mem.swap(mut shapers, mut d.streams[c].shapers)
+    for (w, s) in shapers {
+        if s.to <= s.from { continue }
+        for n in 0..s.to - s.from {
+            let i = 128 * w + if s.down { s.to - 1 - n } else { s.from + n }
+            let v = d.streams[c].lines[i]
+            for m in 1..std.num.min(s.order, n) + 1 { v -= s.factors[m] * d.streams[c].lines[if s.down { i + m } else { i - m }] }
+            d.streams[c].lines[i] = v
+        }
+    }
+}
+
+priv fn AacDecoder.sound(mut d: AacDecoder, c: u64, to: u64, mut pcm: Vec<f32>) {
+    let l = d.streams[c].layout
+    d.filter.run(d.streams[c].lines, l.kind, l.shape, mut d.tails[to], mut pcm, to, d.config.channels)
+}
+
+/// The header in front of a block outside of a container (ADTS).
+@derive(Copy)
+priv struct Adts { config: AacConfig, head: u64, size: u64, blocks: u64 }
+
+priv fn adts_at(data: [u8], at: u64) -> Option<Adts> {
+    if data.len() < 7 || at > data.len() - 7 { return .None }
+    let h = data[at..at + 7]
+    if h[0] != 0xff || (h[1] & 0xf6) != 0xf0 { return .None }
+    // Only the low complexity profile, and one of the standard rates.
+    let row = ((h[2] >> 2) & 15).to_u64()
+    if h[2] >> 6 != 1 || row > 11 { return .None }
+    let head: u64 = if (h[1] & 1) == 1 { 7 } else { 9 }
+    let size = ((h[3] & 3).to_u64() << 11) + (h[4].to_u64() << 3) + (h[5] >> 5).to_u64()
+    if size < head + 1 { return .None }
+    let channels = ((h[2] & 1).to_u64() << 2) + (h[3] >> 6).to_u64()
+    .Some(Adts { config: AacConfig { rate: AAC_RATES[row], row, channels }, head, size, blocks: (h[6] & 3).to_u64() + 1 })
+}
+
+/// The next block from `at` on, which must be followed by others or by the end.
+priv fn next_adts(data: [u8], from: u64) -> Option<(u64, Adts)> {
+    for at in from..data.len() {
+        if data[at] != 0xff { continue }
+        let h = adts_at(data, at) ?? { continue }
+        let next = at + h.size
+        let good: u64 = 0
+        while good < 2 && next < data.len() {
+            let more = adts_at(data, next) ?? { break }
+            if more.config != h.config { break }
+            next += more.size
+            good += 1
+        }
+        if good == 2 || next == data.len() || (good > 0 && next > data.len()) { return .Some((at, h)) }
+    }
+    .None
+}
+
+/// Whether this looks like AAC without a container, going by its content.
+priv fn is_aac(data: [u8]) -> bool {
+    let from = after_tags(data)
+    next_adts(data[from..std.num.min(data.len(), from + 65536)], 0) is .Some(_)
+}
+
+/// Decodes AAC blocks that each have a header of their own.
+priv fn decode_adts(data: [u8], max_samples: u64) -> Audio fails { Error } {
+    let (at, h) = next_adts(data, after_tags(data)) ?? { fail .NoAudio }
+    let config = h.config
+    if config.channels == 0 {
+        // Then the first block says how many there are.
+        let start = data[at + h.head..std.num.min(at + h.size, data.len())].to_vec()
+        start.resize_u8(start.len() + 320, 0)
+        let b = Bits { at: 0, end: 0 }
+        if b.take(start, 3) == 5 { config.channels = b.program(start) }
+    }
+    if config.channels == 0 || config.channels > 2 { fail .Channels }
+    let d = AacDecoder.new(config)
+    let sound = Sound { most: max_samples }
+    loop {
+        let end = at + h.size
+        if end > data.len() { break }
+        let from = at + h.head
+        for i in 0..h.blocks {
+            let after: u64 = 0
+            // Checksums between several blocks don't occur in practice.
+            let fine = from < end && (h.blocks == 1 || h.head == 7) && d.block(data[from..end], mut sound.pcm, mut after)
+            if !fine {
+                sound.pcm.clear()
+                for _ in 0..1024 * config.channels { sound.pcm.push(0.0) }
+                after = end - std.num.min(from, end)
+            }
+            if d.split { sound.split += 1 }
+            sound.add(fine)?
+            from += after
+            let _ = i
+        }
+        // Rubbish between two blocks is skipped.
+        let (a, next) = next_adts(data, end) ?? { break }
+        at = a
+        h = next
+    }
+    sound.close()?
+    Audio { sample_rate: config.rate, stereo: config.channels == 2, samples: move sound.samples, damaged: sound.damaged }
+}
+
+/// What has been decoded so far.
+struct Sound {
+    most: u64
+    samples: Vec<f32> = []
+    pcm: Vec<f32> = []
+    damaged: u64 = 0
+    blocks: u64 = 0
+    /// Blocks that carry a second part for the high frequencies.
+    split: u64 = 0
+}
+
+/// Takes over what is in `pcm`.
+fn Sound.add(mut s: Sound, fine: bool) fails { Error } {
+    if s.samples.len() + s.pcm.len() > s.most { fail .TooLong }
+    s.samples.append_copy(s.pcm)
+    s.blocks += 1
+    if !fine { s.damaged += 1 }
+    // Without its second part, the sound would lack its treble.
+    if s.blocks == 8 { s.close()? }
+}
+
+fn Sound.close(s: Sound) fails { Error } {
+    if s.split * 2 > s.blocks { fail .HighEfficiency }
+    if s.blocks == s.damaged && s.blocks < 8 { fail .NoAudio }
+}

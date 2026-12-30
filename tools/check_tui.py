@@ -6,6 +6,7 @@ Usage: check_tui.py FIXTURE_FOLDER [PICTURE.html]. Build `build/moroi-tui` first
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,10 +63,10 @@ def main():
         assert "worn side.wav" in t.text()
         ok("a recording is chosen from the list of files")
 
-        t.send(UP * 9)
+        t.send(UP * 10)
         t.send(RIGHT)
         assert "‹ Shellac ›" in t.text() and "dense crackle" in t.text(), t.text()
-        t.send(DOWN * 4 + RIGHT)
+        t.send(DOWN * 5 + RIGHT)
         assert "‹ Split it at the silences ›" in t.text(), t.text()
         t.click("[ ] Rebuild them")
         assert "[x] Rebuild them" in t.text(), t.text()
@@ -164,6 +165,21 @@ def main():
         left = subprocess.run(["pgrep", "-f", f"{PROGRAM} work"], capture_output=True, text=True).stdout
         assert left == "", left
         ok("a damaged file is explained, and quitting stops the work")
+
+        other = os.path.join(music, "worn side.opus")
+        subprocess.run([shutil.which("ffmpeg"), "-v", "error", "-i", worn, "-c:a", "libopus", other], check=True)
+        os.symlink(shutil.which("ffmpeg"), os.path.join(players, "ffmpeg"))
+        t = Terminal([PROGRAM, other], env, home)
+        t.wait("worn side.opus")
+        t.send(ENTER)
+        t.wait("Peaks removed", 120)
+        assert "read with ffmpeg" in " ".join(t.text().split()), t.text()
+        t.send("1 ")
+        t.wait("▶", 20)
+        t.send("q", 0.5)
+        t.send("y")
+        assert t.ended() == 0
+        ok("ffmpeg reads other files, and the original plays")
 
         t = Terminal([PROGRAM, worn], {**env, "PATH": home}, home)
         t.wait("worn side.wav")

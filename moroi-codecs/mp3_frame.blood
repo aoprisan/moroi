@@ -1,0 +1,211 @@
+/// MP3 frames: finding them, and what stands before the coded sound.
+namespace moroi_codecs
+
+@derive(Copy, Eq, Show)
+struct Header {
+    /// Which row of the band tables holds for its sample rate: 0 to 2 for MPEG 1, 3 to 5 for MPEG 2, 6 to 8 for 2.5.
+    row: u64
+    rate: u32
+    /// Bytes from this frame to the next. 0 for a free bit rate, where only the next frame tells.
+    size: u64
+    padded: bool
+    guarded: bool
+    stereo: bool
+    middle_side: bool
+    intensity: bool
+}
+
+priv const RATES: [u32; 9] = [44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000]
+priv const KBPS_1: [u64; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+priv const KBPS_2: [u64; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+
+/// MPEG 2 and 2.5 have half the samples in a frame, and fewer choices in how it is coded.
+fn Header.low(h: Header) -> bool { h.row >= 3 }
+fn Header.granules(h: Header) -> u64 { if h.low() { 1 } else { 2 } }
+fn Header.channels(h: Header) -> u64 { if h.stereo { 2 } else { 1 } }
+/// Samples of each channel in a frame.
+fn Header.length(h: Header) -> u64 { 576 * h.granules() }
+fn Header.side_size(h: Header) -> u64 {
+    if h.low() { if h.stereo { 17 } else { 9 } } else if h.stereo { 32 } else { 17 }
+}
+/// Where the side information starts.
+fn Header.side_at(h: Header) -> u64 { if h.guarded { 6 } else { 4 } }
+
+/// Reads the header at `at`. A frame that has no room for its own side information does not count.
+priv fn header_at(data: [u8], at: u64) -> Option<Header> {
+    if data.len() < 4 || at > data.len() - 4 { return .None }
+    let w = std.bytes.load_u32_be(data, at)
+    if (w >> 21) != 0x7ff || ((w >> 17) & 3) != 1 { return .None }
+    let version = (w >> 19) & 3
+    let speed = (w >> 12) & 15
+    let which = (w >> 10) & 3
+    if version == 1 || speed == 15 || which == 3 { return .None }
+    let row = which.to_u64() + if version == 3 { 0u64 } else if version == 2 { 3u64 } else { 6u64 }
+    let padded = ((w >> 9) & 1) == 1
+    let mode = (w >> 6) & 3
+    let rate = RATES[row]
+    let kbps = if row < 3 { KBPS_1[speed.to_u64()] } else { KBPS_2[speed.to_u64()] }
+    let size = kbps * (if row < 3 { 144000u64 } else { 72000u64 }) / rate.to_u64()
+    let h = Header {
+        row, rate, padded
+        size: if size == 0 { 0 } else if padded { size + 1 } else { size }
+        guarded: ((w >> 16) & 1) == 0
+        stereo: mode != 3
+        middle_side: mode == 1 && ((w >> 5) & 1) == 1
+        intensity: mode == 1 && ((w >> 4) & 1) == 1
+    }
+    if h.size != 0 && h.size < h.side_at() + h.side_size() { return .None }
+    .Some(h)
+}
+
+/// The largest frame of a free bit rate that is looked for.
+priv const FREE_MAX: u64 = 5760
+
+/// How far apart the frames of a free bit rate are, leaving out the padding: up to the next header of the same kind, if
+/// another follows as far behind that.
+priv fn free_size(data: [u8], at: u64, h: Header) -> Option<u64> {
+    let step = h.side_at() + h.side_size()
+    while step <= FREE_MAX {
+        if header_at(data, at + step) is .Some(n) && n.size == 0 && n.row == h.row {
+            let bare = if h.padded { step - 1 } else { step }
+            let after = at + step + if n.padded { bare + 1 } else { bare }
+            if header_at(data, after) is .Some(m) && m.size == 0 && m.row == h.row { return .Some(bare) }
+        }
+        step += 1
+    }
+    .None
+}
+
+/// Walks from frame to frame.
+@derive(Copy)
+struct Finder {
+    at: u64
+    /// The kind of the first frame. Whatever differs from it later is not a frame.
+    row: u64 = 99
+    free: Option<u64> = .None
+    /// Each search for a free bit rate reads some thousand bytes, so a file full of false starts gets only so many.
+    tries: u64 = 1000
+}
+
+fn Finder.header(mut f: Finder, data: [u8], at: u64) -> Option<Header> {
+    let h = header_at(data, at) ?? { return .None }
+    if f.row != 99 && f.row != h.row { return .None }
+    if h.size == 0 {
+        if f.free is .None {
+            if f.tries == 0 { return .None }
+            f.tries -= 1
+            f.free = free_size(data, at, h)
+        }
+        let bare = f.free ?? { return .None }
+        h.size = if h.padded { bare + 1 } else { bare }
+        if h.size < h.side_at() + h.side_size() { return .None }
+    }
+    .Some(h)
+}
+
+/// Whether `more` frames follow each other from `at` on, or as many as there is room for, but at least two.
+fn Finder.chain(mut f: Finder, data: [u8], at: u64, more: u64) -> bool {
+    let spot = at
+    let row: u64 = 99
+    for i in 0..more {
+        if spot >= data.len() { return i >= 2 }
+        let h = f.header(data, spot) ?? { return i >= 2 && is_tail(data, spot) }
+        if row != 99 && h.row != row { return false }
+        row = h.row
+        spot += h.size
+    }
+    true
+}
+
+/// Whether the tags that other programs put behind the sound start here.
+priv fn is_tail(data: [u8], at: u64) -> bool {
+    data.len() - at < 4 || starts(data, at, b"TAG") || starts(data, at, b"APET") || starts(data, at, b"LYRI") || starts(data, at, b"ID3")
+}
+
+priv fn starts(data: [u8], at: u64, tag: [u8]) -> bool {
+    at <= data.len() && data.len() - at >= tag.len() && std.slice.eq(data[at..at + tag.len()], tag)
+}
+
+/// The next frame that is whole, or `.None` at the end. Where the chain of frames breaks, three in a row are needed to go
+/// on, because the same bits also turn up inside of frames.
+fn Finder.next(mut f: Finder, data: [u8]) -> Option<(u64, Header)> {
+    if f.row != 99 && f.header(data, f.at) is .Some(h) {
+        if h.size > data.len() - f.at { return .None }
+        let at = f.at
+        f.at += h.size
+        return .Some((at, h))
+    }
+    while f.at < data.len() {
+        let at = std.bytes.find_byte(data, f.at, data.len(), 0xff)
+        if at >= data.len() { break }
+        f.at = at + 1
+        if f.chain(data, at, 3) {
+            let h = f.header(data, at) ?? { continue }
+            if h.size > data.len() - at { return .None }
+            f.row = h.row
+            f.at = at + h.size
+            return .Some((at, h))
+        }
+        // The size that was found for a false start must not stand for the rest.
+        if f.row == 99 { f.free = .None }
+    }
+    f.at = data.len()
+    .None
+}
+
+/// Where the sound starts behind an ID3 tag, or several.
+priv fn after_tags(data: [u8]) -> u64 {
+    let at: u64 = 0
+    while starts(data, at, b"ID3") && data.len() - at >= 10 {
+        let size: u64 = 10
+        let n: u64 = 0
+        for i in 6..10 { n = n * 128 + (data[at + i] & 0x7f).to_u64() }
+        size += n
+        if (data[at + 5] & 0x10) != 0 { size += 10 }
+        if size > data.len() - at { return at }
+        at += size
+    }
+    at
+}
+
+/// Whether this looks like an MP3 file, going by its content.
+pub fn is_mp3(data: [u8]) -> bool {
+    let at = after_tags(data)
+    if at > 0 { return true }
+    // Some files have a little rubbish or a run of zeros in front.
+    let f = Finder { at }
+    let near = data[..std.num.min(data.len(), 65536)]
+    f.next(near) is .Some(_)
+}
+
+/// What the encoder left out of account: the first frame of many files holds no sound but says how much silence was added
+/// at both ends.
+@derive(Copy)
+struct Extra {
+    before: u64 = 0
+    after: u64 = 0
+    frames: u64 = 0
+    /// Whether it says anything about the silence.
+    told: bool = false
+}
+
+/// Reads the frame that Xing, LAME and others put first. `.None` if it is sound.
+priv fn extra_of(frame: [u8], h: Header) -> Option<Extra> {
+    let at = h.side_at() + h.side_size()
+    if starts(frame, 36, b"VBRI") { return .Some(Extra { }) }
+    // Some encoders leave the room for the checksum out of account.
+    if !starts(frame, at, b"Xing") && !starts(frame, at, b"Info") {
+        at = 4 + h.side_size()
+        if !starts(frame, at, b"Xing") && !starts(frame, at, b"Info") { return .None }
+    }
+    let r = std.bytes.Reader.new(frame[at + 4..])
+    let none = Extra { }
+    let flags = r.u32_be() ?? { return .Some(none) }
+    let frames = if (flags & 1) != 0 { r.u32_be() ?? { return .Some(none) } } else { 0u32 }
+    let rest = (if (flags & 2) != 0 { 4u64 } else { 0u64 }) + (if (flags & 4) != 0 { 100u64 } else { 0u64 }) + (if (flags & 8) != 0 { 4u64 } else { 0u64 })
+    let _ = r.skip(rest + 21) ?? { return .Some(none) }
+    let both = r.take(3) ?? { return .Some(none) }
+    let before = both[0].to_u64() * 16 + (both[1] >> 4).to_u64()
+    let after = (both[1] & 15).to_u64() * 256 + both[2].to_u64()
+    .Some(Extra { before, after, frames: frames.to_u64(), told: true })
+}

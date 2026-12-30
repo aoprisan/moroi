@@ -145,7 +145,8 @@ priv fn by_name(a: str, b: str) -> std.Ordering { std.text.ascii_lower_str(a).cm
 
 priv fn is_recording(name: str) -> bool {
     let low = std.text.ascii_lower_str(name)
-    low.ends_with(".wav") || low.ends_with(".flac")
+    for end in [".wav", ".flac", ".aiff", ".aif", ".caf", ".ape", ".wv"] { if low.ends_with(end) { return true } }
+    moroi_jobs.is_small(name)
 }
 
 /// News about the watched job, if there is any.
@@ -171,7 +172,8 @@ priv fn look(mut d: Desk) -> Option<Msg> needs { std.sys.Fs, std.sys.Clock } {
 priv fn start(mut d: Desk, take: u64, id: str, version: Version, at: f64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { moroi_jobs.Refused } {
     if d.players.len() == 0 { fail moroi_jobs.refuse(404, "player", NO_PLAYER) }
     let dir = d.limits.dir.clone()
-    let source = match version { .Before => "input", .After => "output", .Removed => "removed" }
+    // What the job read is there already, except for a WAV or FLAC.
+    let source = match version { .Before => if moroi_jobs.size_of(dir, id, "heard") > 0 { "heard" } else { "input" }, .After => if moroi_jobs.size_of(dir, id, "level") > 0 { "level" } else { "output" }, .Removed => "removed" }
     let ready = moroi_jobs.path_of(dir, id, "play-$source.wav")
     if !(std.sys.Fs.exists(ready) ?? false) {
         let data = std.sys.Fs.read_regular_bounded(moroi_jobs.path_of(dir, id, source), d.limits.max_upload) catch { e => fail moroi_jobs.storage_fault(e) }

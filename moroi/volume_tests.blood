@@ -1,0 +1,70 @@
+namespace moroi
+
+/// Music with a few short bangs, as pairs if `stereo`.
+priv fn fx_bangs(stereo: bool, high: f32) -> Vec<f32> {
+    let x = fx_music(220_500, 3)
+    for i in 0u64..5 { for k in 0u64..60 { x[20_000 + 40_000 * i + k] += high * std.f64.sin(std.f64.PI * k.to_f64() / 60.0).to_f32() } }
+    if stereo { interleave(x, x) } else { x }
+}
+
+priv fn fx_level(x: [f32], stereo: bool) -> Level { loudness_of(x, stereo, 44_100) }
+
+test "full volume raises everything equally to the highest peak" {
+    for stereo in [true, false] {
+        let x = fx_bangs(stereo, 0.0)
+        for v in mut x { v = v * 0.2 }
+        let r = raise_level(x, stereo, 44_100, .Full)?
+        assert r.raised_db > 6.0 && r.held_db == 0.0 && r.samples.len() == x.len()
+        assert (fx_level(r.samples, stereo).peak - HIGHEST_PEAK_DB).abs() < 0.05
+        let gain = std.f64.sqrt(db_power(r.raised_db)).to_f32()
+        for i in 0..x.len() { assert (r.samples[i] - x[i] * gain).abs() < 1.0e-5 }
+        // There is no room left.
+        let again = raise_level(r.samples, stereo, 44_100, .Full)?
+        assert again.raised_db < 0.05
+    }
+}
+
+test "a loudness is reached by holding back peaks, and only them" {
+    for stereo in [true, false] {
+        let x = fx_bangs(stereo, 0.7)
+        let was = fx_level(x, stereo)
+        let target = LoudnessTarget.check(was.loudness + (HIGHEST_PEAK_DB - was.peak) + 4.0) ?? -20.0
+        let goal: f64 = target
+        let r = raise_level(x, stereo, 44_100, .Loudness(target))?
+        let now = fx_level(r.samples, stereo)
+        assert r.samples.len() == x.len() && r.held_db > 3.0 && r.held_db <= MOST_HELD_DB
+        assert (now.loudness - goal).abs() < 0.2 && now.peak < HIGHEST_PEAK_DB + 0.1
+        // Far from the bangs it is a plain gain, at the same moment.
+        let gain = std.f64.sqrt(db_power(r.raised_db)).to_f32()
+        let step: u64 = if stereo { 2 } else { 1 }
+        for i in 45_000 * step..59_000 * step { assert (r.samples[i] - x[i] * gain).abs() < 2.0e-3 }
+    }
+}
+
+test "peaks are held back only so far, and loud recordings stay as they are" {
+    let x = fx_bangs(true, 0.8)
+    let r = raise_level(x, true, 44_100, .Loudness(LoudnessTarget(-9.0)))?
+    assert r.held_db <= MOST_HELD_DB + 1.0e-9 && fx_level(r.samples, true).peak < HIGHEST_PEAK_DB + 0.1
+    let quiet = raise_level(x, true, 44_100, .Loudness(LoudnessTarget(-40.0)))?
+    assert quiet.raised_db == 0.0 && quiet.samples == x
+    assert raise_level(x, true, 44_100, .Same)?.samples == x
+    let none: Vec<f32> = Vec.filled(88_200, 0.0)
+    assert raise_level(none, true, 44_100, .Full)?.samples == none
+    assert (try raise_level(x, true, 100, .Full)) is .Err(.UnsupportedRate)
+}
+
+test "any recording keeps its length and stays within bounds when raised" {
+    verify.property(seed: 12, trials: 60) { mut t =>
+        let rate = [8_000u32, 22_050, 44_100, 48_000, 96_000, 192_000][t.uint_span(0, 5)]
+        let stereo = t.uint_span(0, 1) == 1
+        let n = t.uint_span(1, 60_000)
+        let amp = t.uint_span(0, 1000).to_f64() / 700.0
+        let x = fx_white(n * if stereo { 2 } else { 1 }, amp / 4.0, t.uint_span(1, 1_000_000))
+        let to: Volume = if t.uint_span(0, 1) == 0 { .Full } else { .Loudness(LoudnessTarget(-14.0)) }
+        let r = (try raise_level(x, stereo, rate, to)).ok() ?? { return false }
+        let was = loudness_of(x, stereo, SampleRate.check(rate) ?? { return false })
+        let now = loudness_of(r.samples, stereo, SampleRate.check(rate) ?? { return false })
+        for v in r.samples { if !(v.abs() < 100.0) { return false } }
+        r.samples.len() == x.len() && r.raised_db >= 0.0 && (r.raised_db == 0.0 || now.peak < HIGHEST_PEAK_DB + 0.3) && (r.raised_db > 0.0 || now.peak == was.peak)
+    }
+}

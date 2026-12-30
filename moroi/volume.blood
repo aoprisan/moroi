@@ -1,0 +1,87 @@
+/// Making a restored recording louder. This comes last, because hiss and clicks get louder with the music.
+namespace moroi
+
+/// A loudness to aim for, in LUFS.
+pub type LoudnessTarget = f64 where self >= -40.0 && self <= -9.0
+
+/// How loud to make a recording.
+@derive(Copy, Eq, Show)
+pub enum Volume {
+    /// As it is.
+    Same
+    /// As loud as it goes when everything is raised equally.
+    Full
+    /// This loud on the whole. Peaks that would not fit are held back.
+    Loudness(LoudnessTarget)
+}
+
+/// The highest true peak that louder recordings get, in dBTP. A player or a lossy format may go a little beyond a peak.
+pub const HIGHEST_PEAK_DB: f64 = -1.0
+
+/// The most a peak is held back, in dB. More than this is easy to hear, so a recording may stay below its target.
+pub const MOST_HELD_DB: f64 = 6.0
+
+/// The most a recording is raised, in dB. One that needs more holds little but noise.
+pub const MOST_RAISED_DB: f64 = 40.0
+
+pub struct Louder {
+    /// In the layout of the input, with the same number of samples.
+    pub samples: Vec<f32>
+    /// How much everything was raised, 0 if there was no room or it was loud enough.
+    pub raised_db: f64
+    /// How much the highest peak was held back, 0 if none was.
+    pub held_db: f64
+}
+
+/// Raises `x`, which is interleaved if `stereo`. It never gets quieter.
+pub fn raise_level(x: [f32], stereo: bool, sample_rate: u32, to: Volume) -> Louder fails { Error } {
+    let rate = check_samples(x, sample_rate)?
+    if stereo && x.len() % 2 != 0 { fail .OddLength }
+    let same = Louder { samples: x.to_vec(), raised_db: 0.0, held_db: 0.0 }
+    if to is .Same { return move same }
+    let now = loudness_of(x, stereo, rate)
+    let room = HIGHEST_PEAK_DB - now.peak
+    let most = std.f64.min(match to { .Loudness(_) => room + MOST_HELD_DB, _ => room }, MOST_RAISED_DB)
+    let gain = match to {
+        .Loudness(target) => { let want: f64 = target; std.f64.min(want - now.loudness, most) }
+        _ => most
+    }
+    // Also when it is silent: then the levels are no numbers, or far below any music.
+    if !(gain > 0.0) || !(now.loudness > SILENT_LUFS) { return move same }
+    let out = louder_by(x, stereo, rate, gain, room)
+    if to is .Loudness(target) && gain > room && gain < most {
+        // Holding back peaks took some of the loudness.
+        let want: f64 = target
+        let missing = want - loudness_of(out, stereo, rate).loudness
+        if missing > 0.05 {
+            gain = std.f64.min(gain + missing, most)
+            out = louder_by(x, stereo, rate, gain, room)
+        }
+    }
+    Louder { samples: move out, raised_db: gain, held_db: std.f64.max(gain - room, 0.0) }
+}
+
+/// Anything below this is silence.
+priv const SILENT_LUFS: f64 = -69.0
+
+@derive(Copy)
+priv struct Level { loudness: f64, peak: f64 }
+
+priv fn loudness_of(x: [f32], stereo: bool, rate: SampleRate) -> Level {
+    let m = if stereo { audio.measure_lufs(x, rate) } else { audio.measure_lufs(with_silence(x), rate) }
+    Level { loudness: m.integrated_lufs.to_f64(), peak: m.true_peak_dbtp.to_f64() }
+}
+
+priv fn louder_by(x: [f32], stereo: bool, rate: SampleRate, gain_db: f64, room_db: f64) -> Vec<f32> {
+    let gain = std.f64.sqrt(db_power(gain_db))
+    if gain_db <= room_db {
+        let out = x.to_vec()
+        for v in mut out { v = (v.to_f64() * gain).to_f32() }
+        return out
+    }
+    // Both sides are held back together, so that nothing moves between them.
+    let pairs = if stereo { x.to_vec() } else { with_silence(x) }
+    let out = pairs.clone()
+    audio.apply_true_peak_limiter(pairs, mut out, rate, gain, std.f64.sqrt(db_power(HIGHEST_PEAK_DB)))
+    if stereo { out } else { take_side(out, 0) }
+}

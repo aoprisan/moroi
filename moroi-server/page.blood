@@ -8,6 +8,8 @@ pub struct Page {
     choices: moroi_jobs.Choices
     /// What the server takes. Empty until `Desk` has said so.
     max_mb: u64
+    /// Whether files of other kinds are welcome. `.None` until the server says, and in pages of older versions.
+    others: Option<bool>
     keep_hours: u64
     /// The job on screen, or `""` for the form.
     id: str
@@ -41,7 +43,7 @@ pub enum Msg {
     Look { id: str }
     Erase { id: str }
     // Its answers.
-    Welcome { max_mb: u64, keep_hours: u64 }
+    Welcome { max_mb: u64, keep_hours: u64, others: bool }
     Taken { id: str }
     Seen { job: moroi_jobs.Status, order: moroi_jobs.Order, outcome: Option<moroi_jobs.Outcome> }
     Gone { id: str }
@@ -122,7 +124,7 @@ impl dreyri.Live<Msg> for Page {
                 m.asking = false
                 if m.sending { m.sending = false; m.problem = "The server could not take the recording. Try again." }
             }
-            .Welcome { max_mb, keep_hours } => { m.max_mb = max_mb; m.keep_hours = keep_hours }
+            .Welcome { max_mb, keep_hours, others } => { m.others = .Some(others); m.max_mb = max_mb; m.keep_hours = keep_hours }
             .AskDelete => m.sure = m.job is .Some(_)
             .KeepIt => m.sure = false
             .Delete => if m.sure && m.id != "" { m.sure = false; fx.ask(Msg.Erase { id: m.id.clone() }, Msg.Busy) }
@@ -195,6 +197,7 @@ priv fn choices_of(input: dreyri.Input) -> moroi_jobs.Choices {
         denoise: input.get("denoise")
         reference: input.get("reference").trim().clone()
         tracks: input.get("tracks")
+        volume: input.get("volume")
     }
 }
 
@@ -213,8 +216,9 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             }
         } else { deck(mut v, "drop") { mut v =>
             v.leaf("h1", [], "Restore a worn recording")
-            v.leaf("label", [("for", "recording")], "Choose a WAV or FLAC file, or drop it here")
-            v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", ".wav,.flac,audio/wav,audio/flac"), ("required", "")])
+            let all = m.others is .Some(true)
+            v.leaf("label", [("for", "recording")], if all { "Choose a recording, or drop it here" } else { "Choose a WAV, FLAC, MP3 or M4A file, or drop it here" })
+            v.void("input", [("type", "file"), ("id", "recording"), ("name", "recording"), ("accept", if all { ".wav,.flac,.mp3,.m4a,.aac,.mp4,.mov,.mkv,.webm,.opus,.ogg,.wma,.aiff,.aif,.caf,.ape,.wv,.ac3,.amr,audio/*,video/*" } else { ".wav,.flac,.mp3,.m4a,.aac,.mp4,audio/wav,audio/flac,audio/mpeg,audio/mp4,audio/aac" }), ("required", "")])
             v.leaf("small", [], if m.max_mb > 0 { "Up to ${m.max_mb} MB. Your file stays as it is." } else { "Your file stays as it is." })
         } }
         v.el("fieldset", []) { mut v =>
@@ -238,8 +242,14 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 if m.order is .Some(o) && o.denoise is .Some(db) && db != 6.0 && db != 12.0 && db != 20.0 { levels.push((moroi_jobs.plain(db), "Up to ${moroi_jobs.plain(db)} dB less")) }
                 pick(mut v, "denoise", c.denoise, levels)
             }
+            option(mut v, "volume", "Volume") { mut v =>
+                let ways = moroi_jobs.volumes()
+                // A script may have asked for another one.
+                if c.volume != "" && c.volume != "full" && c.volume != "-14" { ways.push((c.volume.clone(), "${c.volume} LUFS")) }
+                pick(mut v, "volume", c.volume, ways)
+            }
         }
-        v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage.")
+        v.leaf("p", [("class", "soft")], "Gentle keeps more of the music, strong takes out more of the damage. Hiss gets louder with the music, so turn it down first. “Loud” is what streaming services play at, and holds back the highest peaks.")
         v.el("label", [("class", "check")]) { mut v =>
             v.void("input", mark(c.declip, "checked", [("type", "checkbox"), ("id", "declip"), ("name", "declip"), ("value", "1")]))
             v.leaf("span", [], "Rebuild peaks that were recorded too loud. The result gets quieter.")
@@ -312,6 +322,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                 if m.outcome is .Some(o) {
                     if shape is .Some(s) { waves(mut v, s) }
                     v.el("div", [("class", "player")]) { mut v =>
+                        let louder = moroi_jobs.louder_text(o)
                         let all: Vec<(str, str)> = [("Before", "input"), ("After", "output")]
                         if job.removed { all.push(("Removed", "removed")) }
                         // One player to look at. There is one for each version, and the browser changes between them where
@@ -325,9 +336,10 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                             }
                         }
                         for (name, file) in all {
-                            v.leaf("audio", [("id", "audio-$file"), ("controls", ""), ("preload", "metadata"), ("src", "/api/jobs/${job.id}/$file"), ("aria-label", name.clone()), ("data-dreyri-together", "versions")], "")
+                            v.leaf("audio", [("id", "audio-$file"), ("controls", ""), ("preload", "metadata"), ("src", "/api/jobs/${job.id}/${if file == "output" && louder != "" { "level" } else { file }}"), ("aria-label", name.clone()), ("data-dreyri-together", "versions")], "")
                         }
                     }
+                    if moroi_jobs.louder_text(o) != "" { v.leaf("p", [("class", "hint"), ("id", "louder")], moroi_jobs.louder_text(o)) }
                     if job.removed { v.leaf("p", [("class", "hint")], "Change between them while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.") }
                     v.leaf("p", [("id", "summary")], "${moroi_jobs.asked(m.order)}${moroi_jobs.sentence(o.summary)}")
                     if m.order is .Some(asked_for) && moroi_jobs.was_too_loud(o, asked_for) {
@@ -437,7 +449,7 @@ pub layer Desk(limits: moroi_jobs.Limits): dreyri.Work needs { std.sys.Stdio, st
 
 priv fn attend(l: moroi_jobs.Limits, msg: Msg) -> Msg needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { moroi_jobs.Refused } {
     match msg {
-        .Hello => Msg.Welcome { max_mb: l.max_upload / 1_000_000, keep_hours: l.keep_ms / 3_600_000 }
+        .Hello => Msg.Welcome { max_mb: l.max_upload / 1_000_000, keep_hours: l.keep_ms / 3_600_000, others: l.ffmpeg }
         .Take { file, order } => Msg.Taken { id: moroi_jobs.adopt(l, order, file.path)? }
         .Again { id, order } => Msg.Taken { id: moroi_jobs.again(l, id, order) catch { moroi_jobs.Refused { status: 404, .. } => return Msg.Gone { id: id.clone() }, e => fail e } }
         .Look(id) => {

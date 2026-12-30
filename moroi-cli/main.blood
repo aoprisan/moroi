@@ -2,18 +2,18 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.8.0")
+@cli.Command(name: "moroi", version: "0.9.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
-        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file, mono or stereo")
         input: str,
         @cli.Command(help: "Print the report as JSON")
         json: bool,
     }
     /// Repair a recording: clicks, hum, DC offset and rumble
     Restore {
-        @cli.Command(positional: true, help: "WAV or FLAC file, mono or stereo")
+        @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file, mono or stereo")
         input: str,
         @cli.Command(positional: true, help: "Where to write it: .wav or .flac, 24 bit")
         output: str,
@@ -31,10 +31,12 @@ pub enum Command {
         noise_sample: Option<str>,
         @cli.Command(help: "Correct wow and flutter from a steady tone recorded near this frequency", value_name: "HZ")
         reference: Option<f64>,
+        @cli.Command(help: "Make the result louder: full raises everything equally until the highest peak is just below the maximum; a number such as 14 aims for that many LUFS below full scale (9 to 40) and holds back peaks", value_name: "full|LUFS")
+        volume: Option<str>,
     }
     /// Save each track of a record side as a file of its own
     Split {
-        @cli.Command(positional: true, help: "WAV or FLAC file, best restored already")
+        @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file, best restored already")
         input: str,
         @cli.Command(positional: true, help: "Folder for the tracks")
         folder: str,
@@ -47,11 +49,13 @@ pub enum Command {
     Curves
 }
 
-priv fn read_track(path: str) -> Track needs { std.sys.Fs } fails { Fault } {
+priv fn read_track(path: str) -> Track needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch {
         std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
     }
-    decode(data) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+    let heard = decode_or_ask(path, data, MAX_BYTES, .Ffmpeg) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
+    if heard.by_ffmpeg { std.sys.Stdio.eprintln("$path: read with ffmpeg") }
+    move heard.track
 }
 
 /// Grades `t`; `path` only names it in errors.
@@ -88,7 +92,7 @@ pub fn report_text(path: str, t: Track, r: moroi.Report) -> str {
     out
 }
 
-priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     match command {
         .Analyze { input, json } => {
             let track = read_track(input)?
@@ -96,18 +100,20 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, declip, undo_riaa, denoise, noise_sample, reference } => {
+        .Restore { input, output, preset, curve, declip, undo_riaa, denoise, noise_sample, reference, volume } => {
             let settings = settings_of(preset, curve, undo_riaa)?
             settings.declip = declip
             settings.denoise = reduction_of(denoise, noise_sample.is_some())?
             settings.noise_sample = span_of(noise_sample)?
             settings.reference = reference_of(reference)?
+            let how = volume_of(volume)?
             let container = container_of(output)?
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
             let before = read_track(input)?
-            let (after, did) = restore_track(input, before, settings, { _ => () })?
+            let (repaired, did) = restore_track(input, before, settings, { _ => () })?
+            let (after, rise) = raise_track(input, repaired, how)?
             write_file(output, encode(after, container)?)?
-            say(repairs_text(did, settings))?
+            say("${repairs_text(did, settings)}${rise_text(rise)}\n")?
             say(change_text(grade_track(input, before)?, grade_track(output, after)?))?
         }
         .Split { input, folder, tracks, format } => split(input, folder, tracks, format)?
@@ -115,7 +121,7 @@ priv fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { Fault 
     }
 }
 
-priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let container: Container = if format == "flac" { .Flac } else if format == "wav" { .Wav } else { fail Fault { msg: "unknown format '$format': use flac or wav" } }
     let side = read_track(input)?
     let _ = fit_scale(mut side.samples)
@@ -257,6 +263,39 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
     }
 }
 
+/// How a recording was made louder.
+@derive(Copy, Show, std.Json)
+pub struct Rise {
+    pub raised_db: f64
+    /// How much the highest peak was held back.
+    pub held_db: f64
+}
+
+/// What to do about the volume: `full`, or LUFS with or without the minus.
+pub fn volume_of(text: Option<str>) -> moroi.Volume fails { Fault } {
+    let name = text ?? { return .Same }
+    if name == "" { return .Same }
+    if name == "full" { return .Full }
+    let bad = "the volume must be full, or 9 to 40 for that many LUFS below full scale"
+    let lufs = std.num.parse_f64(name) catch { std.Malformed { .. } => fail Fault { msg: bad.clone() } }
+    .Loudness(moroi.LoudnessTarget.check(-lufs.abs()) ?? { fail Fault { msg: bad.clone() } })
+}
+
+/// Makes a restored recording louder, ready for `encode`. `.None` when nobody asked for it.
+pub fn raise_track(path: str, t: Track, how: moroi.Volume) -> (Track, Option<Rise>) fails { Fault } {
+    let r = moroi.raise_level(t.samples, t.stereo, t.sample_rate, how) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    let rise: Option<Rise> = if how is .Same { .None } else { .Some(Rise { raised_db: r.raised_db, held_db: r.held_db }) }
+    (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move r.samples }, rise)
+}
+
+/// The end of the sentence on what was done.
+pub fn rise_text(rise: Option<Rise>) -> str {
+    let r = rise ?? { return "" }
+    if r.raised_db < 0.05 { return ", and is as loud as asked for already" }
+    let held = if r.held_db >= 0.05 { ", holding back peaks by up to ${fixed(r.held_db, 1)} dB" } else { "" }
+    ", then turned it up by ${fixed(r.raised_db, 1)} dB$held"
+}
+
 /// What `restore_track` took out of `before`, ready for `encode`, for listening. `.None` when it corrected the speed.
 pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
     if r.wow_percent is .Some(_) { return .None }
@@ -265,7 +304,7 @@ pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs)
     .Some(Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: move samples })
 }
 
-/// One line on what was done, given what was asked for.
+/// What was done, without an end to the line, given what was asked for.
 pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
     let hum = if r.hum_hz is .Some(hz) { "removed $hz Hz hum" } else { "found no hum" }
     let hiss = if r.denoised { ", turned down the hiss" } else if s.denoise is .Some(_) { ", found no steady hiss" } else { "" }
@@ -276,7 +315,7 @@ pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
     } else { "" }
     let clicks = if s.declick is .None && s.decrackle is .None { "left clicks alone" } else { "repaired ${r.clicks} clicks and ${r.crackles} crackles" }
     let peaks = if !s.declip { "" } else if r.peaks == 0 { "found no clipped peaks, " } else { "rebuilt ${r.peaks} clipped peaks, " }
-    "$peaks$clicks, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB\n"
+    "$peaks$clicks, $hum$hiss$speed, changed the level by ${fixed(r.gain_db, 1)} dB"
 }
 
 priv fn hum_text(r: moroi.Report) -> str {
@@ -323,7 +362,7 @@ pub fn curves_text() -> str {
 }
 
 /// The whole command, given its arguments. Returns the exit status.
-pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try {
         run(cli.parse<Command>(args)?)?
         0

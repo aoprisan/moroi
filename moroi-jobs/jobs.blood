@@ -16,6 +16,8 @@ pub struct Limits {
     pub keep_ms: u64
     /// Uploads that stall go after this long.
     pub stall_ms: u64
+    /// Whether files of other kinds may go to an installed ffmpeg.
+    pub ffmpeg: bool = false
 }
 
 /// What the client asks for.
@@ -38,6 +40,8 @@ pub struct Order {
     pub reference: Option<f64>
     /// Save the tracks too: this many, or 0 for one between every two clear silences.
     pub tracks: Option<u64> = .None
+    /// Make the result louder: `full`, or the LUFS to aim for, such as `-14`.
+    pub volume: Option<str> = .None
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -119,8 +123,13 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     if o.reference is .Some(hz) {
         s.reference = .Some(moroi.ReferenceHz.check(hz) ?? { fail refuse(422, "reference", "the reference tone must be 20 to 20000 Hz") })
     }
+    let _ = volume_for(o)?
     if o.tracks is .Some(n) && n > moroi.MOST_TRACKS { fail refuse(422, "tracks", "the number of tracks must be at most ${moroi.MOST_TRACKS}") }
     s
+}
+
+pub fn volume_for(o: Order) -> moroi.Volume fails { Refused } {
+    moroi_cli.volume_of(o.volume) catch { moroi_cli.Fault { msg } => fail refuse(422, "volume", msg) }
 }
 
 /// Creates a job that waits for its upload, and returns its id.
@@ -133,11 +142,9 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     }
     let ids = list(l.dir)?
     if ids.len() >= l.max_jobs { fail refuse(503, "busy", "there are too many jobs; try again later") }
-    // The result can be bigger than a compressed original, and what was removed takes room too, so each recording
-    // counts four times, and once more for its tracks.
     let used: u64 = 0
     for id in ids {
-        if read_order(l.dir, id) is .Some(other) { used += room_for(other) * std.num.min(other.size, l.max_upload) }
+        if read_order(l.dir, id) is .Some(other) { used += std.num.max(room_for(other) * std.num.min(other.size, l.max_upload), size_in_all(l.dir, id)) }
     }
     if used + room_for(o) * o.size > l.max_stored { fail refuse(503, "full", "there is no room for more recordings; try again later") }
 
@@ -151,7 +158,31 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     id
 }
 
-priv fn room_for(o: Order) -> u64 { if o.tracks is .Some(_) { 5 } else { 4 } }
+/// How many times its size a recording takes in the end. The result can be bigger than a compressed original, and what was
+/// removed takes room too, so each counts four times, and once more for its tracks, and once more if it gets louder. An MP3 or M4A is far smaller than its
+/// results, and its uncompressed sound is kept as well.
+priv fn room_for(o: Order) -> u64 {
+    let small: u64 = if is_small(o.name) { 8 } else { 1 }
+    let tracks: u64 = if o.tracks is .Some(_) { 1 } else { 0 }
+    let level: u64 = if o.volume is .Some(_) { 1 } else { 0 }
+    small * (4 + tracks + level)
+}
+
+priv const SMALL: [str; 16] = [".mp3", ".m4a", ".mp4", ".aac", ".opus", ".ogg", ".oga", ".webm", ".mka", ".mkv", ".mov", ".wma", ".ac3", ".amr", ".3gp", ".mp2"]
+
+/// Whether a file with this name is compressed well below the size of a FLAC.
+pub fn is_small(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for end in SMALL { if low.ends_with(end) { return true } }
+    false
+}
+
+/// What a job takes now, leaving out its tracks.
+priv fn size_in_all(dir: str, id: str) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    for name in ["input", "heard", "output", "level", "removed"] { sum += size_of(dir, id, name) }
+    sum
+}
 
 /// Creates a job from a recording that is already on this disk, at `path`, and puts it in the queue.
 pub fn adopt(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {

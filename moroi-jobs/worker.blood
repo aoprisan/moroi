@@ -14,6 +14,8 @@ pub struct Outcome {
     pub shape: Option<Shape>
     /// The tracks that were saved. `.None` when nobody asked for them, empty when there was nothing to split.
     pub tracks: Option<Vec<Cut>>
+    /// How the result was made louder. `.None` when nobody asked for it.
+    pub rise: Option<moroi_cli.Rise> = .None
 }
 
 /// One track of the result, saved as `track-1` and so on.
@@ -69,10 +71,12 @@ pub fn work_through(l: Limits, budget_ns: u64, quiet: bool = false) needs { std.
 
 /// Runs one job in its own process. Returns false when the program is stopping.
 priv fn run_worker(l: Limits, id: str, budget_ns: u64, quiet: bool) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let args: Vec<str> = ["work", l.dir.clone(), id.clone(), "--max-pcm", "${l.max_upload}"]
+    if l.ffmpeg { args.push("--ffmpeg") }
     let result = try {
         std.sys.Process.run_status(std.sys.Command {
             program: std.sys.Process.self_path()?
-            args: ["work", l.dir.clone(), id.clone(), "--max-pcm", "${l.max_upload}"]
+            args
             cwd: ""
             stdout: .Null
             stderr: if quiet { .Null } else { .Inherit }
@@ -94,10 +98,10 @@ priv fn run_worker(l: Limits, id: str, budget_ns: u64, quiet: bool) -> bool need
 }
 
 /// The body of a worker process.
-pub fn work(dir: str, id: str, max_pcm: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
+pub fn work(dir: str, id: str, max_pcm: u64, help: moroi_cli.Help) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let (order, _) = find(dir, id)?
     std.sys.Fs.write(path_of(dir, id, "pid"), std.bytes.of_str("${std.sys.Process.pid()}")) catch { e => report("saving a process id", e) }
-    let last = try restore_job(dir, id, order, max_pcm)
+    let last = try restore_job(dir, id, order, max_pcm, help)
     // The number may soon belong to another process.
     std.sys.Fs.remove(path_of(dir, id, "pid")) catch { e => report("removing a process id", e) }
     let state = match last {
@@ -107,19 +111,28 @@ pub fn work(dir: str, id: str, max_pcm: u64) needs { std.sys.Stdio, std.sys.Fs, 
     write_state(dir, id, state) catch { e => fail storage_fault(e) }
 }
 
-priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Refused } {
+priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_cli.Help) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let settings = settings_for(order)?
+    let how = volume_for(order)?
     let began = now_ms()
     show(dir, id, "Reading the file", 2, began)
     let data = std.sys.Fs.read_regular_bounded(path_of(dir, id, "input"), max_pcm) catch { e => fail storage_fault(e) }
-    let before = moroi_cli.decode_within(data, max_pcm) catch { e => fail unusable(e) }
+    let heard = moroi_cli.decode_or_ask(path_of(dir, id, "input"), data, max_pcm, help) catch { e => fail unusable(e) }
+    let by_ffmpeg = heard.by_ffmpeg
+    let before = move heard.track
+    if moroi_cli.needs_copy(data) {
+        let copy = moroi_cli.Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: before.samples.clone() }
+        let _ = moroi_cli.fit_scale(mut copy.samples)
+        let sound = moroi_cli.encode(copy, .Flac) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "heard"), sound) catch { e => fail storage_fault(e) }
+    }
     show(dir, id, "Measuring the recording", 6, began)
     let first = moroi_cli.grade_track(order.name, before) catch { e => fail unusable(e) }
 
     // Clicks and crackle are looked for in each channel in turn, and take most of the time.
     let rounds: u32 = (if before.stereo { 2 } else { 1 }) * (if settings.decrackle is .Some(_) { 2 } else { 1 })
     let round: u32 = 0
-    let (after, repairs) = moroi_cli.restore_track(order.name, before, settings, { stage =>
+    let (repaired, repairs) = moroi_cli.restore_track(order.name, before, settings, { stage =>
         let (note, percent): (str, u32) = match stage {
             .Peaks => ("Rebuilding clipped peaks", 12)
             .Clicks => ("Repairing clicks", 15 + 60 * round / rounds)
@@ -132,7 +145,13 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
         show(dir, id, note, std.num.min(percent, 82), began)
     }) catch { e => fail unusable(e) }
 
-    show(dir, id, "Writing the result", 87, began)
+    show(dir, id, "Writing the result", 85, began)
+    let (after, rise) = moroi_cli.raise_track(order.name, repaired, how) catch { e => fail unusable(e) }
+    if rise is .Some(r) && r.raised_db > 0.0 {
+        // For the players: louder seems better, so what is compared is equally loud.
+        let sound = moroi_cli.encode(repaired, .Flac) catch { e => fail unusable(e) }
+        std.sys.Fs.write(path_of(dir, id, "level"), sound) catch { e => fail storage_fault(e) }
+    }
     let container: moroi_cli.Container = if order.format == "wav" { .Wav } else { .Flac }
     let bytes = moroi_cli.encode(after, container) catch { e => fail unusable(e) }
     std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
@@ -143,12 +162,15 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64) needs { std.s
     }
     show(dir, id, "Measuring the result", 92, began)
     let second = moroi_cli.grade_track(order.name, after) catch { e => fail unusable(e) }
-    let taken = moroi_cli.removed_track(before, after, settings, repairs) catch { e => fail unusable(e) }
+    let taken = moroi_cli.removed_track(before, repaired, settings, repairs) catch { e => fail unusable(e) }
     if taken is .Some(gone) {
         let sound = moroi_cli.encode(gone, .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "removed"), sound) catch { e => fail storage_fault(e) }
     }
-    let outcome = Outcome { before: first, after: second, repairs, summary: moroi_cli.repairs_text(repairs, settings).trim().clone(), shape: .Some(shape_of(before, after)), tracks }
+    let summary = moroi_cli.repairs_text(repairs, settings)
+    summary.push(moroi_cli.rise_text(rise))
+    if by_ffmpeg { summary.push("; read with ffmpeg") }
+    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 

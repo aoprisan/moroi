@@ -22,10 +22,11 @@ pub struct Choices {
     pub denoise: str
     pub reference: str
     pub tracks: str
+    pub volume: str = ""
 }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "", tracks: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, denoise: "", reference: "", tracks: "", volume: "" } }
 }
 
 /// The choices that led to an order.
@@ -40,6 +41,7 @@ pub fn choices_from(o: Order) -> Choices {
         denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
         tracks: if o.tracks is .Some(n) { "$n" } else { "" }
+        volume: if o.volume is .Some(how) { how.clone() } else { "" }
     }
 }
 
@@ -56,6 +58,7 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         denoise: number("the hiss reduction", c.denoise)?
         reference: number("the steady tone", c.reference)?
         tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
+        volume: if c.volume == "" { .None } else { .Some(c.volume.clone()) }
     }
     let _ = settings_for(order)?
     order
@@ -79,6 +82,13 @@ pub fn presets() -> Vec<(str, str, str)> {
 pub fn strengths() -> Vec<(str, str)> { [("off", "Leave them"), ("gentle", "Gentle"), ("normal", "Normal"), ("strong", "Strong")] }
 
 pub fn hiss_levels() -> Vec<(str, str)> { [("", "Leave it"), ("6", "Gentle, up to 6 dB less"), ("12", "Normal, up to 12 dB less"), ("20", "Strong, up to 20 dB less")] }
+
+pub fn volumes() -> Vec<(str, str)> { [("", "Leave it"), ("full", "Louder, music unchanged"), ("-14", "Loud, −14 LUFS")] }
+
+/// Next to the player, when the result is louder than what plays there.
+pub fn louder_text(o: Outcome) -> str {
+    if o.rise is .Some(r) && r.raised_db >= 0.05 { "All versions play equally loud here, so that you compare the repair. The file you save is ${moroi_cli.fixed(r.raised_db, 1)} dB louder." } else { "" }
+}
 
 pub fn formats() -> Vec<(str, str)> { [("flac", "FLAC, 24 bit"), ("wav", "WAV, 24 bit")] }
 

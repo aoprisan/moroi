@@ -1,0 +1,69 @@
+/// Decoders for compressed audio. Every function here is pure: the bytes of a file in, samples out.
+///
+/// A file may come from anyone, so a damaged one is an error or some silence, and never a trap.
+namespace moroi_codecs
+
+/// Why a file cannot be decoded.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// It holds no sound that this package can read.
+    NoAudio
+    /// It holds more sound than the caller allows.
+    TooLong
+    /// AAC with spectral band replication, also called HE-AAC or aacPlus.
+    HighEfficiency
+    /// Bought music with copy protection.
+    Protected
+    /// More than two channels.
+    Channels
+    /// Another codec, or a kind of AAC that this package does not know.
+    Unsupported
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .NoAudio => "holds no sound that can be read"
+        .TooLong => "holds more audio than fits here"
+        .HighEfficiency => "is HE-AAC, which moroi cannot read"
+        .Protected => "is copy-protected, so it cannot be read"
+        .Channels => "has more than two channels; only mono and stereo are supported"
+        .Unsupported => "is of a kind that moroi cannot read"
+    }
+}
+
+/// Decoded sound: one sample per moment for mono, interleaved pairs for stereo. Full scale is 1, and a lossy file may go
+/// a little beyond it.
+pub struct Audio {
+    pub sample_rate: u32
+    pub stereo: bool
+    pub samples: Vec<f32>
+    /// Pieces that were damaged. They are silent, so that the rest stays in time.
+    pub damaged: u64
+}
+
+/// What a file is, going by its content.
+@derive(Copy, Eq, Show)
+pub enum Format {
+    Mp3
+    /// AAC without a container.
+    Aac
+    /// AAC or ALAC in an MP4 file.
+    M4a
+}
+
+pub fn Format.name(f: Format) -> str { match f { .Mp3 => "MP3", .Aac => "AAC", .M4a => "M4A" } }
+
+pub fn format_of(data: [u8]) -> Option<Format> {
+    if is_mp4(data) { .Some(.M4a) } else if is_aac(data) { .Some(.Aac) } else if is_mp3(data) { .Some(.Mp3) } else { .None }
+}
+
+/// Decodes a file to at most `max_samples` samples, counting both channels. Damaged pieces become silence, and silence that
+/// the encoder says it added at both ends is left out.
+pub fn decode(data: [u8], max_samples: u64) -> Audio fails { Error } {
+    match format_of(data) {
+        .Some(.Mp3) => decode_mp3(data, max_samples)?
+        .Some(.Aac) => decode_adts(data, max_samples)?
+        .Some(.M4a) => decode_mp4(data, max_samples)?
+        .None => fail .NoAudio
+    }
+}

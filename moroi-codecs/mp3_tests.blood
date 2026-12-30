@@ -1,0 +1,211 @@
+namespace moroi_codecs
+
+// The files here were built by tools/random_mp3.py, with 4 frames of a free bit rate each, except for the last one, which
+// LAME made. The samples to expect are what mpg123 gives. tools/check_codecs.py compares far more.
+
+/// What a file must decode to: some of its samples, evenly spread.
+struct Case { rate: u32, stereo: bool, length: u64, want: Vec<f32>, file: str }
+
+priv fn bytes_of(text: str) -> Vec<u8> fails { std.Malformed } {
+    let plain = text.replace("\n", "").replace(" ", "")
+    std.enc.base64_decode_vec(plain, .Standard)?
+}
+
+priv fn mixed_and_intensity() -> Case {
+    Case {
+        rate: 44100, stereo: true, length: 9216
+        want: [0.0000000, 0.0006890, -0.0187724, 0.0499425, 0.0354523, -0.0010955, 0.0101484, 0.0058053, -0.0022353, 0.0047113, 0.0047941, 0.0001772, -0.0150198, 0.0173668, 0.0012006, 0.0199622, 0.0069256, -0.1162077, -0.0068506, 0.0195468, 0.0873416, 0.0050374, -0.0086087, -0.0013637]
+        file: "
+    //sCcAAAAnwE3VUESAA9AUgMr7wERHApY/h1hKhbgmljNDBMcpF8uc79ExQTTFcMHEcZJQzTPSSw2X1nspGgny2B+D+sE5LnWGAHcAEhgbwW5S
+    0LxBC4rgoC8Ie4D5D8CNNGQBbeHwUhIPgN0FD44qXH4mzkxVK55LfDoZ1nAgABMAmAEAaAMmANACgVAFh0A1lzWywAgmAMAJpgAIAaYAUAHLdU
+    eHAAswBQAJmBTfr9RdcvnPm9+Jr3lh1ShOViQaVisDgYwCBKEAcNSrAoKASAqRs4SgS70L78AhRVszMyx8KjknVelU6krgAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAD/+wJgAAABDgTZZhosFFaBehTO7JQEwAtfXI40MBqAJ/O5pEQhpsFJnJ/tWrkbnrACP2ixeAUCB1sp8oLAgBxJKszZtNd+
+    Qq0wHzghELAegqWADDicbKQAKzMwPApOJcy3QMPwsDhgKIieqfRWCQqBDyPUKnRVAEWqcmXlIUihFAE4ZNqCwdgbHEj6QjgJ0BTgWwcmdoVDFI
+    tHag3OH34u323YGgEcQw64kwSFqIt4eRiGz4pnpzOnAq0VxopnIfWJhcaccrQ5WAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/7AmAAAoEOAGDwQC0+BWALq3dB+cKcJWs0nobYaANh2r0mCiJArrIOTfx5Jy/WSKhbHCf6Ckv+Z1
+    zG7/6/+5+df/7/P/xkZsc6Bu3VnyWB+gEA4JA+qEDZj2Dh0dAw+5ePAQzlwxIwBwB5CIACzAYApR5kjsfIVLXIAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//sCUAAAAFkB2t6MpC4OYIqQ2VSmikQfOrntAAA7gu5jB0AI2fQOCdvqGBVI
+    IYUAKoETIqSYN7jyEACEMrym6BRaMBIEYOCLTbQJlQDorAEIgCCgAtSQVAtCAT7gVBjHAPGufGr9ZE3Xg4vBzDZYWgl/EKT0jdzAKlwFhgLB8U
+    /+ofirEwvv4syB+CU7AwF4XgdUnFjmAIGAjg6OAsPQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        "
+    }
+}
+
+priv fn mpeg_2_mono() -> Case {
+    Case {
+        rate: 24000, stereo: false, length: 2304
+        want: [-0.0000000, 0.0000017, 0.0000733, -0.0001787, 0.0005236, 0.0056953, 0.0102060, 0.0001479, -0.0044400, 0.0077794, 0.0045985, -0.0000123, -0.0000402, 0.0046762, -0.0562135, 0.0177361, -0.0103315, 0.0034179, 0.0082017, -0.0082096, -0.0038064, 0.0058874, -0.0148860, 0.0076802]
+        file: "
+    //MEwAAEgDa2r0kLTVktftVEnRcFuCnD46LKB02gHwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAA//MEwAAPoAL2XaujBusVYbPPwI5Ua8pFwwUjQT5bA/B/WCclzrDADuACQwN4LcpaF4ghcVwUBeEPcB8h+BGmjIAtvD
+    4KQkHwG6Ch8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//MGwAAT8L4/vd1CTFPktcvn6+KgMqQGXHS0EITA43zDcGkAY8IaJbXWrGIAMGA4AGEoFh
+    AFlAFO6YGAoNB0XnSXR/VvEgjVnTpxtSCAFgkHAdYZGAZOAGEdx4AEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/zBsAAEFAWeIdcUSLDB1bBREAokYEAhgUDjRsAFsJMzzI4JB
+    6VpKOADufIYu+bdi1gP7+6JPg7h3mB9iMjKmA62U+UFgQA4klWZs2mu8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        "
+    }
+}
+
+priv fn mpeg_25_sides() -> Case {
+    Case {
+        rate: 8000, stereo: true, length: 4608
+        want: [0.0000000, 0.0000031, 0.0000480, -0.0009102, -0.0142504, -0.0057404, -0.0546703, -0.0127219, -0.0058821, -0.0109623, 0.0703491, 0.0104474, 0.0263512, -0.0037139, -0.0042964, -0.0038170, -0.0024446, -0.0090576, -0.0088501, -0.0816321, 0.0425287, -0.0067088, -0.0421096, -0.0452816]
+        file: "
+    /+MKUAAHKANl8aLpAgdgPo8pWfJM7Cy8uV77AUo+K+iW/AsNSWJQyEJ44PBlZ45zbGzMEQujOhmDTDwREAqnbUcfhJj4IbUo8YJxQU/FwABKSY
+    Ywhxt03kHCNR0uEVuABV8y0oEsMH4dHMC0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/jCmAAANwDYQXelCKCKAL5D72ZQqbegLNXY2tcoj
+    AdgBLYf5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAD/4whwAAEwBVgv6HkxgcgC99XCO0OqBN8+LA8wMgHwDhm/+N/s+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/4whQAAOgJVjd
+    pqERhdA6xWdIsksmWdUFixwBBcBcFYOoZQBGQEqJVw1KPksmATAAWaIYYJI5a3hYADA0BuA4aCIMwCcDy4p/wAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        "
+    }
+}
+
+/// 2400 samples of 440 Hz at 8 kHz, with an ID3 tag, and a first frame that says how much silence was added.
+priv const TONE: str = "
+    SUQzAwAAAAAAHFRJVDIAAAAIAAAAQSBzaWRlAAAAAAAAAAAAAAD/40jAAAAAAAAAAAAASW5mbwAAAA8AAAAHAAAJAABAQEBAQEBAQEBAQEBAQG
+    BgYGBgYGBgYGBgYGBggICAgICAgICAgICAgICgoKCgoKCgoKCgoKCgoKDAwMDAwMDAwMDAwMDAwODg4ODg4ODg4ODg4ODg////////////////
+    //8AAAAATGF2ZiBsYW1lAAAAAAAAAAAAAAAAJAQgAAAAAAAACQBqx7KKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/40jE
+    ADh6/nABWhgBQDoB0A5ctAOgHRXUHWOoIkIhILuFyEAiKigi6FTonlsyyZZMuO395OcDBEtTKrTi1zz8z7+T55zrwTTi1NWTrwLuF4EiFiNclm
+    dPDbluW/8bt6cwgAAACVwARu56AAGBv9cOBgAAiIiAAABgYt3dwMDAAAQiIgAAAYGBu7hwMDAAAARECAAABgYG7uHAwMAAABERAAQBgYG7u4GL
+    AAAARERBAGBi3d3dwAQiIiIgt3d3d3EIAAAABh4eHh4AAAAABh4eHh4AAAAABh4eHh4AAAAABh4eHh4AAAAABh4eHh4AADAdwOAwO0D2MEnBfj
+    AiAQd0XVaU6X//mCPAm5gvgPiYGGC7GDahBTTlovCmD//swtX/40jEMUfjNkABn6gAD2jBYgms1HAj0MdXFehUAAMDQAgjUhx+YwwIDO8wJUFR
+    NIaQPzCtQQ8DeHLA+ZmQO/ZkDObgA3S2gNsvAWcS4zI5JUItLvgZARoGlEiBpBRgYpMAGaTMBmk7AYYIoGTiaTR8umJ4ySf/AycVwMHjIDHY6A
+    x2QgMDCUDFgtAxYMQMAhoDEIgAxCJEUWSVR1f+AQEwMMBkDCwZASCgMIhADCIQAWAoGCgWBggEgRAAGBQIBgMBf///hgUDAABBsEh0QNrBaMJt
+    C4UNUivBioUsOkQV////8eSwLmIumRUfjVIY0mi8JuICRUPRHKGW/pr/////////////798wAMAKMAvAgjAtwKAwHkAwMBXA0jBlQtT/40jEJB
+    nYpiQB3wAAMOPDGjDwyGIxuX9mMsqH6jFvQrowgkIWMEbAeTASQKUwNgB9MBeAazANgAxjz3/o/RT//9H//r/+z//0/Z896Pq1/TVMQU1FMy4x
+    MDBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV
+    VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/6v3WaAYtmARgJRgKgEKYEqBPGB7ggBgqwLqYR+FUGKPENJ1FP
+    rea9sNOmImhERg4wGmPAsxBlOXqOJJNS8Vwd7v/Jf//0/6f/40jESRcQphwAn/Rk+v/7NvT/yvyG3O75d1dq8t7COlUpOQAAtumHA7oJeISEVE
+    JBcgwAUABLtvcrYgERQYglQYAIAFGAOgDJgCIAGuYCAACAwKgCZgGYBqCQCIwFoCKMDhAvTAsQFMwRIJaMLYEAjSgkQky2kZBMMzB+TBjwOswB
+    cAKBwAqYCmAumAhgHJgGYBCAQAMs2imoGWzMAGABAUAAN4wNMddc/NqZgBADggC/kLQuSKSsBYDASh/mm5sDov4OQTBoT6HzsDgf4agcDpjUcZ
+    WOCfE0JY6Y2eycVB/hqBwOler4ScVCLE0JY6Y2eROKg/w1A4GhPqtqORCEWIQOB0xs7UciEKcTQljpjZ2w5FApx6C4OLHHbEMUC7L/40jE/18c
+    ZjwfX3gBCGRM/jtiGKBvJwdEz+O2GgdC7HoLhMxzsBoIQ3kEMiZ/OwHIhDWTg6Jn87AciglNBCIr+dSFsOhtJwZEz+ykNA6IJoIRFf2ThyHRBO
+    RQUvhSHIoIqGKDV5FYhigiqxkreRgQxDJnkT7eMCGKCaBT+isTisiY/8BgVisiR7tKBAEMS4CkxXwFzFoDgIicDAdA2C4CpgFgwGBGB9//5jHg
+    smNsKIYwgKBkch5iMBswGQfjA7BWMAQDn//Zl9FyGWIdkeDvDBwzlsmDCIUYH4PRgegPmCQBr//5+8mn9HgeHlJrU4m8EgbTXJlJMmVAACRmYU
+    GYQICUK////mWSuaQNBodBmLSOZcKRlsxmER2Y8IRgILn/40jElVrzekSpnuAAfgsAUEAlWBNsuazT/////Mfk0CjExMNjFI9GRWYWFxhsYkAl
+    MFCYweJ2jpUt49a0Xsj7SYRX//////8QB8wAIDAofCgbCgcAoXBAXFAsFwiBAmSBIVBrgybr6yG1EZ2mlM7Kv///////wAESEIEoHAANGQYSAM
+    wACxGCEGTAAJEIGSNMAAULgKZnZVVpYluliW6WJdpf////////8tyYIBoBBBd0wQCQCBi7JggDmAQEX5MEAMwGAEITBABAwGIgCBgiDgVEsqsS
+    yqxKtVgKtVgKmqwFTXZMQU1FMy4xMDCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr/40jEAAAAA0
+    gBwAAATEFNRTMuMTAwqqqqqqqqqqqqqqpMQU1FMy4xMDCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+    qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+    qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+    qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=
+"
+
+priv const PLENTY: u64 = 1_000_000
+
+test "rare features decode like in mpg123" {
+    for c in [mixed_and_intensity(), mpeg_2_mono(), mpeg_25_sides()] {
+        let a = decode_mp3(bytes_of(c.file)?, PLENTY)?
+        assert a.sample_rate == c.rate && a.stereo == c.stereo && a.damaged == 0
+        assert a.samples.len() == c.length
+        let step = c.length / 24 + 1
+        for i in 0..c.want.len() { assert (a.samples[5 + step * i] - c.want[i]).abs() < 1.0e-5 }
+    }
+}
+
+test "a tone keeps its length, its place and its level" {
+    let a = decode_mp3(bytes_of(TONE)?, PLENTY)?
+    assert a.sample_rate == 8000 && !a.stereo && a.damaged == 0
+    assert a.samples.len() == 2400
+    let off: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 200u64..2200 {
+        // LAME turns this file down to 95 % itself.
+        let want = 0.95 * 16000.0 / 32768.0 * std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 8000.0)
+        off += (a.samples[i].to_f64() - want) * (a.samples[i].to_f64() - want)
+        all += want * want
+    }
+    // 30 dB.
+    assert off < all / 1000.0
+}
+
+test "MP3 files are known by their content" {
+    assert is_mp3(bytes_of(TONE)?) && is_mp3(bytes_of(mpeg_25_sides().file)?)
+    for other in ["", "hello", "RIFF\0\0\0\0WAVEfmt "] { assert !is_mp3(std.bytes.of_str(other)) }
+    // One frame that nothing follows also turns up by chance.
+    let one = bytes_of(mpeg_2_mono().file)?[..180].to_vec()
+    one.push_bytes(b"and then something else entirely, which is no frame")
+    assert !is_mp3(one)
+    assert (try decode_mp3([], PLENTY)) is .Err(.NoAudio)
+    assert (try decode_mp3(b"ID3", PLENTY)) is .Err(.NoAudio)
+    assert (try decode_mp3(b"ID3\x04\x00\x00\x7f\x7f\x7f\x7f", PLENTY)) is .Err(.NoAudio)
+}
+
+test "no more samples than allowed" {
+    let c = mpeg_2_mono()
+    assert (try decode_mp3(bytes_of(c.file)?, c.length)).is_ok()
+    assert (try decode_mp3(bytes_of(c.file)?, c.length - 1)) is .Err(.TooLong)
+}
+
+test "a damaged frame is silent and the rest stays in time" {
+    let c = mpeg_2_mono()
+    let data = bytes_of(c.file)?
+    // The second frame wants more pairs than there are lines.
+    let size = data.len() / 4
+    data[size + 4 + 1 + 1] = 0xff
+    data[size + 4 + 1 + 2] = 0xff
+    data[size + 4 + 1 + 3] = 0xff
+    let a = decode_mp3(data, PLENTY)?
+    assert a.samples.len() == c.length && a.damaged == 1
+    for v in a.samples[576..1152] { assert v == 0.0 }
+}
+
+/// Whether what comes out is sound: finite, not absurdly loud, and no more than the frames there is room for.
+priv fn is_sane(data: [u8]) -> bool {
+    match (try decode_mp3(data, PLENTY)) {
+        .Err(_) => true
+        .Ok(a) => {
+            for v in a.samples { if !(v.abs() <= ABSURD) { return false } }
+            a.samples.len() <= (data.len() / 13 + 1) * 2304
+        }
+    }
+}
+
+test "files cut anywhere do no harm" {
+    for text in [mixed_and_intensity().file, mpeg_2_mono().file, TONE.clone()] {
+        let data = bytes_of(text)?
+        for i in 0..data.len() / 7 { assert is_sane(data[..7 * i]) && is_sane(data[7 * i..]) }
+    }
+}
+
+test "broken files do no harm" {
+    let seeds = [bytes_of(mixed_and_intensity().file)?, bytes_of(mpeg_2_mono().file)?, bytes_of(mpeg_25_sides().file)?, bytes_of(TONE)?]
+    verify.property(seed: 5, trials: 300) { mut t =>
+        let data = seeds[t.uint_span(0, 3)].clone()
+        for _ in 0..t.uint_span(1, 30) { data[t.uint_span(0, data.len() - 1)] = t.uint_span(0, 255).to_u8() }
+        is_sane(data)
+    }
+}
+
+test "headers that follow each other closely do no harm" {
+    // A free bit rate, and as little room as a frame can have.
+    for step in 4u64..60 {
+        let data: Vec<u8> = []
+        for _ in 0u64..50 {
+            data.push_bytes(b"\xff\xfb\x00\x00")
+            for _ in 4..step { data.push(0) }
+        }
+        assert is_sane(data)
+    }
+}
