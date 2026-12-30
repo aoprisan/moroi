@@ -61,8 +61,10 @@ priv const WEAK_SIDE_DB: f64 = 12.0
 priv const UNLIKE_DB: f64 = -5.0
 /// Below this difference both channels are one recording with noise.
 priv const ALIKE_DB: f64 = -20.0
-/// Below this one they are copies, and a mean gains nothing.
-priv const COPY_DB: f64 = -60.0
+/// The difference between the channels where they hold little but noise, against what they share there. Noise of their own
+/// gives 0, and a mean then loses 3 dB of it. Below this it loses less than 1 dB, as when a mono machine played
+/// into both channels: they are copies, hiss and all.
+priv const OWN_NOISE_DB: f64 = -6.0
 
 /// The spectra of both channels, summed over the recording.
 priv struct CrossSpectrum { size: u64, left: Vec<f64>, right: Vec<f64>, re: Vec<f64>, im: Vec<f64>, count: u64 }
@@ -108,11 +110,56 @@ pub fn compare_sides(left: [f32], right: [f32], rate: SampleRate) -> Option<Like
     .Some(Likeness { delay: best, flipped: same < 0.0, balance_db: power_db(b / a), difference_db: power_db((1.0 - alike) / (1.0 + alike)) })
 }
 
-/// Whether both channels of an interleaved recording hold the same music with noise of their own, so that `Sides.Mono` would help.
+/// Whether both channels of an interleaved recording hold the same music with noise of their own, so that `Sides.Mono`
+/// would lose some of it.
 pub fn seems_mono(x: [f32], sample_rate: u32) -> bool {
     let rate = SampleRate.check(sample_rate) ?? { return false }
-    let l = compare_sides(take_side(x, 0), take_side(x, 1), rate) ?? { return false }
-    l.difference_db <= ALIKE_DB && l.difference_db > COPY_DB && l.balance_db.abs() < WEAK_SIDE_DB
+    let (left, right) = (take_side(x, 0), take_side(x, 1))
+    let l = compare_sides(left, right, rate) ?? { return false }
+    if l.difference_db > ALIKE_DB || l.balance_db.abs() >= WEAK_SIDE_DB { return false }
+    let m = plan_merge(left, right, rate, .Mono) ?? { return false }
+    noise_apart_db(left, right, m, rate) > OWN_NOISE_DB
+}
+
+/// What the channels don't share against what they do, once in step, in the tenth of the recording with the least treble.
+priv fn noise_apart_db(left: [f32], right: [f32], m: Merge, rate: SampleRate) -> f64 {
+    let r: u32 = rate
+    let n = denoise_size(rate)
+    let (a, b) = matched_sides(left, right, m)
+    let bin = r.to_f64() / n.to_f64()
+    let from = std.f64.ceil(4_000.0 / bin).to_u64()
+    let to = std.f64.floor(std.f64.min(12_000.0, 0.45 * r.to_f64()) / bin).to_u64()
+    if to <= from || a.len() < n { return SILENCE_DB }
+    let win = audio.hann_window(n)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let shared: Vec<f64> = []
+    let apart: Vec<f64> = []
+    for f in 0..a.len() / n {
+        // The sum and the difference go through one transform, as the parts of a complex signal.
+        for i in 0..n {
+            let (l, r) = (a[f * n + i], b[f * n + i])
+            re[i] = (l + r) * win[i]
+            im[i] = (l - r) * win[i]
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        let sum: f64 = 0.0
+        let diff: f64 = 0.0
+        for k in from..to {
+            let (p, q, u, v) = (re[k].to_f64(), im[k].to_f64(), re[n - k].to_f64(), im[n - k].to_f64())
+            sum += (p + u) * (p + u) + (q - v) * (q - v)
+            diff += (q + v) * (q + v) + (u - p) * (u - p)
+        }
+        // Digital silence says nothing about the noise.
+        if sum + diff > 1.0e-12 * n.to_f64() { shared.push(sum); apart.push(diff) }
+    }
+    if shared.len() == 0 { return SILENCE_DB }
+    let scratch = shared.clone()
+    let limit = select_kth(mut scratch, shared.len() / 10)
+    let sum: f64 = 0.0
+    let diff: f64 = 0.0
+    for i in 0..shared.len() { if shared[i] <= limit { sum += shared[i]; diff += apart[i] } }
+    if sum > 0.0 && diff > 0.0 { power_db(diff / sum) } else { SILENCE_DB }
 }
 
 /// How to make one channel of `left` and `right`. `.None` to leave both.

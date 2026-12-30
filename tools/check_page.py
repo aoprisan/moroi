@@ -241,10 +241,14 @@ def splits(page, data, fixtures):
             params = f.getparams()
             parts.append(f.readframes(f.getnframes()))
     noise = random.Random(1)
-    gap = array.array("h", (round(noise.gauss(0, 60)) for _ in range(2 * 2 * params.framerate))).tobytes()
+    gap = bytes(2 * 2 * 2 * params.framerate)
+    whole = array.array("h", gap + parts[0] + gap + parts[1] + gap)
+    # Noise throughout, different in each channel, as on a tape.
+    for i, v in enumerate(whole):
+        whole[i] = max(-32768, min(32767, v + round(noise.gauss(0, 60))))
     with wave.open(str(side), "wb") as f:
         f.setparams(params)
-        f.writeframes(gap + parts[0] + gap + parts[1] + gap)
+        f.writeframes(whole.tobytes())
     page.goto(URL)
     page.set_input_files("#recording", side)
     page.check("input[value=tape]")

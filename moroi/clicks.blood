@@ -13,7 +13,12 @@
 /// front of a loud horn. Those return every pitch period with the same sign and much the same
 /// size, and damage does not, so an impulse in such a chain is left alone.
 ///
-/// Known limit: when a recording is almost free of noise (about -90 dBFS), an abrupt corner in a
+/// The stick on a drum makes an impulse too, and what tells it from damage is what follows: a click changes nothing about
+/// the music after it, while a drum hit starts something. So an impulse is left alone when the music is louder after it
+/// than before and the impulse hardly stands out above that.
+///
+/// Known limits: a click right on a drum hit stays. Some hits still pass for clicks, about a third of what did without
+/// this rule. When a recording is almost free of noise (about -90 dBFS), an abrupt corner in a
 /// note's attack can exceed the threshold. Any real disc or tape has enough noise to hide it.
 namespace moroi
 
@@ -39,6 +44,14 @@ priv const MAX_CLICK_HZ: u64 = 200
 priv const COPIES: u64 = 4
 /// A copy must stand this far out by itself, or noise would do for a copy of weak crackle.
 priv const COPY_SIGMAS: f64 = 4.0
+
+/// The music gets this much louder where a drum hit starts, in dB. Next to damage it moves less than this nine times in ten.
+priv const HIT_RISE_DB: f64 = 2.0
+/// A click stands out above what follows by at least this much, in dB, and as much more as the music got louder.
+priv const HIT_TOWER_DB: f64 = 12.0
+/// Weaker impulses hardly stand out above anything, so this can't be asked of them. It needn't be: repairing one that was
+/// music barely changes the sound.
+priv const HIT_SIGMAS: f64 = 6.0
 
 @derive(Copy)
 priv struct Layout {
@@ -74,6 +87,7 @@ pub fn detect_clicks(x: [f32], rate: SampleRate, threshold: Threshold) -> Vec<Cl
         models.append_copy(a)
     }
     let found = find_runs(score, ahead, g, k)
+    let bridged: Vec<f32> = []
     for pass in 0..2 {
         if found.len() == 0 { return found }
         let known = if pass == 0 { dominant(found, g, frames) } else { found.clone() }
@@ -96,8 +110,34 @@ pub fn detect_clicks(x: [f32], rate: SampleRate, threshold: Threshold) -> Vec<Cl
             for i in 0..g.order { models[f * g.order + i] = a[i] }
         }
         found = find_runs(score, ahead, g, k)
+        bridged = move clean
     }
-    found
+    let out: Vec<Click> = Vec.with_capacity(found.len())
+    for c in found { if c.strength < HIT_SIGMAS || !starts_something(x, bridged, g, c) { out.push(c) } }
+    out
+}
+
+/// Whether the impulse `k` in `x` is the attack of a hit. `clean` is `x` without the other suspects, so that a click
+/// near this one is not taken for what it started.
+priv fn starts_something(x: [f32], clean: [f32], g: Layout, k: Click) -> bool {
+    let ms = std.num.max(g.max_len / 5, 1)
+    let end = k.start + k.len
+    if k.start < 16 * ms || end + 17 * ms > g.n { return false }
+    // Over 15 ms, and right around the impulse: a note that starts a little earlier or later is no reason to keep damage.
+    let rise = rise_between(clean[k.start - 15 * ms..k.start - 3], clean[end + ms..end + 16 * ms])
+    if rise <= HIT_RISE_DB || rise_between(clean[k.start - 4 * ms..k.start - 3], clean[end + ms / 2..end + 4 * ms]) <= HIT_RISE_DB { return false }
+    let own = steepest(x, k.start - 2, end + 2)
+    let next = steepest(clean, end + ms / 2, end + ms / 2 + 10 * ms)
+    20.0 * std.f64.log10((own + 1.0e-9) / (next + 1.0e-9)) - rise < HIT_TOWER_DB
+}
+
+priv fn rise_between(before: [f32], after: [f32]) -> f64 { power_db(sum_power(after) + 1.0e-12) - power_db(sum_power(before) + 1.0e-12) }
+
+/// The largest second difference in `[from, to)`, which looks at the treble, where impulses are.
+priv fn steepest(x: [f32], from: u64, to: u64) -> f64 {
+    let most: f64 = 0.0
+    for i in from + 1..to - 1 { most = std.f64.max(most, (x[i - 1].to_f64() - 2.0 * x[i].to_f64() + x[i + 1].to_f64()).abs()) }
+    most
 }
 
 /// The runs at least a third as strong as the strongest one within a frame of them. A big click

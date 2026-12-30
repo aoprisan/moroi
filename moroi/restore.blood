@@ -60,9 +60,13 @@ pub fn Settings.shellac() -> Settings {
     Settings { decrackle: .Some(DECRACKLE), ..Settings.vinyl() }
 }
 
-/// Tape: only clear clicks, since tape has few, and dropouts.
+/// Tape has few clicks, and those are hard ones, from switches and splices. Much below this, what looks like one is nearly
+/// always a drum.
+pub const TAPE_CLICKS: Threshold = Threshold(20.0)
+
+/// Tape: only clear clicks, and dropouts.
 pub fn Settings.tape() -> Settings {
-    Settings { declick: .Some(CLICK_SIGMAS), dropouts: true, ..Settings.vinyl() }
+    Settings { declick: .Some(TAPE_CLICKS), dropouts: true, ..Settings.vinyl() }
 }
 
 /// Finds a preset by name: `vinyl`, `shellac` or `tape`.
