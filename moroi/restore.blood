@@ -1,5 +1,8 @@
-/// The repair chain: rebuild clipped peaks, undo a wrong curve, declick, decrackle, fill dropouts, dehum, remove rumble, denoise,
+/// The repair chain: rebuild clipped peaks, undo a wrong curve, declick, decrackle, fill dropouts, make it mono, dehum, remove rumble, denoise,
 /// even out the speed, change it, apply the right curve.
+///
+/// Two channels become one after the repairs that treat each by itself or compare them: a click is on one side only and has
+/// the other side's music around it.
 ///
 /// Clipping happened last, in the recorder, so it goes first. Clicks go before everything that would smear them. Dropouts come
 /// before hiss is reduced, which would take what is left there for noise. Hum and hiss go before the speed correction,
@@ -36,6 +39,8 @@ pub struct Settings {
     pub reference: Option<ReferenceHz> = .None
     /// Play all of it faster or slower, for a machine that ran at the wrong speed. The result gets shorter or longer.
     pub speed: Option<Speed> = .None
+    /// Make one channel of two, for a recording that was mono. It stays a stereo file with the same in both channels.
+    pub sides: Sides = .Both
 }
 
 /// A stretch of a recording, in seconds from its start.
@@ -125,6 +130,8 @@ pub struct Restored {
     pub wow_percent: Option<f64>
     /// Level change applied to keep the true peak where it was, 0 or negative.
     pub gain_db: f64
+    /// How two channels became one.
+    pub merged: Option<Merge> = .None
 }
 
 /// Repairs may move the true peak up by this much, in dB, before the level is lowered.
@@ -188,6 +195,10 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
         dropouts = refill(mut sides, rate)
     }
 
+    let stereo = sides.len() == 2
+    let merged: Option<Merge> = if stereo { plan_merge(sides[0], sides[1], rate, s.sides) } else { .None }
+    if merged is .Some(m) { sides = [merge_sides(sides[0], sides[1], m)] }
+
     on_stage(.Listening)
     // The reference may be the very hum that goes next, so follow it now. Both channels were on
     // one tape or disc and share a mains supply, so the better channel decides for both.
@@ -220,11 +231,11 @@ priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: 
     }
 
     on_stage(.Finishing)
-    let mono = sides.len() == 1
-    let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[1]) }
+    let mono = !stereo
+    let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[sides.len() - 1]) }
     let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))
     let wow_percent: Option<f64> = if map is .Some(m) { .Some(m.peak_percent) } else { .None }
-    Restored { samples: move out, peaks, clicks, crackles, dropouts, hum_hz: hum_number(hum), denoised, hiss_guessed, wow_percent, gain_db }
+    Restored { samples: move out, peaks, clicks, crackles, dropouts, hum_hz: hum_number(hum), denoised, hiss_guessed, wow_percent, gain_db, merged }
 }
 
 priv fn respeed(mut sides: Vec<Vec<f32>>, by: Speed) {
@@ -246,7 +257,10 @@ priv fn refill(mut sides: Vec<Vec<f32>>, rate: SampleRate) -> u64 {
 /// they don't show, and neither does DC. Filled dropouts don't either, because that is music which was put back. A changed speed is no repair
 /// either: this is as long as `output`. It says nothing about a recording whose speed was evened out, because the two no longer
 /// line up.
-pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64) -> Vec<f32> fails { Error } {
+///
+/// With `merged`, how two channels became one, each channel shows what it had and the result doesn't. That is noise if
+/// the recording was mono, and music if it wasn't.
+pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64, merged: Option<Merge> = .None) -> Vec<f32> fails { Error } {
     let rate = check_samples(input, sample_rate)?
     if stereo && input.len() % 2 != 0 { fail .OddLength }
     let channels: u64 = if stereo { 2 } else { 1 }
@@ -258,6 +272,10 @@ pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: S
     if s.dropouts && stereo { let _ = refill(mut sides, rate) }
     // The curves and the change of speed are linear, so what they did to the music cancels out.
     if s.undo_riaa { for c in 0..step { sides[c] = equalize(sides[c], rate, RIAA, .Recording) } }
+    if merged is .Some(m) && stereo {
+        let (a, b) = matched_sides(sides[0], sides[1], m)
+        sides = [move a, move b]
+    }
     if s.speed is .Some(by) { respeed(mut sides, by) }
     for c in 0..step {
         if s.curve is .Some(curve) { sides[c] = equalize(sides[c], rate, curve, .Playback) }

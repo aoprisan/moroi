@@ -20,6 +20,8 @@ pub struct Outcome {
     pub pieces: Option<u64> = .None
     /// The size of `tracks.zip`, which holds all tracks. 0 when there are none, or too much for one.
     pub zip: u64 = 0
+    /// Whether both channels of the result still hold the same music, each with noise of its own.
+    pub mono: bool = false
 }
 
 /// One track of the result, saved as `track-1` and so on.
@@ -182,7 +184,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     let summary = moroi_cli.repairs_text(repairs, settings)
     summary.push(moroi_cli.rise_text(rise))
     if by_ffmpeg { summary.push("; read with ffmpeg") }
-    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise, pieces, zip }
+    let outcome = Outcome { before: first, after: second, repairs, summary, shape: .Some(shape_of(before, repaired)), tracks, rise, pieces, zip, mono: moroi_cli.sounds_mono(repaired) }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 

@@ -1,0 +1,130 @@
+namespace moroi
+
+/// A mono recording as two channels: noise of its own in each, and the right one `late` frames late and `gain` times as loud.
+priv fn fx_mono(late: f64, gain: f64, hiss: f64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let n: u64 = 6 * 48_000
+    let clean = fx_music(n, 5)
+    let l = clean.clone()
+    let r = earlier(clean, -late)
+    let (a, b) = (fx_white(n, hiss, 11), fx_white(n, hiss, 12))
+    for i in 0..n {
+        l[i] += a[i]
+        r[i] = (gain * (r[i] + b[i]).to_f64()).to_f32()
+    }
+    (move clean, move l, move r)
+}
+
+/// RMS of what differs, in dB, away from the ends.
+priv fn fx_off(a: [f32], b: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    for i in 1_000..a.len() - 1_000 {
+        let d = a[i].to_f64() - b[i].to_f64()
+        sum += d * d
+    }
+    power_db(sum / (a.len() - 2_000).to_f64())
+}
+
+test "the delay, the balance and the polarity of two channels are found" {
+    for (late, gain) in [(0.0f64, 1.0f64), (7.3, 1.0), (-0.4, 0.7), (24.6, -1.0), (-31.25, 1.5)] {
+        let (_, l, r) = fx_mono(late, gain, 0.003)
+        let .Some(found) = compare_sides(l, r, FS_OK) else { assert false; return }
+        assert std.f64.abs(found.delay - late) < 0.05
+        assert found.flipped == (gain < 0.0)
+        assert std.f64.abs(found.balance_db - 20.0 * std.f64.log10(gain.abs())) < 0.3
+        assert found.difference_db < -20.0
+    }
+}
+
+test "a mean keeps the music and loses 3 dB of noise" {
+    for (late, gain) in [(0.0f64, 1.0f64), (12.4, 0.8), (-5.5, -1.0)] {
+        let (clean, l, r) = fx_mono(late, gain, 0.003)
+        let m = plan_merge(l, r, FS_OK, .Mono) ?? { assert false; return }
+        let out = merge_sides(l, r, m)
+        for v in mut out { v = (v.to_f64() / m.left).to_f32() }
+        let won = fx_off(clean, l) - fx_off(clean, out)
+        let _ = dbg("late $late, gain $gain: noise ${won} dB lower")
+        assert won > 2.8 && won < 3.2
+    }
+}
+
+test "without putting them in step the treble would go" {
+    let (clean, l, r) = fx_mono(12.4, 1.0, 0.0)
+    let plain = merge_sides(l, r, Merge { left: 1.0, right: 1.0, delay: 0.0 })
+    let m = plan_merge(l, r, FS_OK, .Mono) ?? { assert false; return }
+    assert fx_off(clean, merge_sides(l, r, m)) < fx_off(clean, plain) - 30.0
+}
+
+test "a side that holds nothing is left out" {
+    let (_, l, _) = fx_mono(0.0, 1.0, 0.003)
+    let faint = fx_white(l.len(), 0.0005, 3)
+    assert plan_merge(l, faint, FS_OK, .Mono) == .Some(Merge { left: 1.0, right: 0.0, delay: 0.0 })
+    assert plan_merge(faint, l, FS_OK, .Mono) == .Some(Merge { left: 0.0, right: 1.0, delay: 0.0 })
+    assert merge_sides(l, faint, Merge { left: 1.0, right: 0.0, delay: 0.0 }) == l
+    let none: Vec<f32> = Vec.filled(l.len(), 0.0f32)
+    assert plan_merge(none, none, FS_OK, .Mono) == .Some(Merge { left: 1.0, right: 1.0, delay: 0.0 })
+}
+
+test "stereo is not taken for mono, and neither are copies" {
+    let (_, l, r) = fx_mono(3.0, 1.0, 0.003)
+    assert seems_mono(interleave(l, r), FS)
+    assert !seems_mono(interleave(l, l), FS)
+    let other = fx_music(l.len(), 77)
+    assert !seems_mono(interleave(l, other), FS)
+    // One instrument to the left and one to the right of the middle.
+    let (a, b): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..l.len() { a.push(0.6 * l[i] + 0.4 * other[i]); b.push(0.4 * l[i] + 0.6 * other[i]) }
+    assert !seems_mono(interleave(a, b), FS)
+    assert !seems_mono([], FS) && !seems_mono([0.1f32, 0.2], FS) && !seems_mono(interleave(l, r), 0)
+}
+
+test "restoring to mono gives one signal in both channels, and shows what the sides had apart" {
+    let (_, l, r) = fx_mono(6.2, 0.9, 0.003)
+    l[100_000] = 0.8
+    r[200_000] = -0.8
+    let x = interleave(l, r)
+    let s = Settings { sides: .Mono, ..Settings.vinyl() }
+    let out = restore(audio.Buffer { sample_rate: FS, samples: x.clone() }, s)?
+    assert out.clicks >= 2 && out.samples.len() == x.len()
+    for i in 0..l.len() { assert out.samples[2 * i] == out.samples[2 * i + 1] }
+    assert out.merged is .Some(m) && std.f64.abs(m.delay - 6.2) < 0.05
+    let gone = removed(x, out.samples, true, FS, s, out.gain_db, out.merged)?
+    // Each click is on its own side, and there is noise but no music.
+    assert gone[200_000].abs() > 0.5 && gone[200_001].abs() < 0.1
+    assert gone[2 * 199_994 + 1].abs() + gone[2 * 199_993 + 1].abs() > 0.5 && gone[2 * 199_994].abs() < 0.1
+    let rest = take_side(gone, 0)[120_000..180_000].to_vec()
+    assert power_db(sum_power(rest)) < -50.0
+
+    // Of a stereo recording it shows the music that the mean lost.
+    let wide = interleave(l, fx_music(l.len(), 77))
+    let narrow = restore(audio.Buffer { sample_rate: FS, samples: wide.clone() }, s)?
+    let lost = removed(wide, narrow.samples, true, FS, s, narrow.gain_db, narrow.merged)?
+    assert power_db(sum_power(take_side(lost, 0)[120_000..180_000])) > -30.0
+}
+
+test "one side alone, and a mono file, are left as they are" {
+    let (_, l, r) = fx_mono(0.0, 1.0, 0.003)
+    let one = restore(audio.Buffer { sample_rate: FS, samples: interleave(l, r) }, Settings { sides: .Right, ..Settings.vinyl() })?
+    let alone = restore_mono(r, FS, Settings.vinyl())?
+    assert fx_off(take_side(one.samples, 0), alone.samples) < -90.0
+    let same = restore_mono(r, FS, Settings { sides: .Mono, ..Settings.vinyl() })?
+    assert same.merged is .None && same.samples == alone.samples
+}
+
+test "any two channels become one without a trap" {
+    verify.property(seed: 5, trials: 60) { mut t =>
+        let n = t.uint_span(1, 12_000)
+        let loud = t.uint_span(0, 4).to_f64() / 4.0
+        let x: Vec<f32> = []
+        for _ in 0..n {
+            x.push((t.uint_span(0, 2_000).to_f64() / 1_000.0 - 1.0).to_f32())
+            x.push((loud * (t.uint_span(0, 2_000).to_f64() / 1_000.0 - 1.0)).to_f32())
+        }
+        let how: Sides = if t.uint_span(0, 1) == 0 { .Mono } else { .Left }
+        let s = Settings { sides: how, ..Settings.vinyl() }
+        let r = restore(audio.Buffer { sample_rate: 44_100, samples: x.clone() }, s)?
+        let gone = removed(x, r.samples, true, 44_100, s, r.gain_db, r.merged)?
+        for v in r.samples { if !std.f32.is_finite(v) { return false } }
+        for v in gone { if !std.f32.is_finite(v) { return false } }
+        r.samples.len() == x.len() && gone.len() == x.len()
+    }
+}

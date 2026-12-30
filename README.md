@@ -134,23 +134,29 @@ In this order:
    crease lifted the tape off the head. The other channel shows what is missing. The weak one is turned up by as much
    as that explains, more in the treble than in the bass, so it keeps its own music, and its hiss comes up with it.
    A dip in both channels looks like a short pause in the music, so it stays. `--keep-dropouts` leaves them all alone.
-6. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
-7. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
-8. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. It learns
+6. `--channels mono` makes one channel of two, for 78s, early LPs and mono tapes that were recorded in stereo. Each
+   channel has the same music with noise of its own, so the mean loses up to 3 dB of that noise. First the right
+   channel is put in step with the left (up to 1 ms, as a tilted tape head needs), made equally loud, and turned over
+   if it is upside down. A channel that is more than 12 dB weaker is left out. `--channels left` or `right` takes
+   that one alone, which is better when one side of the groove is much more worn. The result has the same in both
+   channels. “Removed” then shows what each channel had apart: noise, or music if the recording was stereo after all.
+7. **Dehum** measures the hum's real frequency and notches each harmonic it finds, 1 Hz wide.
+8. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
+9. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. It learns
    the hiss from a moment where the music pauses, a third of a second is enough, and from the quietest tenth of
    each frequency. If the music never pauses, `moroi` says that it guesses. A guess runs high and can take more
    from cymbals and guitars than from the hiss, so listen to what was removed. `--noise-sample FROM-TO` points
    at a stretch without music by hand.
-9. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
+10. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
    made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
    pilot tone works far better than 50 Hz hum, which can only follow slow wow.
-10. `--speed` makes all of it faster or slower, and the pitch higher or lower with it, for a machine that ran at the wrong
+11. `--speed` makes all of it faster or slower, and the pitch higher or lower with it, for a machine that ran at the wrong
     speed. It takes a percentage (`--speed -1.5`), or what something is and what it should be: `33:45` for a 45 that was
     recorded at 33, `446:440` for an A that sounds at 446 Hz. It goes from −60 to +150 percent. Hum is looked for before that,
     where the mains put it. In the players, “Before” has the new speed too.
-11. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
-12. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
+12. `--curve NAME` applies a playback curve. Leave it out if the transfer already has one.
+13. `--volume full` raises everything equally until the highest peak is just below the maximum (−1 dBTP).
     `--volume 14` aims for −14 LUFS, about what streaming services play at, and holds back peaks that
     would not fit, by 6 dB at most; it may stay below the target then. Neither makes a recording quieter.
     Hiss and leftover clicks get louder too, so repair those first. Tracks of a side are raised by the same
@@ -167,11 +173,11 @@ On the page, and with `clicks` in a server order, the repair of clicks and crack
 levels), strong (0.75 times) or off. Strong finds more, but also takes more of the music, mostly from brass.
 
 After a restoration, `moroi` suggests what else would help: turning down hiss that is less than 45 dB below the
-loudness, splitting a side with several tracks and, on the page and in the terminal program, rebuilding peaks. The
+loudness, making a recording mono when both channels hold the same music, splitting a side with several tracks and, on the page and in the terminal program, rebuilding peaks. The
 page has a button for each and the terminal program a key. Both restore the recording again, with everything else as
 it was, and keep the first result.
 
-Rebuilding peaks, denoising, speed correction and more volume are off in every preset. The level is lowered only when a repair would raise the
+Rebuilding peaks, making it mono, denoising, speed correction and more volume are off in every preset. The level is lowered only when a repair would raise the
 true peak by more than 0.1 dB. Output is 24 bit with dither, readable only by you, and `restore` refuses
 to write over its input.
 

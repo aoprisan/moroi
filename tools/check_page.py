@@ -249,8 +249,8 @@ def splits(page, data, fixtures):
     page.set_input_files("#recording", side)
     page.check("input[value=tape]")
     page.get_by_role("button", name="Restore", exact=True).click()
-    # Nobody asked for either, so the page suggests both, one after the other.
-    for label, left in (("Turn down the hiss", 1), ("Split it into tracks", 0)):
+    # Nobody asked for these, so the page suggests all of them, one after the other.
+    for label, left in (("Turn down the hiss", 2), ("Make it mono", 1), ("Split it into tracks", 0)):
         expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
         expect(page.locator(".advice")).to_have_count(left + 1)
         before = page.url
@@ -258,7 +258,8 @@ def splits(page, data, fixtures):
         page.wait_for_url(lambda url: url != before)
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
     expect(page.locator(".advice")).to_have_count(0)
-    expect(page.locator("#summary")).to_contain_text("Settings: tape, clicks normal, hiss 12 dB")
+    expect(page.locator("#summary")).to_contain_text("Settings: tape, clicks normal, hiss 12 dB, channels mono")
+    expect(page.locator("#summary")).to_contain_text("made it mono")
     rows = page.locator("#tracks tbody tr")
     expect(rows).to_have_count(2)
     with page.expect_download() as file:

@@ -121,7 +121,7 @@ priv fn keys(mut v: tui.View<Msg>, all: Vec<(u32, str, str)>) {
     }
 }
 
-priv const LABELS: [str; 14] = ["Recording", "It is", "Clicks", "Hiss", "Volume", "Loud peaks", "Dropouts", "Tracks", "Save as", "Playback curve", "Steady tone", "Speed", "RIAA", ""]
+priv const LABELS: [str; 15] = ["Recording", "It is", "Clicks", "Hiss", "Volume", "Loud peaks", "Dropouts", "Tracks", "Save as", "Channels", "Playback curve", "Steady tone", "Speed", "RIAA", ""]
 
 /// What the current line is about.
 priv fn about(s: State) -> str {
@@ -140,6 +140,7 @@ priv fn about(s: State) -> str {
         n if n == FORMAT => "Both keep everything. FLAC files are smaller."
         n if n == CURVE => "Only for transfers made without one, such as with a flat preamplifier."
         n if n == TONE => "In Hz. A tone that should be steady, such as mains hum, corrects wow and flutter. Leave it empty if there is none."
+        n if n == CHANNELS => "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has."
         n if n == SPEED => "Changes the pitch too. −1.5 is 1.5 percent slower, 33:45 is for a 45 recorded at 33, and 446:440 is for an A that sounds at 446 Hz. Leave it empty if it is right."
         n if n == UNDO => "First undo a RIAA curve that should not have been used."
         _ => if s.again == "" && s.path == "" { "Choose a recording first." } else { "" }
@@ -359,7 +360,7 @@ priv fn summary(mut v: tui.View<Msg>, s: State, o: moroi_jobs.Outcome) {
     if louder != "" { v.text(louder, wrap: true, width: .Fill, foreground: v.theme().quiet.foreground) }
     let faster = moroi_jobs.speed_text(s.order)
     if faster != "" { v.text(faster, wrap: true, width: .Fill, foreground: v.theme().quiet.foreground) }
-    if s.job is .Some(j) && j.removed { v.text("Change between 1, 2 and 3 while it plays. If you hear music in “Removed”, the repair was too strong. Try a gentler one.", wrap: true, width: .Fill, foreground: v.theme().quiet.foreground) }
+    if s.job is .Some(j) && j.removed { v.text("Change between 1, 2 and 3 while it plays. ${moroi_jobs.removed_text(s.order)}", wrap: true, width: .Fill, foreground: v.theme().quiet.foreground) }
 }
 
 priv fn measured(mut v: tui.View<Msg>, s: State, o: moroi_jobs.Outcome) {

@@ -72,7 +72,7 @@ test "the form changes with keys and clicks, and sends what was chosen" {
 
 test "every choice of the page is in the form" {
     let s = State.new("")
-    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (FORMAT, 2), (CURVE, moroi_jobs.curve_names().len())] {
+    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (FORMAT, 2), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
         assert choices_at(s, line).len() == count
         s.line = line
         let first = value_at(s, line)

@@ -37,6 +37,8 @@ pub enum Command {
         volume: Option<str>,
         @cli.Command(help: "Change the speed, and the pitch with it: a percentage such as 1.5 or -1.5, or what it is and what it should be, such as 446:440 for a tone or 33:45 for a 45 recorded at 33", value_name: "PERCENT|IS:SHOULD")
         speed: Option<str>,
+        @cli.Command(help: "Make one channel of two, for recordings that were mono: mono puts both in step and takes their mean, which loses noise that only one of them has; left and right take that one alone", value_name: "mono|left|right")
+        channels: Option<str>,
     }
     /// Save each track of a record side as a file of its own
     Split {
@@ -106,7 +108,7 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed } => {
+        .Restore { input, output, preset, curve, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels } => {
             let settings = settings_of(preset, curve, undo_riaa)?
             settings.declip = declip
             if keep_dropouts { settings.dropouts = false }
@@ -114,6 +116,7 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             settings.noise_sample = span_of(noise_sample)?
             settings.reference = reference_of(reference)?
             settings.speed = speed_of(speed)?
+            settings.sides = sides_of(channels)?
             let how = volume_of(volume)?
             let container = container_of(output)?
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
@@ -124,7 +127,7 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             say("${repairs_text(did, settings)}${rise_text(rise)}\n")?
             let graded = grade_track(output, after)?
             say(change_text(grade_track(input, before)?, graded))?
-            say(advice(output, graded, settings, tracks_in(output, after, .None)?.len()))?
+            say(advice(output, graded, settings, tracks_in(output, after, .None)?.len(), sounds_mono(after)))?
         }
         .Split { input, folder, tracks, format } => split(input, folder, tracks, format)?
         .Curves => say(curves_text())?
@@ -248,6 +251,16 @@ pub fn speed_of(text: Option<str>) -> Option<moroi.Speed> fails { Fault } {
     .Some(moroi.Speed.check(by) ?? { fail bad })
 }
 
+/// What to make of the two channels.
+pub fn sides_of(text: Option<str>) -> moroi.Sides fails { Fault } {
+    let name = text ?? { return .Both }
+    if name == "" { return .Both }
+    moroi.Sides.named(name) ?? { fail Fault { msg: "the channels must be mono, left, right or both" } }
+}
+
+/// Whether `t` is stereo, but holds the same in both channels apart from noise.
+pub fn sounds_mono(t: Track) -> bool { t.stereo && moroi.seems_mono(t.samples, t.sample_rate) }
+
 priv fn positive(text: str) -> Option<f64> {
     let v = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
     if v > 0.0 { .Some(v) } else { .None }
@@ -291,6 +304,8 @@ pub struct Repairs {
     pub wow_percent: Option<f64>
     /// Level change in dB, including what it took to fit full scale.
     pub gain_db: f64
+    /// How two channels became one.
+    pub merged: Option<moroi.Merge> = .None
 }
 
 /// Restores `t`, ready for `encode`. `path` only names it in errors, and `on_stage` follows along.
@@ -304,7 +319,7 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
         .Ok(r) => {
             let samples = r.samples.clone()
             let gain_db = r.gain_db + fit_scale(mut samples)
-            let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, dropouts: r.dropouts, hum_hz: r.hum_hz, denoised: r.denoised, hiss_guessed: r.hiss_guessed, wow_percent: r.wow_percent, gain_db }
+            let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, dropouts: r.dropouts, hum_hz: r.hum_hz, denoised: r.denoised, hiss_guessed: r.hiss_guessed, wow_percent: r.wow_percent, gain_db, merged: r.merged }
             (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, did)
         }
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
@@ -354,7 +369,7 @@ pub fn at_speed_of(s: moroi.Settings, t: Track) -> Track {
 /// What `restore_track` took out of `before`, ready for `encode`, for listening. `.None` when it evened out the speed.
 pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
     if r.wow_percent is .Some(_) { return .None }
-    let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db) catch { e => fail Fault { msg: e.message() } }
+    let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db, r.merged) catch { e => fail Fault { msg: e.message() } }
     let _ = fit_scale(mut samples)
     .Some(Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: move samples })
 }
@@ -372,10 +387,15 @@ pub fn repairs_text(r: Repairs, s: moroi.Settings) -> str {
         let k: f64 = by
         ", made it ${fixed(100.0 * std.f64.abs(k - 1.0), 2)}% ${if k > 1.0 { "faster" } else { "slower" }}"
     } else { "" }
+    let sides = if s.sides is .Both { "" } else if r.merged is .Some(m) {
+        if m.right == 0.0 { ", took the left channel" }
+        else if m.left == 0.0 { ", took the right channel" }
+        else { ", made it mono${if m.right < 0.0 { " (one channel was upside down)" } else { "" }}" }
+    } else { ", which was mono already" }
     let clicks = if s.declick is .None && s.decrackle is .None { "left clicks alone" } else { "repaired ${r.clicks} clicks and ${r.crackles} crackles" }
     let peaks = if !s.declip { "" } else if r.peaks == 0 { "found no clipped peaks, " } else { "rebuilt ${r.peaks} clipped peaks, " }
     let dropouts = if r.dropouts == 0 { "" } else if r.dropouts == 1 { ", filled 1 dropout" } else { ", filled ${r.dropouts} dropouts" }
-    "$peaks$clicks$dropouts, $hum$hiss$speed$faster, changed the level by ${fixed(r.gain_db, 1)} dB"
+    "$peaks$clicks$dropouts$sides, $hum$hiss$speed$faster, changed the level by ${fixed(r.gain_db, 1)} dB"
 }
 
 priv fn hum_text(r: moroi.Report) -> str {
@@ -411,9 +431,10 @@ priv fn pad_to(s: str, width: u64) -> str {
 }
 
 /// What else would help the result, given how many tracks it seems to hold.
-pub fn advice(output: str, after: moroi.Report, s: moroi.Settings, tracks: u64) -> str {
+pub fn advice(output: str, after: moroi.Report, s: moroi.Settings, tracks: u64, mono: bool) -> str {
     let out = ""
     if after.is_hissy() && s.denoise is .None { out.push("There is hiss behind the music: --denoise 12 turns it down.\n") }
+    if mono && s.sides is .Both { out.push("Both channels hold the same music: --channels mono makes one of them, with less noise.\n") }
     if tracks > 1 { out.push("This seems to hold $tracks tracks: moroi split \"$output\" FOLDER saves each.\n") }
     out
 }
