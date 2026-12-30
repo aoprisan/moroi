@@ -357,7 +357,7 @@ test "the strengths on the page reach the repair" {
     let _ = fx_go(mut m, "/")
     m.sending = false
     let html = fx_html(m)
-    assert html.contains("<option value=\"gentle\" selected") && html.contains("<option value=\"20\" selected")
+    assert html.contains("name=\"clicks\" value=\"gentle\" checked") && html.contains("name=\"denoise\" value=\"20\" checked")
     // Orders from before there was a choice.
     let old = std.json.decode<moroi_jobs.Order>("{\"name\":\"a\",\"size\":1,\"preset\":\"vinyl\",\"format\":\"wav\",\"undo_riaa\":false}")?
     assert fx_from(moroi_jobs.settings_for(old)?.declick, 6.0)
@@ -385,7 +385,7 @@ test "a finished recording can be restored again with other settings" {
         fx_tell(mut m, fx_ask(l, Msg.Look { id: first.clone() }))
         let html = fx_html(m)
         assert html.contains("Restore again") && !html.contains("type=\"file\"") && html.contains("href=\"/jobs/$first\"")
-        assert html.contains("<option value=\"7.5\" selected") && html.contains("<option value=\"strong\" selected")
+        assert html.contains("name=\"denoise\" value=\"7.5\" checked") && html.contains("name=\"clicks\" value=\"strong\" checked")
 
         fx_tell(mut m, Msg.Send, fx_form("", 0, [("denoise", "41")]))
         assert !m.sending && m.problem.contains("1 to 40")

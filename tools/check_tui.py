@@ -13,7 +13,7 @@ import tempfile
 import time
 import wave
 
-from terminal import BACKSPACE, CTRL_C, DOWN, ENTER, ESC, RIGHT, TAB, UP, Terminal
+from terminal import BACKSPACE, CTRL_C, DOWN, ENTER, ESC, RIGHT, TAB, Terminal
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAM = os.path.join(ROOT, "build", "moroi-tui")
@@ -63,13 +63,20 @@ def main():
         assert "worn side.wav" in t.text()
         ok("a recording is chosen from the list of files")
 
-        t.send(UP * 13)
+        t.click("Strong")
+        assert "● Strong" in t.text(), t.text()
+        t.click("−12 dB")
+        assert "● −12 dB" in t.text(), t.text()
+        t.click("WAV")
+        assert "● WAV" in t.text(), t.text()
+        t.click("Reset settings")
+        assert "● Normal" in t.text() and "● FLAC" in t.text(), t.text()
         t.send(RIGHT)
         assert "‹ Shellac ›" in t.text() and "dense crackle" in t.text(), t.text()
         t.send(DOWN * 6 + RIGHT)
         assert "‹ Split it at the silences ›" in t.text(), t.text()
-        t.click("[ ] Rebuild them")
-        assert "[x] Rebuild them" in t.text(), t.text()
+        t.click("●─  Rebuild them")
+        assert "─●  Rebuild them" in t.text(), t.text()
         t.click("     Restore", 6)
         t.wait("%")
         ok("the choices change with keys and clicks")
@@ -82,7 +89,7 @@ def main():
         assert "Clicks per minute" in t.text() and "Before" in t.text(), t.text()
         ok("the result shows the outline, the summary and what was measured")
 
-        t.send(" ")
+        t.click("Play")
         t.wait("▶", 20)
         t.send("", 1)
         t.send("1")
@@ -115,7 +122,7 @@ def main():
 
         t.send("o", 0.5)
         t.wait("Try other settings")
-        assert "worn side.wav" in t.text() and "[x] Rebuild them" in t.text(), t.text()
+        assert "worn side.wav" in t.text() and "─●  Rebuild them" in t.text(), t.text()
         t.send(DOWN + RIGHT)
         t.click("As it is")
         t.send("33:45", 0.5)

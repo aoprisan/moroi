@@ -1,10 +1,10 @@
 /// The screens. Every line says which key does what, and can be clicked too.
 namespace moroi_tui
 
-/// The colours of the page: blue, and coral for what was removed.
-priv const BLUE: u32 = 0x2340d9
+/// Teal marks the restored signal, coral marks removed peaks.
+priv const TEAL: u32 = 0x006962
 priv fn coral(v: tui.View<Msg>) -> ui.tokens.PackedColor { .hex(if v.theme().mode is .Light { 0xc8482a } else { 0xff9478 }) }
-priv fn bright(v: tui.View<Msg>) -> ui.tokens.PackedColor { .hex(if v.theme().mode is .Light { 0x2340d9 } else { 0x9fb0ff }) }
+priv fn bright(v: tui.View<Msg>) -> ui.tokens.PackedColor { .hex(if v.theme().mode is .Light { 0x006962 } else { 0x61dfc7 }) }
 
 pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     s.cols = v.width().to_u64()
@@ -12,9 +12,9 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     s.over_wave = false
     let th = v.theme()
     v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
-        v.row(width: .Fill, height: .fixed(1), background: .hex(BLUE), padding: .x(2), gap: 2) { mut v =>
-            v.text("moroi", foreground: .hex(0xffffff), bold: true)
-            v.text_untrusted(title(s), foreground: .hex(0xffffff), width: .Fill)
+        v.row(width: .Fill, height: .fixed(1), background: th.raised, padding: .x(2), gap: 2) { mut v =>
+            v.text(" ▂▅▇▃ moroi ", background: .hex(TEAL), foreground: .hex(0xffffff), bold: true)
+            v.text_untrusted(title(s), bold: true, foreground: th.text.foreground, width: .Fill)
         }
         v.col(width: .Fill, height: .Fill, padding: .x(2)) { mut v =>
             match s.screen {
@@ -67,7 +67,7 @@ priv fn hints(s: State) -> Vec<(u32, str, str)> {
     if s.saving { return [(terminal.KEY_ENTER, "Enter", "Save"), (0, "↑↓", "Move"), (0, "←→", "Change"), (terminal.KEY_ESCAPE, "Esc", "Don’t save")] }
     match s.screen {
         .Form => {
-            let all: Vec<(u32, str, str)> = [(0, "↑↓", "Move"), (0, "←→", "Change"), (terminal.KEY_ENTER, "Enter", if s.line == GO { "Restore" } else if s.line == RECORDING { "Choose" } else { "Next" })]
+            let all: Vec<(u32, str, str)> = [(0, "↑↓", "Move"), (0, "←→", "Change"), (terminal.KEY_ENTER, "Enter", if s.line == GO { "Restore" } else if s.line == RECORDING { "Choose" } else if s.line == TONE || s.line == SPEED { "Next" } else { "Change" })]
             if s.jobs.len() > 0 { all.push((terminal.KEY_ESCAPE, "Esc", "Back to the result")) }
             all.push((113, "q", "Quit"))
             all
@@ -121,14 +121,14 @@ priv fn keys(mut v: tui.View<Msg>, all: Vec<(u32, str, str)>) {
     }
 }
 
-priv const LABELS: [str; 15] = ["Recording", "It is", "Clicks", "Hiss", "Volume", "Loud peaks", "Dropouts", "Tracks", "Save as", "Channels", "Playback curve", "Steady tone", "Speed", "RIAA", ""]
+priv const LABELS: [str; 15] = ["Recording", "Preset", "Clicks", "Hiss", "Volume", "Loud peaks", "Dropouts", "Tracks", "Save as", "Channels", "Playback curve", "Steady tone", "Speed", "RIAA", "Restore"]
 
 /// What the current line is about.
 priv fn about(s: State) -> str {
     match s.line {
-        n if n == RECORDING => if s.again == "" { "A WAV, FLAC, MP3 or M4A file, or others with ffmpeg. It stays as it is. You can also drop it on this window." } else { "The same recording again. The result you have stays." }
+        n if n == RECORDING => if s.again == "" { "Press Enter to browse or drop a file here. WAV, FLAC, MP3 and M4A work directly. Other formats need ffmpeg. Your original stays intact." } else { "The same recording again. The result you have stays." }
         n if n == PRESET => {
-            for (value, _, text) in moroi_jobs.presets() { if value == s.choices.preset { return "$text." } }
+            for (value, _, text) in moroi_jobs.presets() { if value == s.choices.preset { return if value == "shellac" { "Clicks, hum, rumble and dense crackle." } else { "$text." } } }
             ""
         }
         n if n == CLICKS => "Clicks and crackle. Gentle keeps more of the music, strong takes out more of the damage."
@@ -149,47 +149,150 @@ priv fn about(s: State) -> str {
 
 priv fn form(mut v: tui.View<Msg>, mut s: State) {
     let th = v.theme()
-    gap(mut v)
+    if s.rows >= 26 { gap(mut v) }
     if s.sending {
         v.text(if s.again == "" { "Copying the recording" } else { "Starting again" }, bold: true)
         return
     }
-    // Small screens show the lines around the current one.
-    let room = s.rows.saturating_sub(9)
-    let count = GO + 1
-    let first = if room >= count { 0 } else { std.num.min(s.line.saturating_sub(room / 2), count - std.num.max(room, 1)) }
-    for n in first..std.num.min(count, first + std.num.max(room, 1)) {
-        let on = n == s.line
-        v.row_keyed("line$n", width: .Fill, height: .fixed(1), background: if on { th.selected } else { th.base }) { mut v =>
-            v.text(if on { "▸ " } else { "  " }, foreground: bright(v), bold: true)
-            if n == GO {
-                v.text(if s.again == "" { " Restore " } else { " Restore again " }, foreground: .hex(0xffffff), background: .hex(BLUE), bold: true)
-            } else {
-                v.text(LABELS[n], width: .fixed(if n == RECORDING || n == DECLIP || n == DROPOUTS || n == TONE || n == SPEED || n == UNDO { 18 } else { 16 }), foreground: if on { th.text.foreground } else { th.quiet.foreground })
-                match n {
-                    k if k == RECORDING => v.text_untrusted(recording(s), bold: true, cut: .Left, width: .Fill)
-                    k if k == DECLIP => tick(mut v, s.choices.declip, "Rebuild them", on)
-                    k if k == DROPOUTS => tick(mut v, s.choices.dropouts, "Fill them", on)
-                    k if k == UNDO => tick(mut v, s.choices.undo, "Undo a wrong RIAA curve first", on)
-                    k if k == TONE => if on { tui.text_input(mut v, "tone", mut s.tone, "None", tui.TextInputOptions { width: .fixed(12), placeholder_color: th.quiet.foreground }) } else {
-                        let t = s.tone.text()
-                        v.text(if t == "" { "None" } else { "$t Hz" }, bold: t != "")
-                    }
-                    k if k == SPEED => if on { tui.text_input(mut v, "speed", mut s.speed, "As it is", tui.TextInputOptions { width: .fixed(12), placeholder_color: th.quiet.foreground }) } else {
-                        let t = s.speed.text()
-                        v.text(if t == "" { "As it is" } else { t }, bold: t != "")
-                    }
-                    k => {
-                        let now = value_at(s, k)
-                        for (value, name) in choices_at(s, k) { if value == now { v.text(if on { "‹ $name ›" } else { "  $name" }, bold: true) } }
-                    }
+    if s.cols >= 80 && s.rows >= 23 {
+        deck(mut v, mut s)
+    } else {
+        let room = std.num.max(s.rows.saturating_sub(8), 1)
+        let first = window(s.line, GO + 1, room)
+        for n in first..std.num.min(GO + 1, first + room) { field(mut v, mut s, n, false) }
+    }
+    if s.rows >= 25 { gap(mut v) }
+    v.text(guide(s), wrap: true, width: .Fill, foreground: th.quiet.foreground)
+}
+
+priv fn guide(s: State) -> str {
+    if s.line == GO && (s.path != "" || s.again != "") { return "Press Enter to start. You can compare the result with the original before saving a copy." }
+    about(s)
+}
+
+priv fn heading(mut v: tui.View<Msg>, name: str, focused: bool) {
+    v.text(if focused { "▸ $name" } else { "  $name" }, foreground: if focused { bright(v) } else { v.theme().quiet.foreground }, bold: true)
+}
+
+priv fn deck(mut v: tui.View<Msg>, mut s: State) {
+    let th = v.theme()
+    v.row_keyed("source", width: .Fill, height: .fixed(1), background: th.raised, gap: 1) { mut v =>
+        heading(mut v, "SOURCE", s.line == RECORDING)
+        v.text_untrusted(recording(s), bold: true, cut: .Left, width: .Fill)
+        if s.again == "" { v.text(" + Browse ", reverse: true, bold: true, foreground: bright(v)) }
+    }
+    v.on_click(Msg.Row { n: RECORDING })
+    gap(mut v)
+    segments(mut v, s, PRESET, ["Vinyl", "Shellac", "Tape"])
+    gap(mut v)
+    v.row(width: .Fill, height: .fixed(11), gap: 2) { mut v =>
+        v.col(width: .fixed(((s.cols - 6) / 2).to_u16()), height: .Fill, background: th.raised) { mut v =>
+            heading(mut v, "CLICK REPAIR", s.line == CLICKS)
+            segments(mut v, s, CLICKS, ["Off", "Gentle", "Normal", "Strong"])
+            gap(mut v)
+            heading(mut v, "HISS REDUCTION", s.line == HISS)
+            segments(mut v, s, HISS, ["Off", "−6 dB", "−12 dB", "−20 dB"])
+            gap(mut v)
+            heading(mut v, "VOLUME", s.line == VOLUME)
+            segments(mut v, s, VOLUME, ["Original", "Louder", "−14 LUFS"])
+            gap(mut v)
+            field(mut v, mut s, DECLIP, true)
+            field(mut v, mut s, DROPOUTS, true)
+        }
+        v.col(width: .Fill, height: .Fill, background: th.raised) { mut v =>
+            heading(mut v, "OUTPUT  /  24 BIT", s.line == FORMAT)
+            segments(mut v, s, FORMAT, ["FLAC", "WAV"])
+            dial(mut v, s, TRACKS, "Tracks")
+            gap(mut v)
+            heading(mut v, "CHANNELS", s.line == CHANNELS)
+            segments(mut v, s, CHANNELS, ["Keep", "Mono", "Left", "Right"])
+            gap(mut v)
+            dial(mut v, s, CURVE, "Curve")
+            field(mut v, mut s, TONE, true)
+            field(mut v, mut s, SPEED, true)
+            field(mut v, mut s, UNDO, true)
+        }
+    }
+    gap(mut v)
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        v.col(width: .fixed(20)) { mut v => field(mut v, mut s, GO, true) }
+        v.spacer(.Fill, .fixed(1))
+        v.row_keyed("reset", background: th.raised) { mut v => v.text(" r  Reset settings ", foreground: bright(v), bold: true) }
+        v.on_click(Msg.Press { code: 114 })
+    }
+}
+
+/// Each segment selects an absolute value, including when clicked twice.
+priv fn segments(mut v: tui.View<Msg>, s: State, n: u64, labels: Vec<str>) {
+    let all = choices_at(s, n)
+    let now = value_at(s, n)
+    let th = v.theme()
+    let preset = n == PRESET
+    let high: u16 = if preset { 3 } else { 1 }
+    v.row(width: .Fill, height: .fixed(high), gap: 1) { mut v =>
+        for i in 0..all.len() {
+            let yes = now == all[i].0
+            let label = if i < labels.len() { labels[i].clone() } else { all[i].1.clone() }
+            let ink: ui.tokens.PackedColor = if yes { .hex(0xffffff) } else { th.text.foreground }
+            v.col_keyed("option$n-$i", width: .Fill, height: .fixed(high), background: if yes { .hex(TEAL) } else { th.overlay }) { mut v =>
+                let focus = yes && s.line == n
+                v.text(if focus && preset { "‹ $label ›" } else if yes { "● $label" } else { label }, width: .Fill, align: .Center, bold: yes, underline: focus, foreground: ink)
+                if preset {
+                    v.text(if i == 0 { "◉  LP / 45" } else if i == 1 { "◎  78 RPM" } else { "◉──◉  Tape" }, width: .Fill, align: .Center, foreground: ink)
+                    v.text(if i == 0 { "Hum + rumble" } else if i == 1 { "Dense crackle" } else { "Dropout repair" }, width: .Fill, align: .Center, foreground: ink)
+                }
+            }
+            v.on_click(Msg.Select { n, index: i })
+        }
+    }
+}
+
+priv fn dial(mut v: tui.View<Msg>, s: State, n: u64, label: str) {
+    let all = choices_at(s, n)
+    let now = value_at(s, n)
+    for i in 0..all.len() {
+        if all[i].0 != now { continue }
+        v.row(width: .Fill, height: .fixed(1)) { mut v =>
+            heading(mut v, label, n == s.line)
+            v.spacer(.Fill, .fixed(1))
+            v.row_keyed("minus$n") { mut v => v.text("‹ ", foreground: bright(v), bold: true) }
+            v.on_click(Msg.Select { n, index: (i + all.len() - 1) % all.len() })
+            v.row_keyed("next$n") { mut v => v.text("${all[i].1} ›", bold: true) }
+            v.on_click(Msg.Select { n, index: (i + 1) % all.len() })
+        }
+    }
+}
+
+priv fn field(mut v: tui.View<Msg>, mut s: State, n: u64, deck_mode: bool) {
+    let th = v.theme()
+    let on = n == s.line
+    v.row_keyed("line$n", width: .Fill, height: .fixed(1), background: if on { th.selected } else if deck_mode { th.raised } else { th.base }) { mut v =>
+        v.text(if on { "▸ " } else { "  " }, foreground: bright(v), bold: true)
+        if n == GO {
+            v.text(if s.again == "" { " Restore " } else { " Restore again " }, foreground: .hex(0xffffff), background: .hex(TEAL), bold: true)
+        } else {
+            v.text(LABELS[n], width: .fixed(if deck_mode { 14 } else if n == RECORDING || n == DECLIP || n == DROPOUTS || n == TONE || n == SPEED || n == UNDO { 18 } else { 16 }), foreground: if on { th.text.foreground } else { th.quiet.foreground })
+            match n {
+                k if k == RECORDING => v.text_untrusted(recording(s), bold: true, cut: .Left, width: .Fill)
+                k if k == DECLIP => tick(mut v, s.choices.declip, "Rebuild them", on)
+                k if k == DROPOUTS => tick(mut v, s.choices.dropouts, "Fill them", on)
+                k if k == UNDO => tick(mut v, s.choices.undo, "Undo curve", on)
+                k if k == TONE => if on { tui.text_input(mut v, "tone", mut s.tone, "None", tui.TextInputOptions { width: .fixed(12), placeholder_color: th.quiet.foreground }) } else {
+                    let t = s.tone.text()
+                    v.text(if t == "" { "None" } else { "$t Hz" }, bold: t != "")
+                }
+                k if k == SPEED => if on { tui.text_input(mut v, "speed", mut s.speed, "As it is", tui.TextInputOptions { width: .fixed(12), placeholder_color: th.quiet.foreground }) } else {
+                    let t = s.speed.text()
+                    v.text(if t == "" { "As it is" } else { t }, bold: t != "")
+                }
+                k => {
+                    let now = value_at(s, k)
+                    for (value, name) in choices_at(s, k) { if value == now { v.text(if on { "‹ $name ›" } else { "  $name" }, bold: true) } }
                 }
             }
         }
-        v.on_click(Msg.Row { n })
     }
-    gap(mut v)
-    v.text(about(s), wrap: true, width: .Fill, foreground: th.quiet.foreground)
+    v.on_click(Msg.Row { n })
 }
 
 priv fn recording(s: State) -> str {
@@ -197,14 +300,20 @@ priv fn recording(s: State) -> str {
     if s.path == "" { "Choose a file" } else { s.path.clone() }
 }
 
-priv fn tick(mut v: tui.View<Msg>, yes: bool, label: str, _on: bool) { v.text("${if yes { "[x]" } else { "[ ]" }} $label", bold: yes) }
+priv fn tick(mut v: tui.View<Msg>, yes: bool, label: str, on: bool) {
+    v.text(if yes { " ─● " } else { " ●─ " }, reverse: yes, foreground: bright(v), bold: true)
+    v.text(" $label", bold: yes || on)
+}
 
 priv fn files(mut v: tui.View<Msg>, mut s: State) {
     let th = v.theme()
     gap(mut v)
-    v.text_untrusted(s.dir, bold: true, cut: .Left, width: .Fill)
+    v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
+        v.text("FOLDER", foreground: bright(v), bold: true)
+        v.text_untrusted(s.dir, bold: true, cut: .Left, width: .Fill)
+    }
     v.row(width: .Fill, height: .fixed(1)) { mut v =>
-        quiet(mut v, "Find  ")
+        v.text("SEARCH  ", foreground: bright(v), bold: true)
         tui.text_input(mut v, "find", mut s.find, "type part of a name, or a path", tui.TextInputOptions { width: .Fill, placeholder_color: th.quiet.foreground })
     }
     gap(mut v)
@@ -245,11 +354,20 @@ priv fn job(mut v: tui.View<Msg>, mut s: State) {
     let .Some(o) = s.outcome else { return }
     waves(mut v, mut s, o)
     player(mut v, s)
-    gap(mut v)
+    if s.cols >= 60 {
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
+            transport(mut v, terminal.KEY_LEFT, "−5 s")
+            transport(mut v, 32, if s.playing || s.starting { "Stop" } else { "Play" })
+            transport(mut v, terminal.KEY_RIGHT, "+5 s")
+            v.spacer(.Fill, .fixed(1))
+            transport(mut v, 111, "Edit settings")
+            transport(mut v, 115, "Save copy")
+        }
+    } else { gap(mut v) }
     v.row(width: .Fill, height: .fixed(1), gap: 1) { mut v =>
         let all = panels(s)
         for i in 0..all.len() {
-            v.row_keyed("panel$i") { mut v => v.text(" ${all[i]} ", bold: i == s.panel, underline: i == s.panel, foreground: if i == s.panel { bright(v) } else { v.theme().quiet.foreground }) }
+            v.row_keyed("panel$i") { mut v => v.text(" ${all[i]} ", bold: i == s.panel, reverse: i == s.panel, foreground: if i == s.panel { bright(v) } else { v.theme().quiet.foreground }) }
             v.on_click(Msg.Panel { n: i })
         }
         quiet(mut v, if panel_lines(s) > 1 { "  Tab for the next, ↑↓ for more" } else { "  Tab for the next" })
@@ -310,9 +428,9 @@ priv fn waves(mut v: tui.View<Msg>, mut s: State, o: moroi_jobs.Outcome) {
                 for (text, paint) in wave_line(shape, wide, high, row) {
                     match paint {
                         .Empty => v.span(text)
-                        .After => v.span(text, tui.Style { foreground: th.text.foreground })
+                        .After => v.span(text, tui.Style { foreground: bright(v) })
                         .Before => if mono { v.span(std.text.repeat("░", std.text.str_width(text))) } else { v.span(text, tui.Style { foreground: gone }) }
-                        .Edge => if mono { v.span(text) } else { v.span(text, tui.Style { foreground: th.text.foreground, background: gone }) }
+                        .Edge => if mono { v.span(text) } else { v.span(text, tui.Style { foreground: bright(v), background: gone }) }
                     }
                 }
             }
@@ -321,6 +439,13 @@ priv fn waves(mut v: tui.View<Msg>, mut s: State, o: moroi_jobs.Outcome) {
         v.text("${std.text.repeat("─", at)}▲${std.text.repeat("─", wide - 1 - at)}", foreground: if s.playing { bright(v) } else { th.quiet.foreground })
     }
     s.over_wave = v.is_hovered(place)
+}
+
+priv fn transport(mut v: tui.View<Msg>, code: u32, label: str) {
+    v.row_keyed("transport$code", background: v.theme().raised) { mut v =>
+        v.text(" $label ", foreground: bright(v), bold: true)
+    }
+    v.on_click(Msg.Press { code })
 }
 
 priv fn player(mut v: tui.View<Msg>, s: State) {
@@ -337,7 +462,7 @@ priv fn player(mut v: tui.View<Msg>, s: State) {
         v.spacer(.Fill, .fixed(1))
         if s.cols >= 72 {
             let mono = v.color_depth() is .Mono
-            v.text("█ Result", foreground: th.text.foreground)
+            v.text("█ Result", foreground: bright(v))
             v.text(if mono { "░ Peaks removed" } else { "█ Peaks removed" }, foreground: coral(v))
         }
     }
@@ -379,7 +504,7 @@ priv fn columns(mut v: tui.View<Msg>, name: str, a: str, b: str, color: ui.token
     v.row(width: .Fill, height: .fixed(1), gap: 2) { mut v =>
         v.text(name, width: .fixed(26), foreground: color)
         v.text(a, width: .fixed(16), align: .End, foreground: color)
-        v.text(b, width: .fixed(16), align: .End, foreground: color, bold: changed)
+        v.text(b, width: .fixed(16), align: .End, foreground: if changed { bright(v) } else { color }, bold: changed)
     }
 }
 

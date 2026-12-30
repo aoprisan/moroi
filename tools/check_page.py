@@ -56,7 +56,7 @@ def restores(page, data, fixtures):
     page.locator("summary").click()
     page.select_option("#format", "wav")
     page.locator("input[value=shellac]").check()
-    page.select_option("#clicks", "strong")
+    page.locator("input[name=clicks][value=strong]").check()
     page.set_input_files("#recording", fixtures / "worn.wav")
     page.evaluate("window.same = true")
     page.get_by_role("button", name="Restore").click()
@@ -139,21 +139,21 @@ def tries_again(page, data, job):
     page.click("text=Try other settings")
     expect(page).to_have_url(f"{URL}/jobs/{job}/again")
     page.reload()
-    expect(page.locator("#clicks")).to_have_value("strong")
+    expect(page.locator("input[name=clicks]:checked")).to_have_value("strong")
     expect(page.locator("#format")).to_have_value("wav")
     expect(page.locator("input[value=shellac]")).to_be_checked()
     page.click("text=Back to the result")
     expect(page.locator("#download")).to_be_visible()
     page.go_back()
-    page.select_option("#clicks", "off")
+    page.locator("input[name=clicks][value=off]").check()
     page.select_option("#volume", "full")
-    page.click("text=More options") if not page.locator("#speed").is_visible() else None
+    page.click("text=Advanced settings") if not page.locator("#speed").is_visible() else None
     for text, fine in (("quick", False), ("33/45", False), ("-61", False), ("151", False), ("2.", False), ("33:45", True),
                        ("446.5 : 440", True), ("+1,5 %", True), ("−60", True), ("150", True), ("", True), ("-2", True)):
         page.fill("#speed", text)
         assert page.locator("#speed").evaluate("e => e.checkValidity()") == fine, text
     page.wait_for_timeout(2500)  # The page asks about the job again and again. That must not undo the choice.
-    expect(page.locator("#clicks")).to_have_value("off")
+    expect(page.locator("input[name=clicks]:checked")).to_have_value("off")
     expect(page.locator("#speed")).to_have_value("-2")
     page.get_by_role("button", name="Restore again").click()
     page.wait_for_url(lambda url: "/again" not in url)
