@@ -53,8 +53,7 @@ fn AlacDecoder.block(mut d: AlacDecoder, block: [u8], mut pcm: Vec<f32>) -> bool
             let scale = std.f64.exp2(1.0 - c.depth.to_f64()).to_f32()
             for i in 0..length { for ch in 0..c.channels { pcm.push(d.channels[ch][i].to_f32() * scale) } }
             // What was encoded fits its depth, so anything louder is damage.
-            let fine = true
-            for v in pcm { if v.abs() > 1.0 { fine = false; break } }
+            let fine = for v in pcm { if v.abs() > 1.0 { break false } } else { true }
             if !fine { for v in mut pcm { v = 0.0 } }
             fine
         }
