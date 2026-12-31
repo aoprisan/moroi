@@ -11,6 +11,7 @@
 ///     GET    /api/jobs/{id}/removed        what the repairs took out, unless they corrected the speed
 ///     GET    /api/jobs/{id}/input          the recording as it came, once the job is done. An MP3 or M4A comes as FLAC, and so
 ///                                          does one whose speed was changed, at its new speed
+///     GET    /api/jobs/{id}/settings       the settings and measurements, for `moroi restore --like`
 ///     DELETE /api/jobs/{id}
 ///     GET    /api/info                     limits and curves
 ///
@@ -32,6 +33,7 @@ priv const REMOVED: u32 = 12
 priv const TRACK: u32 = 13
 priv const LEVEL: u32 = 14
 priv const TRACKS: u32 = 15
+priv const SETTINGS: u32 = 16
 
 @derive(std.Json)
 pub struct Info {
@@ -57,6 +59,7 @@ pub layer Api(limits: moroi_jobs.Limits): http.App needs { std.sys.Stdio, std.sy
         b.add(.Get, "/api/jobs/{id}/removed", REMOVED)?
         b.add(.Get, "/api/jobs/{id}/level", LEVEL)?
         b.add(.Get, "/api/jobs/{id}/tracks", TRACKS)?
+        b.add(.Get, "/api/jobs/{id}/settings", SETTINGS)?
         b.add(.Get, "/api/jobs/{id}/tracks/{n}", TRACK)?
     }
 
@@ -100,7 +103,7 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
             if n == LEVEL && moroi_jobs.size_of(l.dir, id, "level") > 0 {
                 return dreyri.send_file(moroi_jobs.path_of(l.dir, id, "level"), moroi_jobs.result_name(order, "level", "flac"), audio_type("flac")) catch { e => fail moroi_jobs.storage_fault(e) }
             }
-            dreyri.send_file(moroi_jobs.path_of(l.dir, id, "output"), moroi_jobs.result_name(order, "restored", order.format), audio_type(order.format)) catch { e => fail moroi_jobs.storage_fault(e) }
+            dreyri.send_file(moroi_jobs.path_of(l.dir, id, "output"), moroi_jobs.result_name(order, moroi_jobs.result_word(order), order.format), audio_type(order.format)) catch { e => fail moroi_jobs.storage_fault(e) }
         }
         REMOVED => {
             let (order, _) = result_of(l.dir, id)?
@@ -118,6 +121,11 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
             let (order, _) = result_of(l.dir, id)?
             if moroi_jobs.size_of(l.dir, id, "tracks.zip") == 0 { fail moroi_jobs.refuse(404, "not_found", "there is no ZIP file of the tracks") }
             dreyri.send_file(moroi_jobs.path_of(l.dir, id, "tracks.zip"), moroi_jobs.result_name(order, "tracks", "zip"), "application/zip") catch { e => fail moroi_jobs.storage_fault(e) }
+        }
+        SETTINGS => {
+            let (order, _) = result_of(l.dir, id)?
+            if moroi_jobs.size_of(l.dir, id, "notes.json") == 0 { fail moroi_jobs.refuse(404, "not_found", "an older version made this and kept no notes") }
+            dreyri.send_file(moroi_jobs.path_of(l.dir, id, "notes.json"), moroi_jobs.result_name(order, moroi_jobs.result_word(order), "${order.format}.moroi.json"), "application/json") catch { e => fail moroi_jobs.storage_fault(e) }
         }
         ORIGINAL => {
             let (order, _) = result_of(l.dir, id)?

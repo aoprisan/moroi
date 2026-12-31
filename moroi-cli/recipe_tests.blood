@@ -1,0 +1,91 @@
+namespace moroi_cli
+
+/// Two tones of 7 s with 2 s of faint hiss around them, tagged. Too short to be found without knowing that there are two.
+priv fn fx_side(title: str, album: str) -> Vec<u8> {
+    let x: Vec<f32> = []
+    let dice: u32 = 7
+    for i in 0..160_000u64 {
+        dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+        let s = i.to_f64() / 8000.0
+        let on = (s >= 2.0 && s < 9.0) || (s >= 11.0 && s < 18.0)
+        x.push((0.0004 * (dice.to_f64() / 4294967296.0 - 0.5) + if on { 0.3 * std.f64.sin(0.3 * i.to_f64()) } else { 0.0 }).to_f32())
+    }
+    let plain = encode(Track { sample_rate: 8000, stereo: false, samples: move x }, .Wav) ?? []
+    let t = moroi_codecs.Tags.new()
+    t.set("TITLE", title)
+    t.set("ALBUM", album)
+    t.set("TRACKTOTAL", "9")
+    moroi_codecs.tagged(plain, t).whole(plain)
+}
+
+test "a restoration can be repeated from its notes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = dir.join("Side A.wav")?
+        let one = dir.join("one.flac")?
+        let two = dir.join("two.flac")?
+        std.sys.Fs.write(file, fx_side("Side A", "Record"))?
+        run(cli.parse<Command>(["restore", file.clone(), one.clone(), "--preset", "tape", "--clicks", "strong", "--denoise", "9.5", "--noise-sample", "0.2-1.5", "--tracks", "2", "--first-track", "5"])?)?
+        let notes = read_notes(notes_path(one))?
+        assert notes.moroi == VERSION && notes.input == "Side A.wav" && notes.sha256.len() == 64 && notes.tracks.len() == 2 && notes.settings.denoise == .Some(9.5)
+        assert notes.before is .Some(_) && notes.after is .Some(_) && notes.summary.contains("turned down the hiss")
+        for (n, number) in [("01", "5"), ("02", "6")] {
+            let t = moroi_codecs.tags_of(std.sys.Fs.read(dir.join("one $n.flac")?)?)
+            assert t.get("TITLE") == .Some("Side A $n") && t.get("ALBUM") == .Some("Record") && t.get("TRACKNUMBER") == .Some(number.clone()) && t.get("TRACKTOTAL") is .None
+        }
+        run(cli.parse<Command>(["restore", file.clone(), two.clone(), "--like", notes_path(one)])?)?
+        assert std.sys.Fs.read(one)? == std.sys.Fs.read(two)?
+        assert std.sys.Fs.exists(dir.join("two 02.flac")?)?
+        // Only what changes no repair goes with it, and the notes must be notes.
+        assert (try run(cli.parse<Command>(["restore", file.clone(), two.clone(), "--like", notes_path(one), "--declip"])?)).is_err()
+        assert (try run(cli.parse<Command>(["restore", file.clone(), two.clone(), "--like", file.clone()])?)).is_err()
+        // Tracks are never written over.
+        assert (try run(cli.parse<Command>(["restore", file.clone(), one.clone(), "--tracks", "2"])?)).is_err()
+        for bad in [["--tracks", "0"], ["--tracks", "many"], ["--part", "x"], ["--part", "9-8"], ["--part", "99-100"]] {
+            assert (try run(cli.parse<Command>(["restore", file.clone(), dir.join("bad.flac")?, bad[0].clone(), bad[1].clone()])?)).is_err()
+        }
+        assert !std.sys.Fs.exists(dir.join("bad.flac")?)?
+    }
+}
+
+priv fn fx_ramp(seconds: u64) -> Track {
+    let x: Vec<f32> = []
+    for i in 0..seconds * 200 { x.push(i.to_f32()) }
+    Track { sample_rate: 100, stereo: true, samples: x }
+}
+
+test "a part begins where it was asked for, and takes the noise sample along" {
+    let s = moroi.Settings.vinyl()
+    let (all, none) = take_part("a", fx_ramp(20), .Some("auto"), mut s)?
+    assert all.samples.len() == 4000 && none == 0.0
+    let (mid, from) = take_part("a", fx_ramp(100), .Some("auto"), mut s)?
+    assert mid.samples.len() == 6000 && from == 35.0 && mid.samples[0] == 7000.0f32
+    s.noise_sample = .Some(moroi.Span { from: 90.0, to: 91.0 })
+    // The last half minute, because there is no more after the noise.
+    let (_, late) = take_part("a", fx_ramp(100), .Some("auto"), mut s)?
+    assert late == 70.0 && s.noise_sample == .Some(moroi.Span { from: 20.0, to: 21.0 })
+    s.noise_sample = .Some(moroi.Span { from: 12.0, to: 13.0 })
+    let (cutout, at) = take_part("a", fx_ramp(100), .Some("10-15"), mut s)?
+    assert cutout.samples.len() == 1000 && at == 10.0 && s.noise_sample == .Some(moroi.Span { from: 2.0, to: 3.0 })
+    s.noise_sample = .Some(moroi.Span { from: 1.0, to: 2.0 })
+    assert (try take_part("a", fx_ramp(100), .Some("10-15"), mut s)).is_err()
+}
+
+test "the options say what the settings say" {
+    let r = Recipe {
+        preset: "tape", clicks: "off", curve: .Some("riaa"), undo_riaa: true, declip: true, dropouts: false, denoise: .Some(7.25), noise_sample: .Some("0.2-1")
+        reference: .Some(3000.0), volume: .Some("-14"), speed: .Some("-1.5"), channels: .Some("left"), tracks: .Some("auto"), first_track: 0, part: .Some("auto")
+    }
+    let args: Vec<str> = ["restore", "in", "out"]
+    args.append_move(r.options())
+    let c = cli.parse<Command>(args)?
+    assert c is .Restore { preset, clicks, undo_riaa, declip, keep_dropouts, denoise, reference, volume, speed, channels, tracks, first_track, .. }
+        && preset == "tape" && clicks == "off" && undo_riaa && declip && keep_dropouts && denoise == .Some(7.25) && reference == .Some(3000.0) && volume == .Some("-14")
+        && speed == .Some("-1.5") && channels == .Some("left") && tracks == .Some("auto") && first_track == 0
+    assert c is .Restore { curve, noise_sample, part, .. } && curve == .Some("riaa") && noise_sample == .Some("0.2-1") && part == .Some("auto")
+}
+
+test "results in a folder never share a name" {
+    assert result_names(["a.wav", "B.mp3", "b.wav", "c.d.flac"], "wav") == ["a.wav", "B.mp3.wav", "b.wav.wav", "c.d.wav"]
+}

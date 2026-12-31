@@ -118,6 +118,9 @@ test "bad requests are refused and leave nothing behind" {
                 (moroi_jobs.Order { reference: .Some(1.0), ..fx_order(10) }, 422, "reference")
                 (moroi_jobs.Order { speed: .Some("quick"), ..fx_order(10) }, 422, "speed")
                 (moroi_jobs.Order { channels: .Some("middle"), ..fx_order(10) }, 422, "channels")
+                (moroi_jobs.Order { part: .Some("half"), ..fx_order(10) }, 422, "part")
+                (moroi_jobs.Order { part: .Some("5-4"), ..fx_order(10) }, 422, "part")
+                (moroi_jobs.Order { denoise: .Some(12.0), noise_sample: .Some("early"), ..fx_order(10) }, 422, "noise_sample")
                 (moroi_jobs.Order { name: std.text.repeat("x", 300), ..fx_order(10) }, 422, "name")
                 (fx_order(0), 422, "empty")
                 (fx_order(100_001), 413, "too_large")
@@ -340,7 +343,7 @@ test "a client can only send what the page has buttons for" {
         Msg.Again { id: "x", order: fx_order(1) }, Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
     ]
     for msg in forged { assert !dreyri.Live.accepts(m, msg) }
-    for msg in [Msg.Send, Msg.Also { extra: .Hiss }, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
+    for msg in [Msg.Send, Msg.Also { extra: .Hiss }, Msg.Mark, Msg.Learn, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
 }
 
 priv fn fx_track(x: [f32]) -> moroi_cli.Track { moroi_cli.Track { sample_rate: 44_100, stereo: true, samples: x.to_vec() } }
@@ -484,6 +487,78 @@ test "a ZIP file is not made bigger than its numbers allow" {
     assert z.head("a 02.wav", b"abc", when) is .Some(_) && z.head("a 03.wav", b"abc", when) is .None
 }
 
+priv fn fx_rms(x: [f32]) -> f64 {
+    let e = 0.0
+    for v in x { e += v.to_f64() * v.to_f64() }
+    std.f64.sqrt(e / x.len().to_f64())
+}
+
+test "settings are tried on a part, the hiss is learned on the outline, and the notes say how" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // 60 s of a tone, with hiss alone from 40 to 42 s, where the first try from 15 to 45 s gets to.
+        let x: Vec<f32> = []
+        let dice: u32 = 1
+        for i in 0..480_000u64 {
+            dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+            let hiss = 0.004 * (dice.to_f64() / 4294967296.0 - 0.5)
+            let on = i < 320_000 || i >= 336_000
+            x.push((hiss + if on { 0.3 * std.f64.sin(0.3 * i.to_f64()) } else { 0.0 }).to_f32())
+        }
+        let tags = moroi_codecs.Tags.new()
+        tags.set("TITLE", "Séite A")
+        let plain = moroi_cli.encode(moroi_cli.Track { sample_rate: 8000, stereo: false, samples: move x }, .Wav)?
+        let wav = moroi_codecs.tagged(plain, tags).whole(plain)
+        let l = moroi_jobs.Limits { max_upload: 2_000_000, max_stored: 50_000_000, max_jobs: 9, ..fx_limits(tmp.path()) }
+        provide { Api(l.clone()), http.Exchange.FromApp } {
+            let id = moroi_jobs.create(l, moroi_jobs.Order { part: .Some("auto"), format: "flac", ..fx_order(wav.len()) })?
+            let _ = moroi_jobs.append(l, id, 0, wav)?
+            moroi_jobs.work(l.dir, id, l.max_upload, .Nobody)?
+            for name in ["output", "heard"] { assert moroi_cli.decode(std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, name))?)?.samples.len() == 240_000 }
+            assert moroi_codecs.tags_of(std.sys.Fs.read(moroi_jobs.path_of(l.dir, id, "output"))?).get("TITLE") == .Some("Séite A")
+            assert (http.call_exchange(http.TestReq.get("/api/jobs/$id/output")).header("content-disposition") ?? "").contains("Side _A_ try.flac")
+            let notes = http.call_exchange(http.TestReq.get("/api/jobs/$id/settings"))
+            assert notes.status == 200 && (notes.header("content-disposition") ?? "").contains("try.flac.moroi.json")
+
+            let page: Page = std.Default.default()
+            assert fx_go(mut page, "/jobs/$id")
+            fx_tell(mut page, fx_ask(l, Msg.Look { id: id.clone() }))
+            let shape = shape_in(page) ?? { assert false; return }
+            // It is 30 s long and begins at 15 s, so the pause is at 25 to 27 of 30 s: parts 100 to 107 of 120.
+            assert shape.quiet.len() == 120 && shape.seconds == 30.0
+            let best = moroi_jobs.quietest(shape)
+            assert best >= 99 && best <= 107 && shape.quiet[103] >= 40.0 && shape.quiet[103] <= 41.5
+            let html = fx_html(page)
+            assert html.contains("type=\"range\"") && html.contains("Restore all of it") && html.contains("only a part")
+            fx_tell(mut page, Msg.Mark, dreyri.Input { fields: [dreyri.Field { name: "mark", value: "100" }], files: [] })
+            assert page.mark == .Some(100) && fx_html(page).contains("Learn the hiss at 0:25")
+            for bad in ["120", "x", "-1"] { fx_tell(mut page, Msg.Mark, dreyri.Input { fields: [dreyri.Field { name: "mark", value: bad.clone() }], files: [] }) }
+            assert page.mark == .Some(100)
+            fx_tell(mut page, Msg.Learn)
+            assert page.sending && page.problem == ""
+
+            // All of it, with that place.
+            let c = moroi_jobs.choices_with_noise(page.order ?? { assert false; return }, shape, 102)?
+            assert c.denoise == "12" && c.part == "auto"
+            let whole = moroi_jobs.choices_with(moroi_jobs.order_of(c, "x", 1)?, .Whole)
+            assert whole.part == "" && whole.noise == c.noise
+            let all = moroi_jobs.again(l, id, moroi_jobs.order_of(whole, "x", 1)?)?
+            moroi_jobs.work(l.dir, all, l.max_upload, .Nobody)?
+            let result = moroi_cli.decode(std.sys.Fs.read(moroi_jobs.path_of(l.dir, all, "output"))?)?
+            assert result.samples.len() == 480_000
+            // The hiss in the pause goes down by the 12 dB asked for, or somewhat more: `moroi restore` gives 16.6 dB here with a
+            // noise sample chosen by hand.
+            let was = moroi_cli.decode(wav)?
+            let fell = 20.0 * std.f64.log10(fx_rms(was.samples[324_000..332_000]) / fx_rms(result.samples[324_000..332_000]))
+            assert fell > 12.0 && fell < 18.0
+            // What nobody can learn from, and results of older versions.
+            assert (try moroi_jobs.choices_with_noise(fx_order(1), shape, 120)).is_err()
+            assert (try moroi_jobs.choices_with_noise(fx_order(1), moroi_jobs.Shape { quiet: [], ..shape.clone() }, 0)).is_err()
+        }
+    }
+}
+
 test "the tracks of a side can be downloaded" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
@@ -537,5 +612,14 @@ test "the tracks of a side can be downloaded" {
             let many = http.call_exchange(fx_post(moroi_jobs.Order { tracks: .Some(41), ..fx_order(10) }))
             assert many.status == 422 && fx_code(many) == "tracks"
         }
+    }
+}
+
+test "nothing is offered to learn from where there is digital silence or too little" {
+    let still = moroi_jobs.shape_of(fx_track(Vec.filled(441_000, 0.0f32)), fx_track(Vec.filled(441_000, 0.0f32)))
+    for at in still.quiet { assert at < 0.0 }
+    for n in [0u64, 2, 100, 44_000] {
+        let x: Vec<f32> = Vec.filled(n, 0.1f32)
+        for at in moroi_jobs.shape_of(fx_track(x), fx_track(x)).quiet { assert at < 0.0 }
     }
 }

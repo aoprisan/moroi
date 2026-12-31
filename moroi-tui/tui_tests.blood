@@ -95,13 +95,16 @@ test "the form changes with keys and clicks, and sends what was chosen" {
 
 test "every choice of the page is in the form" {
     let s = State.new("")
-    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
+    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (PART, 2), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
         assert choices_at(s, line).len() == count
         s.line = line
         let first = value_at(s, line)
         for _i in 0..count { let _ = key(mut s, terminal.KEY_RIGHT, 0) }
         assert value_at(s, line) == first
     }
+    s.line = PART
+    let _ = key(mut s, 32, 0)
+    assert s.choices.part == "auto" && fx_screen(mut s, 80, 24).contains("Try 30 seconds first")
     s.choices.denoise = "7.5"
     assert choices_at(s, HISS).len() == 5 && value_at(s, HISS) == "7.5"
 }
@@ -191,6 +194,8 @@ test "a recording is restored, shown, saved and split without touching the origi
         assert twice is .Trouble(why) && why.contains("already a file")
         assert over is .Trouble(_) && removed is .Saved { .. }
         assert next_name is .Named(other) && other.ends_with("/Side A restored 2.flac")
+        let how = moroi_cli.read_notes(t.join("Side A restored.flac.moroi.json")?)?
+        assert how.moroi == moroi_cli.VERSION && how.settings.tracks == .Some("2") && how.tracks.len() == 2 && how.input == "Side A.wav"
         for file in ["Side A restored.flac", "Side A restored 01.flac", "Side A restored 02.flac", "gone.flac"] {
             let back = moroi_cli.decode(std.sys.Fs.read(t.join(file)?)?)?
             assert back.sample_rate == 16_000
@@ -213,6 +218,17 @@ test "a recording is restored, shown, saved and split without touching the origi
                 }
             }
         }
+        // The hiss is learned from the pause that the marker is at.
+        let heard = State { sending: false, ..s }
+        s = move heard
+        s.spot = 8.6
+        let _ = key(mut s, 108, 0)
+        assert s.sending && s.choices.denoise == "12" && s.asks[s.asks.len() - 1] is .Again { choices: more, .. } && more.noise == s.choices.noise
+        let place = moroi_cli.span_of(.Some(s.choices.noise.clone()))? ?? { assert false; return }
+        assert place.from >= 8.0 && place.to <= 10.05
+        s.sending = false
+        s.again = ""
+        s.screen = .Job
         // The other settings start from these.
         let _ = key(mut s, 111, 0)
         assert s.screen is .Form && s.again == id && s.choices.tracks == "2" && s.line == PRESET

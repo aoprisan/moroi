@@ -26,10 +26,14 @@ pub struct Choices {
     pub volume: str = ""
     pub speed: str = ""
     pub channels: str = ""
+    /// Where there is only noise, in seconds.
+    pub noise: str = ""
+    /// `auto` to try the settings on half a minute.
+    pub part: str = ""
 }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "", speed: "", channels: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "", speed: "", channels: "", noise: "", part: "" } }
 }
 
 /// The choices that led to an order.
@@ -48,6 +52,8 @@ pub fn choices_from(o: Order) -> Choices {
         volume: if o.volume is .Some(how) { how.clone() } else { "" }
         speed: if o.speed is .Some(by) { by.clone() } else { "" }
         channels: if o.channels is .Some(how) { how.clone() } else { "" }
+        noise: if o.noise_sample is .Some(span) { span.clone() } else { "" }
+        part: if o.part is .Some(span) { span.clone() } else { "" }
     }
 }
 
@@ -68,6 +74,8 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         volume: if c.volume == "" { .None } else { .Some(c.volume.clone()) }
         speed: if c.speed == "" { .None } else { .Some(c.speed.clone()) }
         channels: if c.channels == "" { .None } else { .Some(c.channels.clone()) }
+        noise_sample: if c.noise == "" { .None } else { .Some(c.noise.clone()) }
+        part: if c.part == "" { .None } else { .Some(c.part.clone()) }
     }
     let _ = settings_for(order)?
     order
@@ -98,6 +106,29 @@ pub fn channel_ways() -> Vec<(str, str)> { [("", "Leave them"), ("mono", "Mono, 
 
 /// Speeds to choose from, for records that were played at another one on purpose or by mistake.
 pub fn speeds() -> Vec<(str, str)> { [("33:45", "A 45 recorded at 33"), ("45:33", "A 33 recorded at 45"), ("33:78", "A 78 recorded at 33"), ("45:78", "A 78 recorded at 45")] }
+
+/// How much of a recording to restore.
+pub fn parts() -> Vec<(str, str)> { [("", "All of it"), ("auto", "Try 30 seconds first")] }
+
+/// The choices behind `o`, with the hiss learned where the outline of `shape` was chosen, its part `slice`.
+pub fn choices_with_noise(o: Order, shape: Shape, slice: u64) -> Choices fails { Refused } {
+    let at = if slice < shape.quiet.len() { shape.quiet[slice] } else { -1.0 }
+    if at < 0.0 { fail refuse(422, "noise_sample", "there is no noise to learn from there; choose another place") }
+    let c = choices_from(o)
+    c.noise = "${moroi_cli.fixed(at, 2)}-${moroi_cli.fixed(at + QUIET_SECONDS, 2)}"
+    if c.denoise == "" { c.denoise = "12" }
+    c
+}
+
+/// The part of the outline where the recording is quietest, to begin with.
+pub fn quietest(shape: Shape) -> u64 {
+    let best: u64 = 0
+    let least: u32 = 101
+    for i in 0..std.num.min(shape.quiet.len(), shape.after.len()) {
+        if shape.quiet[i] >= 0.0 && shape.after[i] < least { least = shape.after[i]; best = i }
+    }
+    best
+}
 
 /// Next to the player, what to make of what was removed.
 pub fn removed_text(order: Option<Order>) -> str {
@@ -133,7 +164,7 @@ pub fn few_tracks(found: u64, wanted: u64) -> str {
 
 /// One more thing to do to a finished recording.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Extra { Peaks, Hiss, Mono, Tracks }
+pub enum Extra { Whole, Peaks, Hiss, Mono, Tracks }
 
 /// Why to do it, and what to call doing it.
 pub struct Advice { pub extra: Extra, pub why: str, pub label: str }
@@ -141,6 +172,7 @@ pub struct Advice { pub extra: Extra, pub why: str, pub label: str }
 /// What else would help a result, given what was asked for.
 pub fn advice(o: Outcome, asked_for: Order) -> Vec<Advice> {
     let out: Vec<Advice> = []
+    if asked_for.part is .Some(_) { out.push(Advice { extra: .Whole, why: "This is only a part, to try the settings.", label: "restore all of it" }) }
     // A few clipped samples are the peaks of clicks, or music that just reaches the top.
     if o.before.clipped_samples >= 100 && !asked_for.declip {
         out.push(Advice { extra: .Peaks, why: "This was recorded too loud: ${o.before.clipped_samples} samples are cut off.", label: "rebuild the peaks" })
@@ -155,6 +187,7 @@ pub fn advice(o: Outcome, asked_for: Order) -> Vec<Advice> {
 pub fn choices_with(o: Order, extra: Extra) -> Choices {
     let c = choices_from(o)
     match extra {
+        .Whole => c.part = ""
         .Peaks => c.declip = true
         .Hiss => c.denoise = "12"
         .Mono => c.channels = "mono"
@@ -186,7 +219,9 @@ pub fn asked(order: Option<Order>) -> str {
     let hiss = if o.denoise is .Some(db) { ", hiss ${plain(db)} dB" } else { "" }
     let speed = if o.speed is .Some(by) && by != "" { ", speed $by" } else { "" }
     let channels = if o.channels is .Some(how) && how != "" { ", channels $how" } else { "" }
-    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss$speed$channels. "
+    let learned = if o.denoise is .Some(_) && o.noise_sample is .Some(span) { " learned at $span s" } else { "" }
+    let part = if o.part is .Some(_) { ", only a part" } else { "" }
+    "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss$learned$speed$channels$part. "
 }
 
 pub fn note_of(job: Status) -> str {

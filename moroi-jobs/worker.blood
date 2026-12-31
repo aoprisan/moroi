@@ -31,18 +31,65 @@ pub struct Cut { pub from_s: f64, pub seconds: f64, pub size: u64 }
 /// The outline of a recording before and after: the loudest sample in each of up to `SLICES` equal parts, in
 /// percent of the loudest of all.
 @derive(std.Json)
-pub struct Shape { pub before: Vec<u32>, pub after: Vec<u32>, pub seconds: f64 }
+pub struct Shape {
+    pub before: Vec<u32>
+    pub after: Vec<u32>
+    pub seconds: f64
+    /// Where the quietest `QUIET_SECONDS` begin in each part, in seconds from the start of the recording. Below 0 where there is
+    /// nothing at all to hear. Empty in reports of older versions.
+    pub quiet: Vec<f64> = []
+}
+
+/// How long the noise is that one can choose on the outline.
+pub const QUIET_SECONDS: f64 = 0.5
 
 priv const SLICES: u64 = 120
 
-pub fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track) -> Shape {
+/// `from` says where in the recording `before` begins, in seconds.
+pub fn shape_of(before: moroi_cli.Track, after: moroi_cli.Track, from: f64 = 0.0) -> Shape {
     let a = loudest(before.samples)
     let b = loudest(after.samples)
     let top = 0.0
     for v in a { top = std.f64.max(top, v) }
     for v in b { top = std.f64.max(top, v) }
     let channels: f64 = if before.stereo { 2.0 } else { 1.0 }
-    Shape { before: percent_of(a, top), after: percent_of(b, top), seconds: after.samples.len().to_f64() / channels / before.sample_rate.to_f64() }
+    Shape { before: percent_of(a, top), after: percent_of(b, top), seconds: after.samples.len().to_f64() / channels / before.sample_rate.to_f64(), quiet: quiet_places(before, a.len(), from) }
+}
+
+/// The quietest place that begins in each of `parts` parts. The noise is taken from the recording as it came, so it is
+/// looked for there.
+priv fn quiet_places(t: moroi_cli.Track, parts: u64, from: f64) -> Vec<f64> {
+    let channels: u64 = if t.stereo { 2 } else { 1 }
+    // In steps of 20 ms.
+    let step = std.num.max(t.sample_rate.to_u64() / 50, 1)
+    let wide = std.f64.ceil(QUIET_SECONDS * t.sample_rate.to_f64() / step.to_f64()).to_u64()
+    let count = t.samples.len() / (step * channels)
+    // The energy up to each step, and how many steps are silent.
+    let sums: Vec<f64> = [0.0]
+    let empty: Vec<u64> = [0]
+    for i in 0..count {
+        let e = 0.0
+        for v in t.samples[i * step * channels..(i + 1) * step * channels] { e += v.to_f64() * v.to_f64() }
+        sums.push(sums[i] + e)
+        empty.push(empty[i] + if e == 0.0 { 1u64 } else { 0 })
+    }
+    let out: Vec<f64> = Vec.with_capacity(parts)
+    for p in 0..parts {
+        let best = -1.0
+        let least = std.f64.INFINITY
+        // The last parts reach back for their half second.
+        let last = count.saturating_sub(wide)
+        let first = std.num.min(p * count / parts, last)
+        let end = std.num.min(std.num.max((p + 1) * count / parts, first + 1), last + 1)
+        if count >= wide {
+            for i in first..end {
+                let e = sums[i + wide] - sums[i]
+                if empty[i + wide] == empty[i] && e < least { least = e; best = from + (i * step).to_f64() / t.sample_rate.to_f64() }
+            }
+        }
+        out.push(best)
+    }
+    out
 }
 
 /// Both channels together, because they alternate.
@@ -124,7 +171,9 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     moroi_cli.can_write(container) catch { e => fail unusable(e) }
     let began = now_ms()
     show(dir, id, "Reading the file", 2, began)
-    let (before, by_ffmpeg) = read_input(dir, id, settings, max_pcm, help)?
+    let input = read_input(dir, id, order, mut settings, max_pcm, help)?
+    let before = move input.track
+    let done_with = Origin { tags: input.tags.clone(), sha256: input.sha256.clone(), from_s: input.from_s }
     show(dir, id, "Measuring the recording", 6, began)
     let (first, known) = moroi_cli.grade_ahead(order.name, before, settings) catch { e => fail unusable(e) }
 
@@ -148,7 +197,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     }) catch { e => fail unusable(e) }
 
     show(dir, id, "Writing the result", 85, began)
-    let done = Done { first, repairs, by_ffmpeg, began }
+    let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone() }
     if container is .Mp3 || !(how is .Same) {
         // For the players: louder seems better, so what is compared is equally loud. And an MP3 would be out of step.
         let (after, rise) = moroi_cli.raise_track(order.name, repaired, how) catch { e => fail unusable(e) }
@@ -156,40 +205,48 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
             let sound = moroi_cli.encode_lent(mut repaired, .Flac) catch { e => fail unusable(e) }
             std.sys.Fs.write(path_of(dir, id, "level"), sound) catch { e => fail storage_fault(e) }
         }
-        let told = publish(dir, id, order, container, mut after, began)?
+        let told = publish(dir, id, order, container, mut after, done.origin.tags, began)?
         // Louder is not more or less mono, but the peaks that were held back could tip it.
         if rise is .Some(_) { told.mono = moroi_cli.sounds_mono(repaired) }
         return tell(dir, id, settings, move before, repaired, rise, move told, done)?
     }
-    let told = publish(dir, id, order, container, mut repaired, began)?
+    let told = publish(dir, id, order, container, mut repaired, done.origin.tags, began)?
     tell(dir, id, settings, move before, repaired, .None, move told, done)?
 }
 
 /// What a job knows once the restoration is over.
-priv struct Done { first: moroi.Report, repairs: moroi_cli.Repairs, by_ffmpeg: bool, began: u64 }
+priv struct Done { first: moroi.Report, repairs: moroi_cli.Repairs, by_ffmpeg: bool, began: u64, origin: Origin, order: Order }
+
+/// What the file of a recording says, its fingerprint, and where in it the restored part begins.
+priv struct Origin { tags: moroi_codecs.Tags, sha256: str, from_s: f64 }
+
+/// A recording as it was read.
+priv struct Heard { track: moroi_cli.Track, by_ffmpeg: bool, tags: moroi_codecs.Tags, sha256: str, from_s: f64 }
 
 /// Reads the recording of a job, and saves what the players need to be in step with the result.
-priv fn read_input(dir: str, id: str, settings: moroi.Settings, max_pcm: u64, help: moroi_cli.Help) -> (moroi_cli.Track, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+priv fn read_input(dir: str, id: str, order: Order, mut settings: moroi.Settings, max_pcm: u64, help: moroi_cli.Help) -> Heard needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     let data = std.sys.Fs.read_regular_bounded(path_of(dir, id, "input"), max_pcm) catch { e => fail storage_fault(e) }
     let heard = moroi_cli.decode_or_ask(path_of(dir, id, "input"), data, max_pcm, help) catch { e => fail unusable(e) }
-    if moroi_cli.needs_copy(data) || settings.speed is .Some(_) {
-        let sound = moroi_cli.encode(moroi_cli.at_speed_of(settings, heard.track), .Flac) catch { e => fail unusable(e) }
+    let by_ffmpeg = heard.by_ffmpeg
+    let (track, from_s) = moroi_cli.take_part("the recording", move heard.track, order.part, mut settings) catch { e => fail unusable(e) }
+    if moroi_cli.needs_copy(data) || settings.speed is .Some(_) || order.part is .Some(_) {
+        let sound = moroi_cli.encode(moroi_cli.at_speed_of(settings, track), .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "heard"), sound) catch { e => fail storage_fault(e) }
     }
-    (move heard.track, heard.by_ffmpeg)
+    Heard { track: move track, by_ffmpeg, tags: moroi_codecs.tags_of(data), sha256: std.enc.hex_str(std.crypto.sha256(data)), from_s }
 }
 
 /// What is known of a result once it is saved.
 priv struct Told { after: moroi.Report, tracks: Option<Vec<Cut>>, zip: u64, pieces: Option<u64>, mono: bool }
 
 /// Saves the result and its tracks, and measures it. It borrows the result to write it without a copy.
-priv fn publish(dir: str, id: str, order: Order, container: moroi_cli.Container, mut after: moroi_cli.Track, began: u64) -> Told needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Refused } {
-    save_output(dir, id, mut after, container)?
+priv fn publish(dir: str, id: str, order: Order, container: moroi_cli.Container, mut after: moroi_cli.Track, tags: moroi_codecs.Tags, began: u64) -> Told needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+    save_output(dir, id, mut after, container, tags)?
     let tracks: Option<Vec<Cut>> = .None
     let zip: u64 = 0
     if order.tracks is .Some(n) {
         show(dir, id, "Splitting it into tracks", 90, began)
-        let (cuts, size) = save_tracks(dir, id, order, after, if n == 0 { .None } else { .Some(n) }, container)?
+        let (cuts, size) = save_tracks(dir, id, order, after, if n == 0 { .None } else { .Some(n) }, container, tags)?
         tracks = .Some(move cuts)
         zip = size
     }
@@ -201,7 +258,7 @@ priv fn publish(dir: str, id: str, order: Order, container: moroi_cli.Container,
 
 /// Saves what was removed, which is worked out in the place of `before`, and the report of the job.
 priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli.Track, repaired: moroi_cli.Track, rise: Option<moroi_cli.Rise>, move told: Told, done: Done) needs { std.sys.Fs } fails { Refused } {
-    let shape = shape_of(before, repaired)
+    let shape = shape_of(before, repaired, done.origin.from_s)
     let taken = moroi_cli.removed_track_from(move before, repaired, settings, done.repairs) catch { e => fail unusable(e) }
     if taken is .Some(gone) {
         let sound = moroi_cli.encode_owned(move gone, .Flac) catch { e => fail unusable(e) }
@@ -210,22 +267,29 @@ priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli
     let summary = moroi_cli.repairs_text(done.repairs, settings)
     summary.push(moroi_cli.rise_text(rise))
     if done.by_ffmpeg { summary.push("; read with ffmpeg") }
+    let places: Vec<moroi_cli.Place> = []
+    if told.tracks is .Some(all) { for c in all { places.push(moroi_cli.Place { from_s: c.from_s, seconds: c.seconds }) } }
+    let notes = moroi_cli.Notes {
+        moroi: moroi_cli.VERSION.clone(), input: done.order.name.clone(), sha256: done.origin.sha256.clone(), settings: recipe_of(done.order)
+        before: .Some(done.first.clone()), after: .Some(told.after.clone()), summary: summary.clone(), tracks: places
+    }
+    std.sys.Fs.write(path_of(dir, id, "notes.json"), notes.bytes()) catch { e => fail storage_fault(e) }
     let outcome = Outcome { before: done.first.clone(), after: told.after.clone(), repairs: done.repairs.clone(), summary, shape: .Some(move shape), tracks: move told.tracks, rise, pieces: told.pieces, zip: told.zip, mono: told.mono }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
 }
 
-priv fn save_output(dir: str, id: str, mut after: moroi_cli.Track, container: moroi_cli.Container) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+priv fn save_output(dir: str, id: str, mut after: moroi_cli.Track, container: moroi_cli.Container, tags: moroi_codecs.Tags) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     let bytes = if container is .Mp3 {
         moroi_cli.encode_as(after, container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
     } else {
         moroi_cli.encode_lent(mut after, container) catch { e => fail unusable(e) }
     }
-    std.sys.Fs.write(path_of(dir, id, "output"), bytes) catch { e => fail storage_fault(e) }
+    moroi_cli.save_tagged(path_of(dir, id, "output"), bytes, tags, path_of(dir, id, "part")) catch { e => fail storage_fault(e) }
 }
 
 /// Saves each track, and all of them as `tracks.zip`, and returns the size of that too. A recording in one piece has
 /// its track already: the result.
-priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container) -> (Vec<Cut>, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
+priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container, tags: moroi_codecs.Tags) -> (Vec<Cut>, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let found = moroi_cli.tracks_in("the result", whole, count) catch { e => fail unusable(e) }
     let out: Vec<Cut> = []
     if found.len() < 2 { return (move out, 0) }
@@ -237,7 +301,8 @@ priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, cou
     defer std.sys.Fs.close_quiet(move all)
     let rate = whole.sample_rate.to_f64()
     for p in found {
-        let bytes = moroi_cli.encode_as(moroi_cli.cut(whole, p), container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
+        let plain = moroi_cli.encode_as(moroi_cli.cut(whole, p), container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
+        let bytes = moroi_codecs.tagged(plain, moroi_cli.track_tags(tags, out.len() + 1, 1)).whole(plain)
         std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
         out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
         if !fits { continue }

@@ -1,0 +1,156 @@
+/// A whole folder in one go. Each recording is restored by a process of its own, so that one that breaks it, or takes all
+/// memory, stops nothing else.
+namespace moroi_cli
+
+/// The name of the report on a folder.
+pub const FOLDER_REPORT: str = "moroi-report.json"
+
+@derive(std.Json)
+pub struct FolderReport {
+    pub moroi: str
+    pub settings: Recipe
+    pub files: Vec<FolderFile>
+}
+
+@derive(std.Json)
+pub struct FolderFile {
+    pub input: str
+    pub output: str
+    /// `restored`, `kept` if it was there from an earlier run, or `failed`.
+    pub outcome: str
+    pub problem: str = ""
+    pub summary: str = ""
+    pub before: Option<moroi.Report> = .None
+    pub after: Option<moroi.Report> = .None
+    pub tracks: Vec<Place> = []
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    s.kind is .Dir
+}
+
+/// What the result of each recording is called. Two recordings can differ in their ending alone.
+fn result_names(names: Vec<str>, format: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        let same: u64 = 0
+        for other in names { if std.text.ascii_lower_str(stem_of(other)) == std.text.ascii_lower_str(stem_of(name)) { same += 1 } }
+        out.push(if same > 1 { "$name.$format" } else { "${stem_of(name)}.$format" })
+    }
+    out
+}
+
+/// Which record a side belongs to, or `""`.
+fn record_of(t: moroi_codecs.Tags) -> str {
+    let album = t.get("ALBUM") ?? { return "" }
+    "$album\n${t.get("ALBUMARTIST") ?? t.get("ARTIST") ?? ""}\n${t.get("DISCNUMBER") ?? ""}"
+}
+
+/// The recordings in a folder, by name. Links count, hidden files and folders in it don't.
+priv fn recordings_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let names: Vec<str> = []
+    for e in (std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } }) {
+        if e.hidden || e.name.starts_with(".") || e.kind is .Dir || !is_recording(e.name) { continue }
+        if e.kind is .Symlink && is_folder(std.path.join(folder, e.name)) { continue }
+        names.push(e.name.clone())
+    }
+    std.slice.sort_by(mut names, { a, b =>
+        let low = std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b))
+        if low is .Equal { a.cmp(b) } else { low }
+    })
+    names
+}
+
+fn restore_folder(from: str, to: str, recipe: Recipe, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    // What would fail for every file fails here.
+    let _ = recipe.settings()?
+    let _ = recipe.count()?
+    let _ = volume_of(recipe.volume)?
+    check_part(recipe.part)?
+    let container = Container.named(format) ?? { fail Fault { msg: "unknown format '$format': use flac, wav or mp3" } }
+    can_write(container)?
+    let names = recordings_in(from)?
+    if names.len() == 0 { fail Fault { msg: "$from: there are no recordings in this folder" } }
+    std.sys.Fs.make_dir_all(to) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$to: ${kind.message()}" } }
+    if same_file(from, to) { fail Fault { msg: "$to: the results need a folder of their own" } }
+    // Full paths can't be taken for options.
+    let source = std.sys.Fs.resolve(from) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$from: ${kind.message()}" } }
+    let target = std.sys.Fs.resolve(to) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$to: ${kind.message()}" } }
+    let results = result_names(names, format)
+    let report = FolderReport { moroi: VERSION.clone(), settings: recipe.clone(), files: [] }
+    // The next track of each record. 0 once a side failed, because nobody knows how many it has.
+    let next: Map<str, u64> = Map.new()
+    let failed: u64 = 0
+    for i in 0..names.len() {
+        say("${i + 1} of ${names.len()}  ${names[i]}\n")?
+        let input = std.path.join(source, names[i])
+        let output = std.path.join(target, results[i])
+        let mine = recipe.clone()
+        let record = if recipe.tracks is .Some(_) { record_in(input) } else { "" }
+        if record != "" && next.lookup(record) is .Some(n) { mine.first_track = n }
+        let one = restore_one(input, output, mine)
+        one.input = names[i].clone()
+        one.output = results[i].clone()
+        if record != "" { next.insert(record, if one.outcome == "failed" || mine.first_track == 0 { 0 } else { mine.first_track + std.num.max(one.tracks.len(), 1) }) }
+        if one.outcome == "failed" {
+            failed += 1
+            say("  failed: ${one.problem}\n")?
+        } else {
+            let tracks = if one.tracks.len() > 1 { "; ${one.tracks.len()} tracks" } else { "" }
+            say("  ${if one.outcome == "kept" { "was restored already: " } else { "" }}${one.summary}$tracks\n")?
+        }
+        report.files.push(move one)
+        // After each, so that it is there if someone stops the rest.
+        write_file(std.path.join(target, FOLDER_REPORT), std.bytes.of_str("${std.json.encode_pretty(report)}\n"))?
+    }
+    say("restored ${names.len() - failed} of ${names.len()} recordings; the report is ${std.path.join(to, FOLDER_REPORT)}\n")?
+    if failed > 0 { fail Fault { msg: "$failed of ${names.len()} recordings could not be restored" } }
+}
+
+priv fn record_in(path: str) -> str needs { std.sys.Fs } {
+    // If it can't be read, the restoration says so.
+    let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch { std.sys.IoError { .. } => return "" }
+    record_of(moroi_codecs.tags_of(data))
+}
+
+priv fn broken(problem: str) -> FolderFile { FolderFile { input: "", output: "", outcome: "failed", problem: problem.clone() } }
+
+/// Restores one recording, unless that was done with the same settings before.
+priv fn restore_one(input: str, output: str, recipe: Recipe) -> FolderFile needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(output) ?? true {
+        let old = read_notes(notes_path(output)) catch { Fault { .. } => return broken("there is already a file $output, and no notes on how it was made") }
+        let now = fingerprint(input) catch { Fault { msg } => return broken(msg) }
+        if old.settings != recipe || old.sha256 != now || old.moroi != VERSION { return broken("there is already a file $output, made with other settings, from another recording or by another version") }
+        return told("kept", old)
+    }
+    let args: Vec<str> = ["restore", input.clone(), output.clone()]
+    args.append_move(recipe.options())
+    let done = try {
+        std.sys.Process.run_status(std.sys.Command { program: std.sys.Process.self_path()?, args, cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 0 })?
+    }
+    let ended = match move done {
+        .Ok(o) => move o
+        .Err(e) => return broken("the restoration could not be started: ${e.kind.message()}")
+    }
+    if !(ended.status is .Code { code: 0 }) { return broken(last_words(ended.stderr, input)) }
+    let notes = read_notes(notes_path(output)) catch { Fault { msg } => return broken(msg) }
+    told("restored", notes)
+}
+
+priv fn told(outcome: str, n: Notes) -> FolderFile {
+    FolderFile { input: "", output: "", outcome: outcome.clone(), summary: n.summary.clone(), before: n.before.clone(), after: n.after.clone(), tracks: n.tracks.clone() }
+}
+
+priv fn fingerprint(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" } }
+    std.enc.hex_str(std.crypto.sha256(data))
+}
+
+/// What a failed restoration said, without what the report says already.
+priv fn last_words(text: str, input: str) -> str {
+    let last = ""
+    for line in text.lines() { if line.starts_with("moroi: ") { last = line[7..line.len()].clone() } }
+    if last == "" { return "the restoration stopped unexpectedly; the file may be damaged or too long" }
+    if last.starts_with("$input: ") { last[input.len() + 2..last.len()].clone() } else { last }
+}

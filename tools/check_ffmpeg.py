@@ -155,7 +155,7 @@ def writes_mp3(folder, source):
         began = time.time()
         got = moroi("restore", source, made / f"{name}.mp3", path=path)
         assert got.returncode == 1 and reason in got.stderr and time.time() - began < 1, (name, got)
-    assert sorted(p.name for p in made.iterdir()) == ["-out.flac", "-out.mp3"]
+    assert sorted(p.name for p in made.iterdir()) == ["-out.flac", "-out.flac.moroi.json", "-out.mp3", "-out.mp3.moroi.json"]
     print("ok  results are saved as MP3, in step with the FLAC file, or not at all with a reason")
 
 

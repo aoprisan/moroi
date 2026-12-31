@@ -1,0 +1,68 @@
+/// Names of files, and writing them with their tags.
+namespace moroi_cli
+
+/// The last part of a path.
+pub fn file_name(path: str) -> str { std.path.file_name(path) catch { std.NotFound { .. } => "recording" } }
+
+/// A name without its ending.
+pub fn stem_of(name: str) -> str {
+    let dot = name.rfind(".") ?? 0
+    if dot > 0 { name[0..dot].clone() } else { name.clone() }
+}
+
+/// `Side A 01.flac` for `Side A.flac`.
+pub fn track_path(output: str, n: u64) -> str {
+    let dot = output.rfind(".") ?? output.len()
+    "${output[0..dot]} ${two_digits(n)}${output[dot..output.len()]}"
+}
+
+priv const SMALL: [str; 16] = [".mp3", ".m4a", ".mp4", ".aac", ".opus", ".ogg", ".oga", ".webm", ".mka", ".mkv", ".mov", ".wma", ".ac3", ".amr", ".3gp", ".mp2"]
+priv const BIG: [str; 7] = [".wav", ".flac", ".aiff", ".aif", ".caf", ".ape", ".wv"]
+
+/// Whether a file with this name is compressed well below the size of a FLAC.
+pub fn is_small(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for end in SMALL { if low.ends_with(end) { return true } }
+    false
+}
+
+/// Whether a file with this name should hold sound.
+pub fn is_recording(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for end in BIG { if low.ends_with(end) { return true } }
+    is_small(name)
+}
+
+/// The tags of track `n` of a side with `tags`, from 1. `first` is the number that the first one gets, or 0 for none.
+pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64) -> moroi_codecs.Tags {
+    let t = tags.clone()
+    // They are about the side as a whole.
+    for name in ["TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "CUESHEET", "ISRC", "TITLESORT", "LYRICS"] { t.drop(name) }
+    if tags.get("TITLE") is .Some(title) { t.set("TITLE", "$title ${two_digits(n)}") }
+    if first > 0 { t.set("TRACKNUMBER", "${first + n - 1}") }
+    t
+}
+
+/// Writes an encoded file with these tags. The file at `path` is replaced at once, when the new one is complete.
+pub fn write_tagged(path: str, file: Vec<u8>, tags: moroi_codecs.Tags) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    save_tagged(path, file, tags, "$path.${std.sys.Process.pid()}.part") catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" } }
+}
+
+/// The same for callers who say what went wrong by themselves. `scratch` must be free to replace.
+pub fn save_tagged(path: str, file: Vec<u8>, tags: moroi_codecs.Tags, scratch: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let t = moroi_codecs.tagged(file, tags)
+    if t.head.len() + t.tail.len() == 0 { std.sys.Fs.write(path, file)?; return }
+    // As few may read it as what `write` makes.
+    std.sys.Fs.write(scratch, t.head)?
+    // Gone by then, if all went well.
+    defer { let _ = try std.sys.Fs.remove(scratch) }
+    write_rest(scratch, file[t.from..file.len()], t.tail)?
+    std.sys.Fs.rename(scratch, path)?
+}
+
+priv fn write_rest(path: str, middle: [u8], tail: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, middle)?
+    std.sys.Fs.write_all(fd, tail)?
+}
