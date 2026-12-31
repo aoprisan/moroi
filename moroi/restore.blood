@@ -194,6 +194,8 @@ pub struct Chain {
     /// The impulses of each channel that the last search found, and how they are shared out for the repair.
     priv found: Vec<Vec<Click>> = []
     priv shares: Vec<Share> = []
+    /// The clicks of each channel, if the grading before found them already.
+    priv known: Vec<Vec<Click>> = []
     priv hum: Option<Hum> = .None
     priv map: Option<TimeMap> = .None
     priv did: Restored
@@ -221,6 +223,11 @@ pub struct Finding {
 
 /// Takes a recording to restore: one sample per frame, or interleaved pairs if `stereo`.
 pub fn Chain.start(move samples: Vec<f32>, stereo: bool, sample_rate: u32, s: Settings) -> Chain fails { Error } {
+    Chain.start_knowing(move samples, stereo, sample_rate, s, .None)?
+}
+
+/// Like `start`, with what `Grading.known` gave for these very samples and settings, which saves the first search.
+pub fn Chain.start_knowing(move samples: Vec<f32>, stereo: bool, sample_rate: u32, s: Settings, move known: Option<Known>) -> Chain fails { Error } {
     let rate = check_samples(samples, sample_rate)?
     if stereo && samples.len() % 2 != 0 { fail .OddLength }
     let sides: u64 = if stereo { 2 } else { 1 }
@@ -230,7 +237,17 @@ pub fn Chain.start(move samples: Vec<f32>, stereo: bool, sample_rate: u32, s: Se
     let searches = !s.declip && !s.undo_riaa && (s.declick is .Some(_) || s.decrackle is .Some(_))
     let c = Chain { w: move samples, planar: !stereo, sides, frames, stereo, rate, s: s.clone(), step: .Peak, did: move did }
     if searches { c.step = c.next(.Declip) }
+    if known is .Some(k) && c.step is .Clicks && s.declick is .Some(level) && k.clicks.len() == sides {
+        let asked: f64 = level
+        if asked == k.threshold { c.known = move k.clicks }
+    }
     c
+}
+
+/// Stretches to search in this step. None if it is no search, or the clicks are known.
+priv fn Chain.parts(c: Chain) -> u64 {
+    if c.searching() is .None || (c.step is .Clicks && c.known.len() > 0) { return 0 }
+    search_parts(c.frames, c.rate)
 }
 
 /// The stage that the next jobs and `take` belong to. `.None` when the restoration is done.
@@ -289,7 +306,7 @@ priv fn Chain.searching(c: Chain) -> Option<f64> {
 
 /// How many jobs the step has.
 pub fn Chain.jobs(c: Chain) -> u64 {
-    if c.searching() is .Some(_) { return c.sides * search_parts(c.frames, c.rate) + (if c.peak is .None { 1 } else { 0 }) }
+    if c.searching() is .Some(_) { return c.sides * c.parts() + (if c.peak is .None { 1 } else { 0 }) }
     match c.step {
         .Peak | .Finishing => 1
         .Declip | .Noise => c.sides
@@ -303,7 +320,7 @@ pub fn Chain.jobs(c: Chain) -> u64 {
 pub fn Chain.job(c: Chain, i: u64) -> Finding {
     let n = c.frames
     if c.searching() is .Some(k) {
-        let parts = search_parts(n, c.rate)
+        let parts = c.parts()
         if i >= c.sides * parts { return Finding { peak: true_peak(c.w, !c.stereo, c.rate) } }
         let (side, part) = (i / parts, i % parts)
         let found = if c.planar { search_part(c.w[side * n..(side + 1) * n], 1, 0, c.rate, part, [k]) } else { search_part(c.w, c.sides, side, c.rate, part, [k]) }
@@ -340,14 +357,14 @@ pub fn Chain.take(mut c: Chain, move found: Vec<Finding>) fails { Error } {
     let n = c.frames
     let step = c.step
     if c.searching() is .Some(_) {
-        let parts = search_parts(n, c.rate)
+        let parts = c.parts()
         if found.len() > c.sides * parts { c.peak = .Some(found[c.sides * parts].peak) }
         if !c.planar { to_planar(mut c.w); c.planar = true }
         c.found.clear()
         c.shares.clear()
         let g = layout_of(n, c.rate)
         for side in 0..c.sides {
-            let all: Vec<Click> = []
+            let all: Vec<Click> = if step is .Clicks && c.known.len() > 0 { c.known[side].clone() } else { [] }
             for p in 0..parts { all.append_copy(found[side * parts + p].clicks) }
             if step is .Clicks { c.did.clicks = c.did.clicks + all.len() } else { c.did.crackles = c.did.crackles + all.len() }
             for (from, to) in mend_shares(all, g) { c.shares.push(Share { side, from, to }) }
@@ -536,6 +553,26 @@ pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: S
         sides[c] = remove_dc(gone)
     }
     if stereo { interleave(sides[0], sides[1]) } else { sides[0].clone() }
+}
+
+/// Like `removed`, but takes `input` and, where the settings allow it, puts the result in its place: a recording as long
+/// as this one needs no more memory then. The result is the same.
+pub fn removed_from(move input: Vec<f32>, output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64, merged: Option<Merge> = .None) -> Vec<f32> fails { Error } {
+    // These change the recording before it is compared, each channel as a whole.
+    if (s.dropouts && stereo) || s.undo_riaa || s.speed is .Some(_) || s.curve is .Some(_) || (merged is .Some(_) && stereo) {
+        return removed(input, output, stereo, sample_rate, s, gain_db, merged)?
+    }
+    let _ = check_samples(input, sample_rate)?
+    if stereo && input.len() % 2 != 0 { fail .OddLength }
+    if output.len() != input.len() { fail .OddLength }
+    let gain = std.f64.sqrt(db_power(gain_db))
+    let step: u64 = if stereo { 2 } else { 1 }
+    for i in 0..input.len() { input[i] = (input[i].to_f64() - output[i].to_f64() / gain).to_f32() }
+    for c in 0..step {
+        let (mean, _) = level_side(input, step, c)
+        for i in 0..input.len() / step { input[i * step + c] = (input[i * step + c].to_f64() - mean).to_f32() }
+    }
+    input
 }
 
 priv fn noise_of(x: [f32], rate: SampleRate, span: Option<Span>) -> Option<NoiseProfile> fails { Error } {

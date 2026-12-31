@@ -155,6 +155,22 @@ pub fn encode_owned(move t: Track, to: Container) -> Vec<u8> fails { Fault } {
     flac.encode(format, wav[44..44 + 3 * count]) catch { e => fail Fault { msg: flac_message(e) } }
 }
 
+/// Like `encode`, but lends the samples of `t` to the encoder and puts them back, so that nothing is copied on the way.
+pub fn encode_lent(mut t: Track, to: Container) -> Vec<u8> fails { Fault } {
+    if to is .Mp3 { fail Fault { msg: "MP3 needs ffmpeg" } }
+    if !t.stereo { return encode(t, to)? }
+    let lent = audio.Buffer { sample_rate: t.sample_rate, samples: std.mem.take(mut t.samples) }
+    let made = try audio.encode_wav_i24(lent)
+    t.samples = move lent.samples
+    let wav = match move made {
+        .Ok(bytes) => move bytes
+        .Err(audio.Error { detail }) => fail Fault { msg: detail.clone() }
+    }
+    if to is .Wav { return wav }
+    let format = flac.Format { sample_rate: t.sample_rate, channels: 2, bits_per_sample: 24 }
+    flac.encode(format, wav[44..44 + 3 * t.samples.len()]) catch { e => fail Fault { msg: flac_message(e) } }
+}
+
 priv fn wav_bytes(t: Track) -> Vec<u8> fails { audio.Error } {
     if t.stereo {
         audio.encode_wav_i24(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() })?

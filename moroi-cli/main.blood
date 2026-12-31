@@ -79,6 +79,15 @@ pub fn grade_track_shared(path: str, t: Track) -> moroi.Report needs { std.tasks
     work.report(move parts).report
 }
 
+/// Like `grade_track_shared`, for a recording that goes on to `restore_track_shared` with `s`. What it learns about the
+/// clicks on the way saves that a search.
+pub fn grade_ahead(path: str, t: Track, s: moroi.Settings) -> (moroi.Report, Option<moroi.Known>) needs { std.tasks.Tasks } fails { Fault } {
+    let work = moroi.Grading.plan_ahead(t.samples, t.stereo, t.sample_rate, s) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    let parts = std.tasks.for_n_bounded(work.jobs(), workers(), { i => work.job(t.samples, i) })
+    let known = work.known(parts)
+    (work.report(move parts).report, move known)
+}
+
 /// What a result is like: its grades, how many tracks it has, and whether `sounds_mono`.
 pub struct Seen {
     pub report: moroi.Report
@@ -164,8 +173,8 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
             can_write(container)?
             let before = read_track(input)?
-            let first = grade_track_shared(input, before)?
-            let (repaired, did) = restore_track_shared(input, move before, settings, { _ => () })?
+            let (first, known) = grade_ahead(input, before, settings)?
+            let (repaired, did) = restore_track_knowing(input, move before, settings, move known, { _ => () })?
             let (after, rise) = raise_track_from(input, move repaired, how)?
             let seen = look_at(output, after)?
             write_file(output, encode_from(move after, container, scratch_for(output))?)?
@@ -368,8 +377,13 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
 /// Like `restore_track`, with the work shared out among the processors, and in the memory of `t`, which it takes. The
 /// result is the same.
 pub fn restore_track_shared(path: str, move t: Track, s: moroi.Settings, on_stage: moroi.Stage -> ()) -> (Track, Repairs) needs { std.tasks.Tasks } fails { Fault } {
+    restore_track_knowing(path, move t, s, .None, on_stage)?
+}
+
+/// Like `restore_track_shared`, with what `grade_ahead` learned about the very same recording and settings.
+pub fn restore_track_knowing(path: str, move t: Track, s: moroi.Settings, move known: Option<moroi.Known>, on_stage: moroi.Stage -> ()) -> (Track, Repairs) needs { std.tasks.Tasks } fails { Fault } {
     let (rate, stereo) = (t.sample_rate, t.stereo)
-    let chain = moroi.Chain.start(move t.samples, stereo, rate, s) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    let chain = moroi.Chain.start_knowing(move t.samples, stereo, rate, s, move known) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
     while chain.stage() is .Some(stage) {
         on_stage(stage)
         let found: Vec<moroi.Finding> = if chain.jobs() == 0 { [] } else { std.tasks.for_n_bounded(chain.jobs(), workers(), { i => chain.job(i) }) }
@@ -441,6 +455,15 @@ pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs)
     let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db, r.merged) catch { e => fail Fault { msg: e.message() } }
     let _ = fit_scale(mut samples)
     .Some(Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: move samples })
+}
+
+/// Like `removed_track`, but takes `before`, and needs no more memory where the settings allow that.
+pub fn removed_track_from(move before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
+    if r.wow_percent is .Some(_) { return .None }
+    let (sample_rate, stereo) = (before.sample_rate, before.stereo)
+    let samples = moroi.removed_from(move before.samples, after.samples, stereo, sample_rate, s, r.gain_db, r.merged) catch { e => fail Fault { msg: e.message() } }
+    let _ = fit_scale(mut samples)
+    .Some(Track { sample_rate, stereo, samples: move samples })
 }
 
 /// What was done, without an end to the line, given what was asked for.

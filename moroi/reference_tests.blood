@@ -592,3 +592,22 @@ priv fn ref_extend_sine(mut y: Vec<f64>, turns: f64, at: u64, n: u64, to: u64, c
         y[i] = y[i] + scale * (c * cs + s * sn)
     }
 }
+
+test "what was removed, worked out in the place of the original, is what a copy gave" {
+    let a = ref_worn(30_000, 11)
+    let b = ref_worn(30_000, 12)
+    let both = interleave(a, b)
+    // A constant on top, so that taking the mean away matters.
+    for i in 0..both.len() { both[i] += 0.01f32 }
+    for stereo in [true, false] {
+        for s in [Settings.vinyl(), Settings.shellac(), Settings { curve: .Some(RIAA), ..Settings.vinyl() }, Settings.tape()] {
+            let did = if stereo { restore(audio.Buffer { sample_rate: 44100, samples: both.clone() }, s)? } else { restore_mono(both, 44100, s)? }
+            let plain = removed(both, did.samples, stereo, 44100, s, did.gain_db)?
+            let here = removed_from(both.clone(), did.samples, stereo, 44100, s, did.gain_db)?
+            assert std.slice.eq(plain, here) && plain.len() == both.len()
+        }
+    }
+    // Lengths that do not fit fail the same way.
+    assert (try removed_from(both.clone(), a, true, 44100, Settings.vinyl(), 0.0)) is .Err(.OddLength)
+    assert (try removed_from(a.clone(), a[0..29_999], true, 44100, Settings.vinyl(), 0.0)) is .Err(.OddLength)
+}

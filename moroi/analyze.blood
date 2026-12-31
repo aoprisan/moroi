@@ -74,11 +74,23 @@ pub struct Grading {
     priv frames: u64
     /// Stretches that each channel is searched in.
     priv parts: u64
+    /// Another threshold to search with on the way, or 0.
+    priv also: f64
+}
+
+/// The impulses of a recording at some threshold, found while it was graded, for the `Chain` that restores the very
+/// same samples.
+pub struct Known {
+    priv threshold: f64
+    /// For each channel.
+    priv clicks: Vec<Vec<Click>>
 }
 
 /// What one job of a `Grading` found.
 pub struct Graded {
     priv clicks: Vec<Click> = []
+    /// Those at the other threshold.
+    priv also: Vec<Click> = []
     priv hum: Option<Hum> = .None
     priv hiss: Option<Hiss> = .None
     /// The noise floor in dB, the mean and the mean square, or the loudness and the true peak: whichever the job measures.
@@ -94,7 +106,31 @@ pub fn Grading.plan(x: [f32], stereo: bool, sample_rate: u32) -> Grading fails {
     let rate = check_samples(x, sample_rate)?
     if stereo && x.len() % 2 != 0 { fail .OddLength }
     let sides: u64 = if stereo { 2 } else { 1 }
-    Grading { rate, sides, frames: x.len() / sides, parts: search_parts(x.len() / sides, rate) }
+    Grading { rate, sides, frames: x.len() / sides, parts: search_parts(x.len() / sides, rate), also: 0.0 }
+}
+
+/// Like `plan`, for a recording that goes on to be restored with `s`. If that starts with a search for clicks in these
+/// very samples, the grading finds them on the way: most of a search is the same for every threshold. `known` then
+/// has them for `Chain.start`.
+pub fn Grading.plan_ahead(x: [f32], stereo: bool, sample_rate: u32, s: Settings) -> Grading fails { Error } {
+    let g = Grading.plan(x, stereo, sample_rate)?
+    if s.declick is .Some(k) && !s.declip && !s.undo_riaa {
+        let level: f64 = k
+        g.also = level
+    }
+    g
+}
+
+/// The clicks for the restoration that `plan_ahead` was told about, from what the jobs found. `.None` after `plan`.
+pub fn Grading.known(g: Grading, parts: [Graded]) -> Option<Known> {
+    if !(g.also > 0.0) { return .None }
+    let clicks: Vec<Vec<Click>> = []
+    for side in 0..g.sides {
+        let all: Vec<Click> = []
+        for p in 0..g.parts { all.append_copy(parts[side * g.parts + p].also) }
+        clicks.push(move all)
+    }
+    .Some(Known { threshold: g.also, clicks: move clicks })
 }
 
 /// How many jobs there are.
@@ -105,6 +141,10 @@ pub fn Grading.job(g: Grading, x: [f32], i: u64) -> Graded {
     let searches = g.sides * g.parts
     if i < searches {
         let k: f64 = CRACKLE_SIGMAS
+        if g.also > 0.0 {
+            let both = search_part(x, g.sides, i / g.parts, g.rate, i % g.parts, [k, g.also])
+            return Graded { clicks: both[0].clone(), also: both[1].clone() }
+        }
         let found = search_part(x, g.sides, i / g.parts, g.rate, i % g.parts, [k])
         return Graded { clicks: found[0].clone() }
     }
