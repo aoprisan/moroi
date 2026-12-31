@@ -349,6 +349,18 @@ def refuses(page):
     ok("a file that isn't audio fails with a reason")
 
 
+def long_recording(folder, fixtures):
+    """Two minutes, because 20 seconds can be done before the server is stopped."""
+    path = folder / "long.wav"
+    with wave.open(str(fixtures / "damaged.wav"), "rb") as f:
+        form, sound = f.getparams(), f.readframes(f.getnframes())
+    with wave.open(str(path), "wb") as f:
+        f.setparams(form)
+        for _ in range(6):
+            f.writeframes(sound)
+    return path
+
+
 def outlives_a_restart(page, data, fixtures, server):
     page.click("text=Restore another")
     expect(page).to_have_url(URL + "/")
@@ -360,7 +372,7 @@ def outlives_a_restart(page, data, fixtures, server):
         route.abort() if pieces in (2, 3, 7) else route.continue_()
 
     page.route("**/_dreyri/upload", lose_some)
-    page.set_input_files("#recording", fixtures / "damaged.wav")
+    page.set_input_files("#recording", long_recording(data.parent, fixtures))
     page.evaluate("window.same = true")
     page.get_by_role("button", name="Restore").click()
     expect(page.locator("progress")).to_be_visible(timeout=60_000)
