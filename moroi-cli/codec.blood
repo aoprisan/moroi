@@ -49,6 +49,10 @@ priv fn has_tag(data: [u8], tag: [u8]) -> bool {
 }
 
 priv fn decode_wav(data: [u8]) -> Track fails { Fault } {
+    if plainly_stereo(data) {
+        let buf = audio.decode_wav(data) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
+        return Track { sample_rate: buf.sample_rate, stereo: true, samples: move buf.samples }
+    }
     // `audio.decode_wav` turns mono into stereo without saying so. Only the mono decoder reports
     // the channel count, so it goes first.
     let clip = audio.decode_wav_mono(data) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
@@ -58,6 +62,12 @@ priv fn decode_wav(data: [u8]) -> Track fails { Fault } {
     if clip.source_channels != 2 { fail Fault { msg: "only mono and stereo files are supported" } }
     let buf = audio.decode_wav(data) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
     Track { sample_rate: buf.sample_rate, stereo: true, samples: move buf.samples }
+}
+
+/// Whether a WAV file starts with its format, as nearly all do, and that says two channels. Then the mono decoder need
+/// not look first, which takes as much memory again as one channel.
+priv fn plainly_stereo(data: [u8]) -> bool {
+    data.len() >= 24 && std.slice.eq(data[8..16], b"WAVEfmt ") && std.bytes.load_u16_le(data, 22) == 2
 }
 
 priv fn decode_flac(data: [u8], max_pcm: u64) -> Track fails { Fault } {
@@ -129,6 +139,20 @@ pub fn encode(t: Track, to: Container) -> Vec<u8> fails { Fault } {
     // The canonical header is 44 bytes; an odd payload is followed by a pad byte.
     let format = flac.Format { sample_rate: t.sample_rate, channels: if t.stereo { 2 } else { 1 }, bits_per_sample: 24 }
     flac.encode(format, wav[44..44 + 3 * t.samples.len()]) catch { e => fail Fault { msg: flac_message(e) } }
+}
+
+/// Like `encode`, but takes `t`, so that nothing is copied on the way.
+pub fn encode_owned(move t: Track, to: Container) -> Vec<u8> fails { Fault } {
+    if to is .Mp3 { fail Fault { msg: "MP3 needs ffmpeg" } }
+    let (rate, stereo, count) = (t.sample_rate, t.stereo, t.samples.len())
+    let wav = if stereo {
+        audio.encode_wav_i24(audio.Buffer { sample_rate: rate, samples: move t.samples }) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
+    } else {
+        audio.encode_wav_mono_i24(t.samples, rate) catch { audio.Error { detail } => fail Fault { msg: detail.clone() } }
+    }
+    if to is .Wav { return wav }
+    let format = flac.Format { sample_rate: rate, channels: if stereo { 2 } else { 1 }, bits_per_sample: 24 }
+    flac.encode(format, wav[44..44 + 3 * count]) catch { e => fail Fault { msg: flac_message(e) } }
 }
 
 priv fn wav_bytes(t: Track) -> Vec<u8> fails { audio.Error } {

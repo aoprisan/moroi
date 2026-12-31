@@ -28,6 +28,12 @@ pub fn encode_as(t: Track, to: Container, scratch: str) -> Vec<u8> needs { std.s
     std.bytes.Bytes.into_vec(move data)
 }
 
+/// Like `encode_as`, but takes `t`, so that WAV and FLAC copy nothing on the way.
+pub fn encode_from(move t: Track, to: Container, scratch: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+    if to is .Mp3 { return encode_as(t, to, scratch)? }
+    encode_owned(move t, to)?
+}
+
 /// The sample rate of the MP3: that of the recording where MP3 has it, otherwise the closest that divides it well.
 priv fn mp3_rate(rate: u32) -> u32 {
     for r in [8_000u32, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000] { if rate == r { return r } }
