@@ -54,6 +54,8 @@ def ok(text):
 
 def restores(page, data, fixtures):
     page.locator("summary").click()
+    # MP3 needs ffmpeg, which this server may not use.
+    assert page.locator("#format option").count() == 2
     page.select_option("#format", "wav")
     page.locator("input[value=shellac]").check()
     page.locator("input[name=clicks][value=strong]").check()

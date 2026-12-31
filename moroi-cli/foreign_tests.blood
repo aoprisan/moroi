@@ -44,3 +44,11 @@ test "only files of unknown kinds are foreign" {
     // An M4A without sound is a broken one.
     assert (try read_known(b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00", 1000)).is_err()
 }
+
+test "an MP3 keeps the sample rate where the format has it" {
+    for (rate, want) in [(44_100u32, 44_100u32), (48_000, 48_000), (22_050, 22_050), (88_200, 44_100), (176_400, 44_100), (96_000, 48_000), (192_000, 48_000), (37_800, 48_000), (9_000, 24_000)] { assert mp3_rate(rate) == want }
+    let t = Track { sample_rate: 96_000, stereo: true, samples: [0.0, 0.0] }
+    let args = std.text.join(lame_args("/usr/bin/ffmpeg", t, "file:-x.mp3"), " ")
+    assert args.contains("-f f32le -ar 96000 -ac 2 -i pipe:0") && args.contains("-b:a 320k -ar 48000 -f mp3 file:-x.mp3")
+    assert container_of("Side A.MP3")? is .Mp3 && (try encode(t, .Mp3)).is_err()
+}

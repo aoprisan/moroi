@@ -2,7 +2,7 @@
 namespace moroi_server
 
 @derive(cli.Command)
-@cli.Command(name: "moroi-server", version: "0.14.0")
+@cli.Command(name: "moroi-server", version: "0.15.0")
 pub enum Command {
     /// Serve the page on this machine only; put Caddy or nginx in front for everyone else
     Serve {
@@ -22,7 +22,7 @@ pub enum Command {
         time_limit: u64,
         @cli.Command(help: "Request header in which your proxy writes the client's address, such as X-Forwarded-For", default: "", value_name: "HEADER")
         address_header: str,
-        @cli.Command(help: "Let an installed ffmpeg read files of other kinds. It then works on files from strangers, so give the server a container or an account of its own")
+        @cli.Command(help: "Let an installed ffmpeg read files of other kinds, and write MP3. It then works on files from strangers, so give the server a container or an account of its own")
         ffmpeg: bool,
     }
     /// Restore one job; the server runs this itself
@@ -33,7 +33,7 @@ pub enum Command {
         id: str,
         @cli.Command(help: "Most bytes of uncompressed audio", default: "500000000", value_name: "BYTES")
         max_pcm: u64,
-        @cli.Command(help: "Let ffmpeg read files of other kinds")
+        @cli.Command(help: "Let ffmpeg read files of other kinds, and write MP3")
         ffmpeg: bool,
     }
 }

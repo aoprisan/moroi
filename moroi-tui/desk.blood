@@ -35,6 +35,8 @@ priv struct Desk {
     players: Vec<Vec<str>>
     /// The person's folder, `~`.
     home: str
+    /// Whether there is an ffmpeg, which MP3 needs.
+    ffmpeg: bool
     watched: str
     /// The last thing said about the watched job, so that nothing is drawn for no reason.
     said: str
@@ -46,15 +48,15 @@ priv struct Desk {
 priv struct Sound { take: u64, id: str, version: Version, from: f64, length: f64, since: u64 }
 
 /// What the desk knows of the computer. It can't ask for the environment itself, because only the first task may.
-pub struct Surroundings { pub players: Vec<Vec<str>>, pub home: str }
+pub struct Surroundings { pub players: Vec<Vec<str>>, pub home: str, pub ffmpeg: bool }
 
-pub fn look_around() -> Surroundings needs { std.sys.Env, std.sys.Fs } { Surroundings { players: find_players(), home: std.sys.home_dir() ?? "~" } }
+pub fn look_around() -> Surroundings needs { std.sys.Env, std.sys.Fs } { Surroundings { players: find_players(), home: std.sys.home_dir() ?? "~", ffmpeg: std.sys.which("ffmpeg", .AllowScripts).is_some() } }
 
 /// Answers until `asks` is closed.
 pub fn run_desk(limits: moroi_jobs.Limits, around: Surroundings, asks: std.sync.Channel<Ask>, inbox: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, terminal.TermWakeSys } {
     // Nothing may write over the screen.
     provide { std.sys.Stdio.Null } {
-        let d = Desk { limits: limits.clone(), all_players: around.players.clone(), players: [], home: around.home.clone(), watched: "", said: "", sound: .None, child: .None }
+        let d = Desk { limits: limits.clone(), all_players: around.players.clone(), players: [], home: around.home.clone(), ffmpeg: around.ffmpeg, watched: "", said: "", sound: .None, child: .None }
         loop {
             let wait: u64 = if d.child is .Some(_) { 100_000_000 } else { 300_000_000 }
             let answer: Option<Msg> = match move asks.recv_timeout(wait) {
@@ -83,11 +85,13 @@ priv fn attend(mut d: Desk, ask: Ask) -> Option<Msg> needs { std.sys.Stdio, std.
             let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail unread(path, e) }
             if !(s.kind is .File) { fail moroi_jobs.refuse(422, "file", "that is not a file") }
             let order = moroi_jobs.order_of(choices, std.path.file_name(path) ?? "recording", s.len)?
+            can_save(d, order)?
             .Some(Msg.Taken { id: moroi_jobs.copy_in(d.limits, order, path)?, from: path.clone() })
         }
         .Again { id, choices } => {
             let (old, _) = moroi_jobs.find(d.limits.dir, id)?
             let order = moroi_jobs.order_of(choices, old.name, old.size)?
+            can_save(d, order)?
             .Some(Msg.Taken { id: moroi_jobs.again(d.limits, id, order)?, from: "" })
         }
         .Watch(id) => { d.watched = id.clone(); d.said = ""; .None }
@@ -110,6 +114,11 @@ priv fn attend(mut d: Desk, ask: Ask) -> Option<Msg> needs { std.sys.Stdio, std.
             .Some(Msg.Named { path: free_name(d.limits.dir, id, order, from, what) })
         }
     }
+}
+
+/// Says so in the form if the result could not be written, rather than after a copy.
+priv fn can_save(d: Desk, o: moroi_jobs.Order) fails { moroi_jobs.Refused } {
+    if o.format == "mp3" && !d.ffmpeg { fail moroi_jobs.refuse(422, "format", moroi_cli.NO_FFMPEG) }
 }
 
 /// `~` is the person's folder, as in a shell.

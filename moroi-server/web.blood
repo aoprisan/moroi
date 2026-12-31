@@ -132,7 +132,7 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
     }
 }
 
-priv fn audio_type(format: str) -> str { if format == "wav" { "audio/wav" } else { "audio/flac" } }
+priv fn audio_type(format: str) -> str { if format == "wav" { "audio/wav" } else if format == "mp3" { "audio/mpeg" } else { "audio/flac" } }
 
 /// From how the file begins, because its name can say anything. The job is done and was not decoded, so it is one of the two.
 priv fn original_format(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

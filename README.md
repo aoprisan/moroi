@@ -6,7 +6,7 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 |---|---|
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
 | `moroi-codecs` | Decodes MP3, AAC and ALAC, and reads M4A files. Pure as well, and knows nothing of `moroi`. |
-| `moroi-cli` | What the `moroi` command does. Reads mono or stereo WAV, FLAC, MP3 and M4A, and writes WAV and FLAC. |
+| `moroi-cli` | What the `moroi` command does. Reads mono or stereo WAV, FLAC, MP3 and M4A, and writes WAV and FLAC, and MP3 with the help of ffmpeg. |
 | `moroi-program` | The `moroi` command itself: `main`, around `moroi-cli`. |
 | `moroi-server` | A web page that takes a recording, restores it and offers the result. |
 | `moroi-tui` | The same as the page, in a terminal. |
@@ -60,10 +60,11 @@ A lossless recording (WAV, FLAC or ALAC) is better if you have the choice: compr
 If `ffmpeg` is installed, `moroi` and `moroi-tui` use it for the kinds of files they cannot read themselves: AIFF, CAF, Opus, Ogg, WMA, AC-3, HE-AAC, sound in most videos and others. `moroi` says so when it does. `moroi` does not include or need ffmpeg.
 
 - It reads the first track of sound, and mixes more than two channels down to stereo. A WAV or FLAC with more than two channels is refused.
+- Results can be saved as MP3 with 320 kbit/s (160 for mono): name the output `.mp3`, or choose it in `moroi-tui`. This needs an ffmpeg with LAME, as nearly all have. MP3 always loses a little, so keep a FLAC as the master copy.
 - Files that `moroi` knows but finds broken, too long or protected do not go to ffmpeg.
 - ffmpeg runs as a program of its own, may only open files of a fixed list of kinds (no playlists, which name other files) and no network addresses, and is stopped if it sends nothing for a minute or has used ten minutes of processor time. On Linux it gets at most 2 GB of memory.
 
-The server only does this when started with `--ffmpeg`. It then hands files from strangers to a large program with a history of security holes, so keep ffmpeg up to date, and give the server a container or an account that can reach nothing else.
+The server only does this, and only offers MP3, when started with `--ffmpeg`. It then hands files from strangers to a large program with a history of security holes, so keep ffmpeg up to date, and give the server a container or an account that can reach nothing else.
 
 ## Server
 

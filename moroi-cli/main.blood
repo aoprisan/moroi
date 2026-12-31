@@ -2,7 +2,7 @@
 namespace moroi_cli
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.14.0")
+@cli.Command(name: "moroi", version: "0.15.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
@@ -50,7 +50,7 @@ pub enum Command {
         folder: str,
         @cli.Command(help: "How many tracks there are, 1 to 40. Otherwise every clear silence separates two", value_name: "NUMBER")
         tracks: Option<u64>,
-        @cli.Command(help: "flac or wav, 24 bit", default: "flac", value_name: "NAME")
+        @cli.Command(help: "flac or wav with 24 bit, or mp3 with 320 kbit/s, which needs ffmpeg", default: "flac", value_name: "NAME")
         format: str,
     }
     /// List the playback curves
@@ -123,10 +123,11 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let how = volume_of(volume)?
             let container = container_of(output)?
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
+            can_write(container)?
             let before = read_track(input)?
             let (repaired, did) = restore_track(input, before, settings, { _ => () })?
             let (after, rise) = raise_track(input, repaired, how)?
-            write_file(output, encode(after, container)?)?
+            write_file(output, encode_as(after, container, scratch_for(output))?)?
             say("${repairs_text(did, settings)}${rise_text(rise)}\n")?
             let graded = grade_track(output, after)?
             say(change_text(grade_track(input, before)?, graded))?
@@ -138,7 +139,8 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
 }
 
 priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
-    let container: Container = if format == "flac" { .Flac } else if format == "wav" { .Wav } else { fail Fault { msg: "unknown format '$format': use flac or wav" } }
+    let container = Container.named(format) ?? { fail Fault { msg: "unknown format '$format': use flac, wav or mp3" } }
+    can_write(container)?
     let side = read_track(input)?
     let _ = fit_scale(mut side.samples)
     let found = tracks_in(input, side, count)?
@@ -158,7 +160,7 @@ priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { 
     let rate = side.sample_rate.to_f64()
     for i in 0..found.len() {
         let p = found[i]
-        write_file(paths[i], encode(cut(side, p), container)?)?
+        write_file(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?)?
         say("${paths[i]}: from ${duration(p.from.to_f64() / rate)}, ${duration((p.to - p.from).to_f64() / rate)} long\n")?
     }
     if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }
@@ -196,6 +198,9 @@ pub fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 priv fn say(text: str) needs { std.sys.Stdio } fails { Fault } {
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }
 }
+
+/// A name next to `path` that no other moroi uses.
+priv fn scratch_for(path: str) -> str needs { std.sys.Process } { "$path.${std.sys.Process.pid()}.part" }
 
 priv fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
     std.sys.Fs.write(path, data) catch {

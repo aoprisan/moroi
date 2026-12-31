@@ -1,0 +1,71 @@
+/// Results as MP3, written by an installed `ffmpeg` program with LAME. moroi has no MP3 encoder of its own.
+namespace moroi_cli
+
+/// For all of a file. LAME needs a minute or so for an hour of sound.
+priv const MP3_PATIENCE_NS: u64 = 1_800_000_000_000
+
+pub const NO_FFMPEG: str = "saving as MP3 needs ffmpeg, which is not installed; FLAC and WAV work without it"
+
+/// Samples that go to ffmpeg at a time.
+priv const PIECE: u64 = 65_536
+
+/// Fails with a reason when no result can be saved as `to` here. Ask first: a restoration takes minutes.
+pub fn can_write(to: Container) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+    if !(to is .Mp3) { return }
+    let quiet: Vec<f32> = Vec.filled(4_410, 0.0)
+    run_lame(Track { sample_rate: 44_100, stereo: false, samples: move quiet }, "pipe:1", "ffmpeg can't write MP3 here; it needs LAME (libmp3lame) for that. FLAC and WAV work without it")?
+}
+
+/// Like `encode`, for every container. ffmpeg first writes to the file `scratch`, which must be free to replace and is
+/// removed again: the start of an MP3 says how long it is, so it has to go back there at the end.
+pub fn encode_as(t: Track, to: Container, scratch: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+    if !(to is .Mp3) { return encode(t, to)? }
+    // Made here, so that a folder that can't be written to is named as the reason, and nobody else may read the file.
+    std.sys.Fs.write(scratch, []) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$scratch: ${kind.message()}" } }
+    defer { let _ = try std.sys.Fs.remove(scratch) }
+    run_lame(t, "file:$scratch", "ffmpeg could not write the MP3 file; the disk may be full")?
+    let data = std.sys.Fs.read_regular_bounded(scratch, MAX_BYTES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "the MP3 file is lost: ${kind.message()}" } }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+/// The sample rate of the MP3: that of the recording where MP3 has it, otherwise the closest that divides it well.
+priv fn mp3_rate(rate: u32) -> u32 {
+    for r in [8_000u32, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000] { if rate == r { return r } }
+    if rate % 11_025 == 0 && rate > 44_100 { 44_100 } else if rate > 24_000 { 48_000 } else { 24_000 }
+}
+
+/// 160 kbit/s for each channel, the most there is in stereo. LAME takes less by itself where a low rate allows no more.
+priv fn lame_args(program: str, t: Track, to: str) -> Vec<str> {
+    [
+        "-c", "ulimit -v 2000000 2>/dev/null; exec \"$$0\" \"$$@\"", program.clone(),
+        "-nostdin", "-hide_banner", "-loglevel", "quiet", "-y",
+        "-f", "f32le", "-ar", "${t.sample_rate}", "-ac", if t.stereo { "2" } else { "1" }, "-i", "pipe:0",
+        "-c:a", "libmp3lame", "-b:a", if t.stereo { "320k" } else { "160k" }, "-ar", "${mp3_rate(t.sample_rate)}", "-f", "mp3", to.clone(),
+    ]
+}
+
+/// `why` says what to think of a failure.
+priv fn run_lame(t: Track, to: str, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let program = std.sys.which("ffmpeg", .AllowScripts) ?? { fail Fault { msg: NO_FFMPEG.clone() } }
+    let failed = Fault { msg: why.clone() }
+    let command = std.sys.Command { program: "/bin/sh", args: lame_args(program, t, to), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: MP3_PATIENCE_NS }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail failed }
+    let at: u64 = 0
+    let piece = std.bytes.Bytes.new()
+    while at < t.samples.len() {
+        let end = std.num.min(at + PIECE, t.samples.len())
+        piece.clear()
+        for v in t.samples[at..end] { piece.push_u32_le(std.f32.to_bits(v)) }
+        // When it ended early, its status says so.
+        std.sys.IoChild.write_all(mut child, piece.view_of()) catch { std.sys.IoError { .. } => break }
+        at = end
+    }
+    if at < t.samples.len() {
+        std.sys.IoChild.abort(move child)
+        fail failed
+    }
+    std.sys.IoChild.close_stdin(mut child)
+    let ended = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => fail failed }
+    if !(ended is .Code { code: 0 }) { fail failed }
+}
