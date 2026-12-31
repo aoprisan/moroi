@@ -121,7 +121,7 @@ Done in 0.16.0. `tools/check_folder.py` has a FLAC, an MP3, an M4A, a WAV and a 
 
 What is left:
 
-- Tags of files that only ffmpeg reads are lost, and so are the `iXML`, `axml` and `cue` chunks of WAV files. The `bext` chunk of broadcast WAV files is kept from the version after 0.16.0 on. `tools/check_folder.py` has ffmpeg write one, and read it from the results.
+- Tags of files that only ffmpeg reads are lost, and so are the `iXML`, `axml` and `cue` chunks of WAV files. The `bext` chunk of broadcast WAV files is kept since 0.17.0. `tools/check_folder.py` has ffmpeg write one, and read it from the results.
 - A track is named after its side. Real titles need another program, or a way to type them in.
 - Folders within a folder are not looked at.
 
@@ -149,7 +149,7 @@ What is left:
 
 ### M9: 1.0
 
-Done in 0.16.0, except for the wait: the interfaces still have to go one release without a breaking change.
+Done in 0.16.0. The interfaces then went one release, 0.17.0, without a breaking change.
 
 - **What stays stable** is in [STABLE.md](STABLE.md). No option, field or name had to change for it. `tools/check_stable.py` compares them with a list in CI, so nothing goes unnoticed.
 - **`moroi-jobs` has tests of its own**: a disk that is full during the upload, the work and the report of a failure, a power cut that loses unsaved data in 40 different ways, a worker that dies, a stop, and one crash after the other.
@@ -166,7 +166,7 @@ Done in 0.16.0, except for the wait: the interfaces still have to go one release
 
 What is left:
 
-- 0.16.0 starts the count: if the release after it breaks nothing in STABLE.md, 1.0 can follow.
+- 0.17.0, the release after 0.16.0, breaks nothing in STABLE.md. So 1.0 can follow.
 - The review was done by the author of the code. Neither it nor Blood's HTTP package has had an independent audit, so the advice to run the server behind a proxy stays.
 - The process that restores a recording can still do whatever the server's account can. The README has a systemd unit that takes most of that away.
 

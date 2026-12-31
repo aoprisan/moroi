@@ -1,6 +1,6 @@
 # What stays stable
 
-From 1.0 on, anything listed here only changes in a way that breaks its users with a new major version (2.0). Until 1.0 it is a plan that is kept to as well as possible. 0.16.0 is the first release that is measured by it: the next one must not break anything here.
+From 1.0 on, anything listed here only changes in a way that breaks its users with a new major version (2.0). Until 1.0 it is a plan that is kept to as well as possible. 0.16.0 is the first release that is measured by it, and 0.17.0 broke nothing here.
 
 `tools/stable.txt` lists every option, address, field and name, and CI fails when one of them goes or changes.
 
