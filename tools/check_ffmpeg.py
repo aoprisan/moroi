@@ -1,6 +1,6 @@
 """Checks what moroi leaves to an installed ffmpeg: check_ffmpeg.py FIXTURES
 
-Needs build/moroi, build/moroi-server and ffmpeg with libopus, libvorbis. FIXTURES is what make_fixture.py wrote.
+Needs build/moroi, build/moroi-server and ffmpeg with libopus and libmp3lame. FIXTURES is what make_fixture.py wrote.
 It takes a minute, because one of its programs hangs and moroi waits that long for it.
 """
 
@@ -24,7 +24,7 @@ FFMPEG = shutil.which("ffmpeg")
 # Each kind of file, and how to make one.
 KINDS = {
     "a.opus": ["-c:a", "libopus"],
-    "a.ogg": ["-c:a", "libvorbis"],
+    "a.ogg": ["-c:a", "vorbis", "-strict", "experimental"],
     "a.wma": ["-c:a", "wmav2"],
     "a.aiff": [],
     "a.caf": ["-c:a", "pcm_s24be"],
