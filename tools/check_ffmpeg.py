@@ -241,17 +241,17 @@ def serves(folder, source):
         )
         job = upload(folder / "long.opus")
         for _ in range(3000):
-            if running(f"{job}/input"):
+            if running("file:input"):
                 break
             time.sleep(0.005)
         else:
             raise AssertionError("ffmpeg never ran")
         call("DELETE", f"/jobs/{job}")
         for _ in range(30):
-            if not running(f"{job}/input"):
+            if not running("file:input"):
                 break
             time.sleep(0.1)
-        assert not running(f"{job}/input") and not (folder / "on" / job).exists()
+        assert not running("file:input") and not (folder / "on" / job).exists()
 
     # One megabyte of 16-bit sound is less than six seconds.
     with Server(folder, "small", "--ffmpeg", "--max-upload", "1"):

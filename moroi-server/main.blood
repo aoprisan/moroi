@@ -29,8 +29,6 @@ pub enum Command {
     Work {
         @cli.Command(positional: true, help: "The server's data folder")
         data: str,
-        @cli.Command(positional: true, help: "The job")
-        id: str,
         @cli.Command(help: "Most bytes of uncompressed audio", default: "800000000", value_name: "BYTES")
         max_pcm: u64,
         @cli.Command(help: "Let ffmpeg read files of other kinds, and write MP3")
@@ -40,6 +38,20 @@ pub enum Command {
 
 @derive(Eq, Show)
 priv struct Stop { msg: str }
+
+/// Makes the data folder if it isn't there. Nobody else may list it, because the names in it are the keys to the jobs.
+priv fn make_private(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return std.sys.Fs.make_dir_all(dir)? }
+    let above = std.path.parent(dir) ?? ""
+    if above.len() > 0 { std.sys.Fs.make_dir_all(above)? }
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+}
+
+/// Whether others can list this folder.
+priv fn others_see(dir: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(dir) catch { std.sys.IoError { .. } => return false }
+    s.mode & 0o044 != 0
+}
 
 /// Keeps `value * scale` within range, so that a silly option cannot overflow.
 priv fn scaled(name: str, value: u64, scale: u64, most: u64) -> u64 fails { Stop } {
@@ -64,11 +76,16 @@ priv fn why(e: std.sys.IoError) -> str { if e.path.len() > 0 { "${e.path}: ${e.k
 
 priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     match command {
-        .Work { data, id, max_pcm, ffmpeg } => moroi_jobs.work(data, id, max_pcm, if ffmpeg { .Ffmpeg } else { .Nobody }) catch { moroi_jobs.Refused { msg, .. } => fail Stop { msg: msg.clone() } }
+        .Work { data, max_pcm, ffmpeg } => {
+            moroi_jobs.work(data, moroi_jobs.asked_job()?, max_pcm, if ffmpeg { .Ffmpeg } else { .Nobody })?
+        } catch { moroi_jobs.Refused { msg, .. } => fail Stop { msg: msg.clone() } }
         .Serve { data, port, max_upload, max_stored, max_jobs, keep, time_limit, address_header, ffmpeg } => {
-            std.sys.Fs.make_dir_all(data) catch { e => fail Stop { msg: why(e) } }
+            make_private(data) catch { e => fail Stop { msg: why(e) } }
             // The worker processes must find it whatever their folder is.
             let dir = std.sys.Fs.resolve(data) catch { e => fail Stop { msg: why(e) } }
+            if others_see(dir) {
+                std.sys.Stdio.eprintln("moroi-server: other people on this machine can list $dir, and so open every recording in it. `chmod 700` closes it")
+            }
             let limits = limits_for(dir, max_upload, max_stored, max_jobs, keep, ffmpeg)?
             let budget_ns = scaled("time-limit", time_limit, 60_000_000_000, 10_000)?
             serve(limits, port, budget_ns, address_header)?
@@ -91,7 +108,7 @@ priv fn page_limits(l: moroi_jobs.Limits) -> dreyri.Limits {
     }
 }
 
-priv fn serve(limits: moroi_jobs.Limits, port: u16, budget_ns: u64, address_header: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
+priv fn serve(limits: moroi_jobs.Limits, port: u16, budget_ns: u64, address_header: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
     let lock = (std.sys.Fs.try_lock_path("${limits.dir}/server") catch { e => fail Stop { msg: why(e) } })
         ?? { fail Stop { msg: "${limits.dir} is in use by another moroi-server" } }
     defer std.sys.Fs.Lock.release(move lock)
@@ -106,8 +123,9 @@ priv fn serve(limits: moroi_jobs.Limits, port: u16, budget_ns: u64, address_head
         api_max_body: PART_BYTES
         address_header: address_header.clone()
     }
+    let env = moroi_jobs.worker_env()
     let ended = scope {
-        let worker = fork { moroi_jobs.work_through(limits, budget_ns) }
+        let worker = fork { moroi_jobs.work_through(limits, budget_ns, env) }
         let tidier = fork { keep_tidy(limits) }
         let desk = fork {
             defer lane.abandon()

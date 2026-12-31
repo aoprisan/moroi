@@ -1,0 +1,238 @@
+/// What goes wrong around a job: a full disk, a worker that is killed, a crash, a restart. The disk is simulated where it has
+/// to be full or lose power. `tools/check_server.py` kills real processes.
+namespace moroi_jobs
+
+priv const FX_DIR: str = "/jobs"
+
+priv fn fx_limits() -> Limits { Limits { dir: FX_DIR.clone(), max_upload: 100_000, max_stored: 1_000_000, max_jobs: 3, keep_ms: 60_000, stall_ms: 30_000 } }
+
+priv fn fx_order(size: u64) -> Order {
+    Order { name: "Side A.wav", size, preset: "vinyl", format: "wav", clicks: .None, curve: .None, undo_riaa: false, denoise: .None, reference: .None }
+}
+
+/// Half a second of a mono tone with 16 bits, and one click.
+priv fn fx_wav() -> Vec<u8> {
+    let x: Vec<f32> = []
+    for i in 0..22_050 { x.push((0.3 * std.f64.sin(0.06 * i.to_f64())).to_f32()) }
+    x[9000] = 0.9
+    let w: Vec<u8> = []
+    w.push_bytes(b"RIFF")
+    w.push_u32_le((36 + 2 * x.len()).to_u32())
+    w.push_bytes(b"WAVEfmt ")
+    w.push_u32_le(16)
+    w.push_u16_le(1)
+    w.push_u16_le(1)
+    w.push_u32_le(44_100)
+    w.push_u32_le(88_200)
+    w.push_u16_le(2)
+    w.push_u16_le(16)
+    w.push_bytes(b"data")
+    w.push_u32_le((2 * x.len()).to_u32())
+    for v in x { w.push_u16_le((v.to_f64() * 32767.0).to_i32().to_u16()) }
+    w
+}
+
+/// From now on the disk holds `space` bytes, or any number for 0.
+priv fn fx_space(space: u64) needs { std.sim.Disk } { std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space }) }
+
+/// All that is on the disk of a job.
+priv fn fx_files(id: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("$FX_DIR/$id")? { out.push(e.name.clone()) }
+    std.slice.sort(mut out)
+    out
+}
+
+priv fn fx_arrive(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// A worker that ends without a word, as one does that is killed.
+priv layer DyingWorker: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { std.sys.Output { status: .Signal { number: 9 }, stdout: "", stderr: "" } }
+    fn self_path() -> str fails { std.sys.IoError } { "/moroi" }
+    fn pid() -> u32 { 7 }
+    // Nothing in these tests may be stopped.
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { assert false }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "a disk that fills up during the work fails the job with a reason, and gets its room back" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, DyingWorker, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        let l = fx_limits()
+        let wav = fx_wav()
+        // No room for the result, and no room for a single byte.
+        for spare in [5_000u64, 0] {
+            fx_space(0)
+            let id = create(l, fx_order(wav.len()))?
+            let _ = append(l, id, 0, wav)?
+            let taken: u64 = 0
+            for name in fx_files(id)? { taken += size_of(FX_DIR, id, name) }
+            fx_space(taken + spare)
+            work(FX_DIR, id, l.max_upload, .Nobody)?
+            let s = status(FX_DIR, id)?
+            assert s.phase is .Failed && s.note.contains("No space left") && s.received == wav.len()
+            assert fx_files(id)? == [".worker.lock", "job.json", "state.json"]
+            remove(FX_DIR, id)?
+        }
+    }
+}
+
+test "while a full disk takes no word about a dead worker, the queue waits, and then goes on" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.SimClock, std.sys.Random.Fixed, DyingWorker, std.sys.Stdio.Null, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        let l = fx_limits()
+        let id = create(l, fx_order(1))?
+        let _ = append(l, id, 0, [1u8])?
+        // Less than the files of the job that stay, so that its recording makes no room.
+        fx_space(1)
+        let went_on = scope {
+            let worker = fork { run_worker(l, id, 1_000_000_000, [], true) }
+            // It tries after one second and after six. Until then the job must not look finished.
+            let early = (try std.tasks.sleep(std.time.seconds(3))).is_ok() && read_state(FX_DIR, id) is .Some(s) && s.phase is .Queued
+            fx_space(0)
+            let ended = std.tasks.Task.join_ok(move worker)
+            early && ended
+        }
+        assert went_on
+        assert read_state(FX_DIR, id) is .Some(s) && s.phase is .Failed && s.note.contains("unexpectedly")
+        assert next_queued(FX_DIR) is .None
+    }
+}
+
+test "an upload that meets a full disk can go on when there is room" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        let l = fx_limits()
+        let id = create(l, fx_order(6))?
+        assert append(l, id, 0, [1u8, 2, 3])? == 3
+        let taken: u64 = 0
+        for name in fx_files(id)? { taken += size_of(FX_DIR, id, name) }
+        // Room for the last part, but not for the news that it was the last.
+        fx_space(taken + 3)
+        assert (try append(l, id, 3, [4u8, 5, 6])) is .Err(e) && e.code == "storage" && e.status == 500
+        assert status(FX_DIR, id)?.phase is .Uploading && status(FX_DIR, id)?.received == 3
+        fx_space(0)
+        assert append(l, id, 3, [4u8, 5, 6])? == 6
+        assert status(FX_DIR, id)?.phase is .Queued && std.sys.Fs.read(path_of(FX_DIR, id, "input"))? == [1u8, 2, 3, 4, 5, 6]
+
+        // A job that finds no room at all leaves no folder, which would count as one.
+        fx_space(1)
+        assert (try create(l, fx_order(6))) is .Err(e) && e.code == "storage"
+        assert list(FX_DIR)? == [id]
+    }
+}
+
+test "after a power cut, a job in the queue has all of its recording" {
+    for seed in 0..40u64 {
+        provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live, DyingWorker, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+            std.sys.Fs.make_dir_all(FX_DIR)?
+            let l = fx_limits()
+            let sent: Vec<u8> = Vec.filled(5_000, 77)
+            let id = create(l, fx_order(sent.len()))?
+            let _ = append(l, id, 0, sent[0..3_000])?
+            let _ = append(l, id, 3_000, sent[3_000..5_000])?
+            // As the page's uploads are written: nobody has seen to it that they are on the disk.
+            fx_arrive("/came", sent)?
+            let other = adopt(l, fx_order(sent.len()), "/came")?
+            std.sim.Disk.crash(seed)
+            requeue_interrupted(FX_DIR)
+            for one in [id, other] {
+                assert read_state(FX_DIR, one) is .Some(s) && s.phase is .Queued
+                assert std.sys.Fs.read(path_of(FX_DIR, one, "input"))? == sent
+            }
+        }
+    }
+}
+
+test "a job that crashes interrupt goes on twice, and is then given up" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live, DyingWorker, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        let l = fx_limits()
+        let id = create(l, fx_order(1))?
+        let _ = append(l, id, 0, [1u8])?
+        for time in 1..4u64 {
+            write_state(FX_DIR, id, State { phase: .Working, note: "Repairing clicks", percent: 20, since_ms: 1000 })?
+            // What a killed worker leaves behind. The number belongs to someone else now, and `DyingWorker` lets nobody be stopped.
+            std.sys.Fs.write(path_of(FX_DIR, id, "pid"), std.bytes.of_str("4242"))?
+            requeue_interrupted(FX_DIR)
+            assert !fx_files(id)?.contains("pid")
+            assert read_state(FX_DIR, id) is .Some(s) && (if time < 3 { s.phase is .Queued && s.since_ms == 1000 } else { s.phase is .Failed && s.note.contains("interrupted 3 times") })
+        }
+        // Waiting is no try.
+        let other = create(l, fx_order(1))?
+        let _ = append(l, other, 0, [1u8])?
+        for _ in 0..5 { requeue_interrupted(FX_DIR) }
+        assert next_queued(FX_DIR) == .Some(other)
+    }
+}
+
+test "a job that is stopped with the program goes back into the queue, and that is no try" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.SimClock, std.sys.Random.Fixed, DyingWorker, std.sys.Stdio.Null, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        let l = fx_limits()
+        let id = create(l, fx_order(1))?
+        let _ = append(l, id, 0, [1u8])?
+        write_state(FX_DIR, id, State { phase: .Working, note: "Repairing clicks", percent: 20, since_ms: 1000 })?
+        scope {
+            let worker = fork { run_worker(l, id, 1_000_000_000, [], true) }
+            let _ = try std.tasks.sleep(std.time.millis(200))
+            std.tasks.Task.cancel(move worker)
+        }
+        assert read_state(FX_DIR, id) is .Some(s) && s.phase is .Queued && s.since_ms == 1000
+        assert !fx_files(id)?.contains("tries")
+    }
+}
+
+test "only one worker at a time is on a job" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, DyingWorker, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Limits { dir: tmp.path().clone(), ..fx_limits() }
+        let wav = fx_wav()
+        let id = create(l, fx_order(wav.len()))?
+        let _ = append(l, id, 0, wav)?
+        assert !has_worker(l.dir, id)
+        let first = std.sys.Fs.lock_path(path_of(l.dir, id, "worker"))?
+        let busy = has_worker(l.dir, id)
+        let second = try work(l.dir, id, l.max_upload, .Nobody)
+        std.sys.Fs.Lock.release(move first)
+        assert busy && second is .Err(e) && e.code == "at_work"
+        // The second one left no word that could be taken for the first one's.
+        assert read_state(l.dir, id) is .Some(s) && s.phase is .Queued
+        work(l.dir, id, l.max_upload, .Nobody)?
+        assert status(l.dir, id)?.phase is .Done && !has_worker(l.dir, id)
+    }
+}
+
+test "a failed job makes room for others" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        // A recording takes four times its size in the end.
+        let l = Limits { max_stored: 4_000, ..fx_limits() }
+        let id = create(l, fx_order(1_000))?
+        assert (try create(l, fx_order(1_000))) is .Err(e) && e.code == "full"
+        give_up(FX_DIR, id, "It broke")?
+        let _ = create(l, fx_order(1_000))?
+    }
+}
+
+test "an order with an unknown or an endless setting is refused" {
+    let plain = std.json.encode(fx_order(1))
+    assert std.json.decode<Order>(plain)? == fx_order(1)
+    // Only what has no default must be there.
+    assert std.json.decode<Order>("{\"name\":\"a\",\"size\":1,\"preset\":\"tape\",\"format\":\"flac\",\"undo_riaa\":false}")?.dropouts
+    let odd = "${plain[0..plain.len() - 1]},\"denoize\":12}"
+    assert (try std.json.decode<Order>(odd)) is .Err(e) && e.field == .Some("denoize")
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all(FX_DIR)?
+        // It is only read when there is hiss to turn down, but it would be kept.
+        let long = Order { noise_sample: .Some(std.text.repeat("9", 5_000)), ..fx_order(1) }
+        assert (try create(fx_limits(), long)) is .Err(e) && e.code == "too_long"
+        assert list(FX_DIR)?.len() == 0
+    }
+}

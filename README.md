@@ -135,7 +135,44 @@ location / {
 
 Use HTTP/2 (`listen 443 ssl http2`), because each open page keeps a connection. The query of `/_dreyri/stream` holds the id of an open page, and whoever has it can act as that page. So don't write queries to the access log: [dreyri's guide](https://github.com/aoprisan/dreyri/blob/main/docs/DEPLOY.md) shows how, for both proxies.
 
-Scripts can use the JSON interface described at the top of `moroi-server/web.blood`. It takes uploads in parts of up to 4 MiB.
+Scripts can use the JSON interface described at the top of `moroi-server/web.blood`. It takes uploads in parts of up to 4 MiB. [STABLE.md](STABLE.md) says what will not change in it, in the commands and in the library.
+
+### When something breaks
+
+- **A restoration that crashes** or runs out of memory fails alone, with a note on its page. Its recording is deleted, so that it takes no more room.
+- **The server is killed or the machine goes down.** After the start, the job goes on from its beginning. One that was interrupted three times is given up, because it may be what brings the machine down. If a restoration outlived the server, the new one ends it first.
+- **The disk is full.** The upload or the job fails with that reason, and what it wrote is deleted. If there is no room even for that note, the queue waits and tries again every five seconds.
+
+### What strangers can do
+
+The parts of the server that take something from outside were read through and attacked for 1.0; `tools/check_server.py` repeats the attacks. The author of the code did this, so it is no independent audit, and Blood's HTTP package and TLS have had none either. So keep the proxy.
+
+- The address of a job is the key to it. It is not shown to other accounts on the machine, neither in the list of processes nor in the data folder, which only the server's account can open. **The access log of the proxy has it, though**, so keep that log private or leave out what comes after `/jobs/` and `/api/jobs/`.
+- If you made the data folder yourself and others can list it, the server says so at the start. `chmod 700` closes it.
+- Whoever can upload can also fill all places in the queue. Only a password in the proxy keeps strangers from that.
+- A recording is only checked for what it is after the upload, in the process that restores it. That process can do whatever the server's account can, so give the server an account that can't do much.
+
+With systemd, `/etc/systemd/system/moroi.service` could be:
+
+```ini
+[Service]
+ExecStart=/usr/local/bin/moroi-server serve /var/lib/moroi/data --address-header X-Forwarded-For
+DynamicUser=yes
+StateDirectory=moroi
+StateDirectoryMode=0700
+Restart=on-failure
+# A restoration that takes too much memory ends alone. By default systemd would stop the server with it.
+MemoryMax=8G
+OOMPolicy=continue
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ## What `restore` does
 

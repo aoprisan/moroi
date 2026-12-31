@@ -111,26 +111,45 @@ priv fn percent_of(levels: Vec<f64>, top: f64) -> Vec<u32> {
 }
 
 /// Restores one job after another until the task is cancelled. With `quiet`, what a worker process
-/// complains about is lost.
-pub fn work_through(l: Limits, budget_ns: u64, quiet: bool = false) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+/// complains about is lost. `env` is what `worker_env` gave, which has to be asked before any thread starts.
+pub fn work_through(l: Limits, budget_ns: u64, env: Vec<str>, quiet: bool = false) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     loop {
         if next_queued(l.dir) is .Some(id) {
-            if !run_worker(l, id, budget_ns, quiet) { return }
+            if !run_worker(l, id, budget_ns, env, quiet) { return }
         } else {
             std.tasks.sleep(std.time.millis(300)) catch { std.tasks.Cancelled { .. } => return }
         }
     }
 }
 
+/// The environment variable that tells a worker its job. Everyone on the machine can read the arguments of a process, and
+/// whoever knows the id of a job can get its recording.
+priv const JOB_VAR: str = "MOROI_JOB"
+
+/// The environment that worker processes get, but for their job.
+pub fn worker_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name != JOB_VAR { out.push("$name=$value") } }
+    out
+}
+
+/// The job that this worker process was started for.
+pub fn asked_job() -> str needs { std.sys.Env } fails { Refused } {
+    std.sys.Env.var(JOB_VAR) ?? { fail refuse(400, "no_job", "only the program itself starts a worker") }
+}
+
 /// Runs one job in its own process. Returns false when the program is stopping.
-priv fn run_worker(l: Limits, id: str, budget_ns: u64, quiet: bool) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    let args: Vec<str> = ["work", l.dir.clone(), id.clone(), "--max-pcm", "${l.max_upload}"]
+priv fn run_worker(l: Limits, id: str, budget_ns: u64, env: Vec<str>, quiet: bool) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let args: Vec<str> = ["work", l.dir.clone(), "--max-pcm", "${l.max_upload}"]
     if l.ffmpeg { args.push("--ffmpeg") }
+    let vars = env.clone()
+    vars.push("$JOB_VAR=$id")
     let result = try {
         std.sys.Process.run_status(std.sys.Command {
             program: std.sys.Process.self_path()?
             args
             cwd: ""
+            env: .Some(vars)
             stdout: .Null
             stderr: if quiet { .Null } else { .Inherit }
             timeout_ns: budget_ns
@@ -138,30 +157,46 @@ priv fn run_worker(l: Limits, id: str, budget_ns: u64, quiet: bool) -> bool need
     }
     std.sys.Fs.remove(path_of(l.dir, id, "pid")) catch { e => report("removing a process id", e) }
     if read_state(l.dir, id) is .Some(s) && (s.phase is .Done || s.phase is .Failed) { return true }
-    // Ctrl-C reaches the worker first. If the program is stopping too, leave the job as it is, and
-    // the next start of the server takes it up again.
-    std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return false }
+    // Ctrl-C reaches the worker first. If the program is stopping too, the next start of the server takes the job up again.
+    std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => {
+        if read_state(l.dir, id) is .Some(s) { put_back(l.dir, id, s.since_ms) }
+        return false
+    } }
     let note = match result {
         .Ok(_) => "The restoration stopped unexpectedly. The file may be damaged or too long."
         .Err(e) if e.kind is .TimedOut => "The restoration took too long and was stopped."
         .Err(_) => "The restoration could not be started."
     }
-    write_state(l.dir, id, State { phase: .Failed, note, percent: 0, since_ms: now_ms() }) catch { e => report("saving the state of a job", e) }
-    true
+    // While not even that can be written, no other job could do better. A job that was deleted needs no state.
+    let told = false
+    loop {
+        give_up(l.dir, id, note) catch { e => {
+            if e.kind is .NotFound { return true }
+            if !told { report("saving the state of a job", e) }
+            told = true
+            std.tasks.sleep(std.time.seconds(5)) catch { std.tasks.Cancelled { .. } => return false }
+            continue
+        } }
+        return true
+    }
 }
 
 /// The body of a worker process.
 pub fn work(dir: str, id: str, max_pcm: u64, help: moroi_cli.Help) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Refused } {
     let (order, _) = find(dir, id)?
+    let lock = std.sys.Fs.try_lock_path(path_of(dir, id, "worker")) catch { e => fail storage_fault(e) }
+    let held = lock ?? { fail refuse(409, "at_work", "another process is on this job") }
+    defer std.sys.Fs.Lock.release(move held)
     std.sys.Fs.write(path_of(dir, id, "pid"), std.bytes.of_str("${std.sys.Process.pid()}")) catch { e => report("saving a process id", e) }
     let last = try restore_job(dir, id, order, max_pcm, help)
     // The number may soon belong to another process.
     std.sys.Fs.remove(path_of(dir, id, "pid")) catch { e => report("removing a process id", e) }
-    let state = match last {
-        .Ok(_) => State { phase: .Done, note: "Finished", percent: 100, since_ms: now_ms() }
-        .Err(e) => State { phase: .Failed, note: e.msg.clone(), percent: 0, since_ms: now_ms() }
+    match last {
+        .Ok(_) => write_state(dir, id, State { phase: .Done, note: "Finished", percent: 100, since_ms: now_ms() }) catch { e => {
+            give_up(dir, id, storage_fault(e).msg) catch { more => fail storage_fault(more) }
+        } }
+        .Err(e) => give_up(dir, id, e.msg) catch { more => fail storage_fault(more) }
     }
-    write_state(dir, id, state) catch { e => fail storage_fault(e) }
 }
 
 priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_cli.Help) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Refused } {

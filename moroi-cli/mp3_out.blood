@@ -13,7 +13,7 @@ priv const PIECE: u64 = 65_536
 pub fn can_write(to: Container) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
     if !(to is .Mp3) { return }
     let quiet: Vec<f32> = Vec.filled(4_410, 0.0)
-    run_lame(Track { sample_rate: 44_100, stereo: false, samples: move quiet }, "pipe:1", "ffmpeg can't write MP3 here; it needs LAME (libmp3lame) for that. FLAC and WAV work without it")?
+    run_lame(Track { sample_rate: 44_100, stereo: false, samples: move quiet }, "", "pipe:1", "ffmpeg can't write MP3 here; it needs LAME (libmp3lame) for that. FLAC and WAV work without it")?
 }
 
 /// Like `encode`, for every container. ffmpeg first writes to the file `scratch`, which must be free to replace and is
@@ -23,7 +23,8 @@ pub fn encode_as(t: Track, to: Container, scratch: str) -> Vec<u8> needs { std.s
     // Made here, so that a folder that can't be written to is named as the reason, and nobody else may read the file.
     std.sys.Fs.write(scratch, []) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$scratch: ${kind.message()}" } }
     defer { let _ = try std.sys.Fs.remove(scratch) }
-    run_lame(t, "file:$scratch", "ffmpeg could not write the MP3 file; the disk may be full")?
+    let (folder, name) = apart(scratch)
+    run_lame(t, folder, "file:$name", "ffmpeg could not write the MP3 file; the disk may be full")?
     let data = std.sys.Fs.read_regular_bounded(scratch, MAX_BYTES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "the MP3 file is lost: ${kind.message()}" } }
     std.bytes.Bytes.into_vec(move data)
 }
@@ -50,11 +51,11 @@ priv fn lame_args(program: str, t: Track, to: str) -> Vec<str> {
     ]
 }
 
-/// `why` says what to think of a failure.
-priv fn run_lame(t: Track, to: str, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+/// Runs in `folder`. `why` says what to think of a failure.
+priv fn run_lame(t: Track, folder: str, to: str, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
     let program = std.sys.which("ffmpeg", .AllowScripts) ?? { fail Fault { msg: NO_FFMPEG.clone() } }
     let failed = Fault { msg: why.clone() }
-    let command = std.sys.Command { program: "/bin/sh", args: lame_args(program, t, to), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: MP3_PATIENCE_NS }
+    let command = std.sys.Command { program: "/bin/sh", args: lame_args(program, t, to), cwd: folder.clone(), stdout: .Null, stderr: .Null, timeout_ns: MP3_PATIENCE_NS }
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail failed }
     let at: u64 = 0

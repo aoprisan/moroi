@@ -1,0 +1,326 @@
+DELETE /api/jobs/{id}
+GET /api/info
+GET /api/jobs/{id}
+GET /api/jobs/{id}/input
+GET /api/jobs/{id}/level
+GET /api/jobs/{id}/output
+GET /api/jobs/{id}/removed
+GET /api/jobs/{id}/report
+GET /api/jobs/{id}/settings
+GET /api/jobs/{id}/tracks
+GET /api/jobs/{id}/tracks/{n}
+POST /api/jobs
+PUT /api/jobs/{id}/input
+command moroi analyze: 1 needed, 1 at most
+command moroi curves: 0 needed, 0 at most
+command moroi restore: 2 needed, 2 at most
+command moroi split: 2 needed, 2 at most
+command moroi-server serve: 1 needed, 1 at most
+command moroi-tui: 0 needed, 1 at most
+command moroi: 0 needed, 1 at most
+curve capitol-1942
+curve columbia-1925
+curve columbia-1938
+curve decca-1934
+curve decca-ffrr
+curve early-78
+curve emi-1931
+curve hmv-1931
+curve london-ffrr
+curve mercury
+curve mgm
+curve riaa
+curve victor-1938
+curve victor-1947
+error 400 bad_order
+error 400 empty_part
+error 400 offset
+error 404 not_found
+error 409 complete
+error 409 not_done
+error 409 not_ready
+error 409 offset
+error 413 too_large
+error 415 content_type
+error 422 channels
+error 422 clicks
+error 422 curve
+error 422 denoise
+error 422 empty
+error 422 format
+error 422 name
+error 422 noise_sample
+error 422 number
+error 422 part
+error 422 preset
+error 422 reference
+error 422 speed
+error 422 too_long
+error 422 tracks
+error 422 unusable
+error 422 volume
+error 500 random
+error 500 storage
+error 503 busy
+error 503 full
+moroi.Analysis.left: Vec<Click>
+moroi.Analysis.report: Report
+moroi.Analysis.right: Vec<Click>
+moroi.Click.len: u64
+moroi.Click.start: u64
+moroi.Click.strength: f64
+moroi.Corners.shelf_hz: f64
+moroi.Corners.treble_hz: f64
+moroi.Corners.turnover_hz: f64
+moroi.Curve.label: str
+moroi.Curve.name: str
+moroi.Curve.rolloff_db: f64
+moroi.Curve.turnover_hz: f64
+moroi.Error.BadNoiseSample
+moroi.Error.Empty
+moroi.Error.NonFinite
+moroi.Error.OddLength
+moroi.Error.UnsupportedRate
+moroi.Louder.held_db: f64
+moroi.Louder.raised_db: f64
+moroi.Louder.samples: Vec<f32>
+moroi.LoudnessTarget= f64 where self >= -40.0 && self <= -9.0
+moroi.Merge.delay: f64
+moroi.Merge.left: f64
+moroi.Merge.right: f64
+moroi.NotchQ= f64 where self >= 5.0 && self <= 80.0
+moroi.Piece.from: u64
+moroi.Piece.to: u64
+moroi.Reduction= f64 where self >= 1.0 && self <= 40.0
+moroi.ReferenceHz= f64 where self >= 20.0 && self <= 20000.0
+moroi.Report.channel_balance_db: f64
+moroi.Report.clicks_per_minute: f64
+moroi.Report.clipped_samples: u64
+moroi.Report.crackle_density: f64
+moroi.Report.dc_offset: f64
+moroi.Report.hiss_db: Option<f64> = .None
+moroi.Report.hum_hz: Option<u32>
+moroi.Report.hum_level_db: f64
+moroi.Report.lufs: f64
+moroi.Report.noise_floor_db: f64
+moroi.Report.true_peak_db: f64
+moroi.Restored.clicks: u64
+moroi.Restored.crackles: u64
+moroi.Restored.denoised: bool
+moroi.Restored.dropouts: u64
+moroi.Restored.gain_db: f64
+moroi.Restored.hiss_guessed: bool
+moroi.Restored.hum_hz: Option<u32>
+moroi.Restored.merged: Option<Merge> = .None
+moroi.Restored.peaks: u64
+moroi.Restored.samples: Vec<f32>
+moroi.Restored.wow_percent: Option<f64>
+moroi.RumbleHz= f64 where self >= 20.0 && self <= 200.0
+moroi.Settings.curve: Option<Corners> = .None
+moroi.Settings.declick: Option<Threshold>
+moroi.Settings.declip: bool = false
+moroi.Settings.decrackle: Option<Threshold> = .None
+moroi.Settings.dehum: Option<NotchQ>
+moroi.Settings.denoise: Option<Reduction> = .None
+moroi.Settings.dropouts: bool = false
+moroi.Settings.noise_sample: Option<Span> = .None
+moroi.Settings.reference: Option<ReferenceHz> = .None
+moroi.Settings.rumble: Option<RumbleHz>
+moroi.Settings.sides: Sides = .Both
+moroi.Settings.speed: Option<Speed> = .None
+moroi.Settings.undo_riaa: bool = false
+moroi.Sides.Both
+moroi.Sides.Left
+moroi.Sides.Mono
+moroi.Sides.Right
+moroi.Span.from: f64
+moroi.Span.to: f64
+moroi.Speed= f64 where self >= 0.4 && self <= 2.5
+moroi.Stage.Clicks
+moroi.Stage.Crackle
+moroi.Stage.Dropouts
+moroi.Stage.Filters
+moroi.Stage.Finishing
+moroi.Stage.Listening
+moroi.Stage.Peaks
+moroi.Strength.Gentle
+moroi.Strength.Normal
+moroi.Strength.Off
+moroi.Strength.Strong
+moroi.Threshold= f64 where self >= 2.0 && self <= 100.0
+moroi.TrackCount= u64 where self >= 1 && self <= 40
+moroi.Volume.Full
+moroi.Volume.Loudness(LoudnessTarget)
+moroi.Volume.Same
+moroi_cli.FolderFile.after: Option<moroi.Report> = .None
+moroi_cli.FolderFile.before: Option<moroi.Report> = .None
+moroi_cli.FolderFile.input: str
+moroi_cli.FolderFile.outcome: str
+moroi_cli.FolderFile.output: str
+moroi_cli.FolderFile.problem: str = ""
+moroi_cli.FolderFile.summary: str = ""
+moroi_cli.FolderFile.tracks: Vec<Place> = []
+moroi_cli.FolderReport.files: Vec<FolderFile>
+moroi_cli.FolderReport.moroi: str
+moroi_cli.FolderReport.settings: Recipe
+moroi_cli.Notes.after: Option<moroi.Report> = .None
+moroi_cli.Notes.before: Option<moroi.Report> = .None
+moroi_cli.Notes.input: str
+moroi_cli.Notes.moroi: str
+moroi_cli.Notes.settings: Recipe
+moroi_cli.Notes.sha256: str
+moroi_cli.Notes.summary: str = ""
+moroi_cli.Notes.tracks: Vec<Place> = []
+moroi_cli.Place.from_s: f64
+moroi_cli.Place.seconds: f64
+moroi_cli.Recipe.channels: Option<str> = .None
+moroi_cli.Recipe.clicks: str = "normal"
+moroi_cli.Recipe.curve: Option<str> = .None
+moroi_cli.Recipe.declip: bool = false
+moroi_cli.Recipe.denoise: Option<f64> = .None
+moroi_cli.Recipe.dropouts: bool = true
+moroi_cli.Recipe.first_track: u64 = 1
+moroi_cli.Recipe.noise_sample: Option<str> = .None
+moroi_cli.Recipe.part: Option<str> = .None
+moroi_cli.Recipe.preset: str = "vinyl"
+moroi_cli.Recipe.reference: Option<f64> = .None
+moroi_cli.Recipe.speed: Option<str> = .None
+moroi_cli.Recipe.tracks: Option<str> = .None
+moroi_cli.Recipe.undo_riaa: bool = false
+moroi_cli.Recipe.volume: Option<str> = .None
+moroi_cli.Repairs.clicks: u64
+moroi_cli.Repairs.crackles: u64
+moroi_cli.Repairs.denoised: bool
+moroi_cli.Repairs.dropouts: u64 = 0
+moroi_cli.Repairs.gain_db: f64
+moroi_cli.Repairs.hiss_guessed: bool = false
+moroi_cli.Repairs.hum_hz: Option<u32>
+moroi_cli.Repairs.merged: Option<moroi.Merge> = .None
+moroi_cli.Repairs.peaks: u64 = 0
+moroi_cli.Repairs.wow_percent: Option<f64>
+moroi_cli.Rise.held_db: f64
+moroi_cli.Rise.raised_db: f64
+moroi_jobs.CurveName.label: str
+moroi_jobs.CurveName.name: str
+moroi_jobs.Cut.from_s: f64
+moroi_jobs.Cut.seconds: f64
+moroi_jobs.Cut.size: u64
+moroi_jobs.Order.channels: Option<str> = .None
+moroi_jobs.Order.clicks: Option<str>
+moroi_jobs.Order.curve: Option<str>
+moroi_jobs.Order.declip: bool = false
+moroi_jobs.Order.denoise: Option<f64>
+moroi_jobs.Order.dropouts: bool = true
+moroi_jobs.Order.format: str
+moroi_jobs.Order.name: str
+moroi_jobs.Order.noise_sample: Option<str> = .None
+moroi_jobs.Order.part: Option<str> = .None
+moroi_jobs.Order.preset: str
+moroi_jobs.Order.reference: Option<f64>
+moroi_jobs.Order.size: u64
+moroi_jobs.Order.speed: Option<str> = .None
+moroi_jobs.Order.tracks: Option<u64> = .None
+moroi_jobs.Order.undo_riaa: bool
+moroi_jobs.Order.volume: Option<str> = .None
+moroi_jobs.Outcome.after: moroi.Report
+moroi_jobs.Outcome.before: moroi.Report
+moroi_jobs.Outcome.mono: bool = false
+moroi_jobs.Outcome.pieces: Option<u64> = .None
+moroi_jobs.Outcome.repairs: moroi_cli.Repairs
+moroi_jobs.Outcome.rise: Option<moroi_cli.Rise> = .None
+moroi_jobs.Outcome.shape: Option<Shape>
+moroi_jobs.Outcome.summary: str
+moroi_jobs.Outcome.tracks: Option<Vec<Cut>>
+moroi_jobs.Outcome.zip: u64 = 0
+moroi_jobs.Phase.Done
+moroi_jobs.Phase.Failed
+moroi_jobs.Phase.Queued
+moroi_jobs.Phase.Uploading
+moroi_jobs.Phase.Working
+moroi_jobs.Shape.after: Vec<u32>
+moroi_jobs.Shape.before: Vec<u32>
+moroi_jobs.Shape.quiet: Vec<f64> = []
+moroi_jobs.Shape.seconds: f64
+moroi_jobs.Status.ahead: u64
+moroi_jobs.Status.busy_s: u64
+moroi_jobs.Status.id: str
+moroi_jobs.Status.name: str
+moroi_jobs.Status.note: str
+moroi_jobs.Status.output_size: u64
+moroi_jobs.Status.percent: u32
+moroi_jobs.Status.phase: Phase
+moroi_jobs.Status.received: u64
+moroi_jobs.Status.removed: bool
+moroi_jobs.Status.size: u64
+moroi_server.Info.curves: Vec<moroi_jobs.CurveName>
+moroi_server.Info.keep_hours: f64
+moroi_server.Info.max_bytes: u64
+moroi_server.Info.part_bytes: u64
+moroi_server.Received.received: u64
+option moroi --help -h
+option moroi --version -V
+option moroi analyze --help -h
+option moroi analyze --json
+option moroi curves --help -h
+option moroi restore --channels VALUE
+option moroi restore --clicks VALUE default normal
+option moroi restore --curve VALUE
+option moroi restore --declip
+option moroi restore --denoise VALUE
+option moroi restore --first-track VALUE default 1
+option moroi restore --format VALUE default flac
+option moroi restore --help -h
+option moroi restore --keep-dropouts
+option moroi restore --like VALUE
+option moroi restore --noise-sample VALUE
+option moroi restore --part VALUE
+option moroi restore --preset VALUE default vinyl
+option moroi restore --reference VALUE
+option moroi restore --speed VALUE
+option moroi restore --tracks VALUE
+option moroi restore --undo-riaa
+option moroi restore --volume VALUE
+option moroi split --first-track VALUE default 1
+option moroi split --format VALUE default flac
+option moroi split --help -h
+option moroi split --tracks VALUE
+option moroi-server serve --address-header VALUE default ""
+option moroi-server serve --ffmpeg
+option moroi-server serve --help -h
+option moroi-server serve --keep VALUE default 24
+option moroi-server serve --max-jobs VALUE default 50
+option moroi-server serve --max-stored VALUE default 20000
+option moroi-server serve --max-upload VALUE default 800
+option moroi-server serve --port VALUE default 8080
+option moroi-server serve --time-limit VALUE default 60
+option moroi-tui --help -h
+option moroi-tui --version -V
+pub const moroi.RIAA: Corners
+pub fn moroi.Error.message(e: Error) -> str
+pub fn moroi.Report.is_hissy(r: Report) -> bool
+pub fn moroi.Settings.preset(name: str) -> Option<Settings>
+pub fn moroi.Settings.set_clicks(mut s: Settings, much: Strength)
+pub fn moroi.Settings.shellac() -> Settings
+pub fn moroi.Settings.tape() -> Settings
+pub fn moroi.Settings.vinyl() -> Settings
+pub fn moroi.Sides.named(name: str) -> Option<Sides>
+pub fn moroi.Strength.named(name: str) -> Option<Strength>
+pub fn moroi.analyze(buf: audio.Buffer) -> Analysis fails { Error }
+pub fn moroi.analyze_mono(x: [f32], sample_rate: u32) -> Analysis fails { Error }
+pub fn moroi.analyze_samples(x: [f32], stereo: bool, sample_rate: u32) -> Analysis fails { Error }
+pub fn moroi.change_speed(x: [f32], stereo: bool, by: Speed) -> Vec<f32>
+pub fn moroi.curves_78() -> Vec<Curve>
+pub fn moroi.find_curve(name: str) -> Option<Corners>
+pub fn moroi.find_tracks(buf: audio.Buffer, count: Option<TrackCount>) -> Vec<Piece> fails { Error }
+pub fn moroi.find_tracks_in(x: [f32], stereo: bool, sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error }
+pub fn moroi.find_tracks_mono(x: [f32], sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error }
+pub fn moroi.frames_at(frames: u64, by: Speed) -> u64
+pub fn moroi.moroi_analyze_json(samples: [f32], channels: u32, sample_rate: u32, mut out: [u8]) -> i32
+pub fn moroi.moroi_restore(mut samples: [f32], channels: u32, sample_rate: u32, preset: u32) -> i32
+pub fn moroi.raise_level(x: [f32], stereo: bool, sample_rate: u32, to: Volume) -> Louder fails { Error }
+pub fn moroi.removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64, merged: Option<Merge> = .None) -> Vec<f32> fails { Error }
+pub fn moroi.restore(buf: audio.Buffer, s: Settings) -> Restored fails { Error }
+pub fn moroi.restore_mono(x: [f32], sample_rate: u32, s: Settings) -> Restored fails { Error }
+pub fn moroi.restore_mono_watched(x: [f32], sample_rate: u32, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error }
+pub fn moroi.restore_watched(buf: audio.Buffer, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error }
+pub fn moroi.seems_mono(x: [f32], sample_rate: u32) -> bool

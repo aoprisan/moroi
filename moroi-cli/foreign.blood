@@ -37,6 +37,13 @@ pub fn decode_or_ask(path: str, data: [u8], max_pcm: u64, help: Help) -> Heard n
     }
 }
 
+/// The folder of a file, and its name there. ffmpeg gets the two apart, because everyone on the machine can read the
+/// arguments of a process, but not where it runs. The folder of a job is the key to it.
+priv fn apart(path: str) -> (str, str) {
+    let at = path.rfind("/") ?? return ("", path.clone())
+    (path[0..std.num.max(at, 1)].clone(), path[at + 1..path.len()].clone())
+}
+
 /// The first sound of the file, as an AU file on a pipe: its header tells the rate and channels, and it needs no length.
 /// If moroi is stopped, the pipe breaks, and ffmpeg ends.
 priv fn ffmpeg_args(program: str, path: str) -> Vec<str> {
@@ -52,7 +59,8 @@ priv fn ffmpeg_args(program: str, path: str) -> Vec<str> {
 }
 
 priv fn ask_ffmpeg(program: str, path: str, max_pcm: u64, why: str) -> Track needs { std.sys.Process } fails { Fault } {
-    let command = std.sys.Command { program: "/bin/sh", args: ffmpeg_args(program, path), cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0 }
+    let (folder, name) = apart(path)
+    let command = std.sys.Command { program: "/bin/sh", args: ffmpeg_args(program, name), cwd: folder, stdout: .Capture, stderr: .Null, timeout_ns: 0 }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) catch { e => fail Fault { msg: "$why; ffmpeg could not be started: ${e.kind.message()}" } }
     let sound = Incoming { head: std.bytes.Bytes.new(), format: .None, samples: [], rest: [] }
