@@ -1,0 +1,496 @@
+/// Tags and pictures in WAV, FLAC, MP3, AAC and M4A files. Whatever the file calls them, they get the names that FLAC files
+/// use, such as `ALBUMARTIST`. A broken tag is left out, and never a reason to refuse a file.
+namespace moroi_codecs
+
+/// A picture in a file, such as its cover.
+@derive(Eq, Show)
+pub struct Picture {
+    /// What it shows, with the numbers of ID3 and FLAC: 3 is the front cover.
+    pub kind: u32
+    pub mime: str
+    pub about: str
+    /// 0 when the file doesn't say.
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub depth: u32 = 0
+    pub colors: u32 = 0
+    pub data: Vec<u8>
+}
+
+/// What a file says about its music. A name can come more than once, such as `ARTIST`.
+@derive(Eq, Show)
+pub struct Tags {
+    pub texts: Vec<(str, str)>
+    pub pictures: Vec<Picture>
+}
+
+pub fn Tags.new() -> Tags { Tags { texts: [], pictures: [] } }
+
+pub fn Tags.is_empty(t: Tags) -> bool { t.texts.len() == 0 && t.pictures.len() == 0 }
+
+/// The first text of that name.
+pub fn Tags.get(t: Tags, name: str) -> Option<str> {
+    for (k, v) in t.texts { if k == name { return .Some(v.clone()) } }
+    .None
+}
+
+pub fn Tags.drop(mut t: Tags, name: str) {
+    let left: Vec<(str, str)> = []
+    for one in t.texts { if one.0 != name { left.push(one.clone()) } }
+    t.texts = move left
+}
+
+/// Makes `value` the only text of that name.
+pub fn Tags.set(mut t: Tags, name: str, value: str) {
+    t.drop(name)
+    t.add(name, value)
+}
+
+// More than this is no tag but an attack, or a mistake.
+priv const MOST_TEXTS: u64 = 1000
+priv const MOST_TEXT: u64 = 1_000_000
+priv const MOST_PICTURES: u64 = 20
+/// The most that fits into a FLAC file, less room for what stands before the picture.
+priv const MOST_PICTURE: u64 = 16_700_000
+priv const MOST_PICTURES_BYTES: u64 = 50_000_000
+
+/// What was true of the old samples only, or of the program that wrote them.
+priv const STALE: [str; 5] = ["ENCODER", "ENCODERSETTINGS", "ENCODEDBY", "ENCODED_BY", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"]
+
+fn Tags.add(mut t: Tags, name: str, value: str) {
+    let key = std.text.ascii_upper_str(name.trim())
+    let text = value.trim()
+    if key == "" || text == "" || key.len() > 200 || text.len() > MOST_TEXT || t.texts.len() >= MOST_TEXTS { return }
+    if key.starts_with("REPLAYGAIN_") || key.starts_with("R128_") || key.starts_with("ITUN") { return }
+    for old in STALE { if key == old { return } }
+    // The names that FLAC allows.
+    for c in std.bytes.of_str(key) { if c < 32 || c > 125 || c == 61 { return } }
+    let total: u64 = text.len()
+    for (k, v) in t.texts {
+        if k == key && v == text { return }
+        total += v.len()
+    }
+    if total > MOST_TEXT { return }
+    t.texts.push((key, text.clone()))
+}
+
+fn Tags.add_picture(mut t: Tags, move p: Picture) {
+    if p.data.len() == 0 || p.data.len() > MOST_PICTURE || t.pictures.len() >= MOST_PICTURES || p.about.len() > 10_000 || p.mime.len() > 100 { return }
+    // A link instead of a picture.
+    if p.mime == "-->" { return }
+    let total = p.data.len()
+    for old in t.pictures { total += old.data.len() }
+    if total <= MOST_PICTURES_BYTES { t.pictures.push(move p) }
+}
+
+/// Takes what `t` doesn't have from `more`.
+fn Tags.fill(mut t: Tags, more: Tags) {
+    let had: Vec<str> = []
+    for one in t.texts { had.push(one.0.clone()) }
+    for (k, v) in more.texts { if !had.contains(k) { t.add(k, v) } }
+    if t.pictures.len() == 0 { for p in more.pictures { t.add_picture(p.clone()) } }
+}
+
+/// `3/12` is a number and how many there are.
+fn Tags.add_count(mut t: Tags, name: str, total: str, value: str) {
+    let at = value.find("/") catch { std.NotFound { .. } => { t.add(name, value); return } }
+    t.add(name, value[0..at])
+    t.add(total, value[at + 1..value.len()])
+}
+
+/// The tags of a file, recognised by its content.
+pub fn tags_of(data: [u8]) -> Tags {
+    let t = Tags.new()
+    if data.len() < 12 { return t }
+    if std.slice.eq(data[0..4], b"RIFF") { wav_tags(data, mut t) }
+    else if std.slice.eq(data[0..4], b"fLaC") { flac_tags(data, mut t) }
+    else if is_mp4(data) { mp4_tags(data, mut t) }
+    else if std.slice.eq(data[0..3], b"ID3") {
+        id3_tags(data, mut t)
+        // Some programs put one there as well.
+        let end = id3_end(data)
+        if data.len() - end >= 12 && std.slice.eq(data[end..end + 4], b"fLaC") { flac_tags(data[end..data.len()], mut t) }
+    }
+    if t.texts.len() == 0 && format_of(data) is .Some(.Mp3) { id3v1_tags(data, mut t) }
+    t
+}
+
+priv fn lossy(bytes: [u8]) -> str {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    std.sys.decode_utf8_lossy(bytes[0..end].to_vec())
+}
+
+// FLAC
+
+priv fn flac_tags(data: [u8], mut t: Tags) {
+    let at: u64 = 4
+    while at + 4 <= data.len() {
+        let kind = data[at] & 0x7f
+        let last = data[at] >= 0x80
+        let size = std.bytes.load_u32_be(data, at).to_u64() & 0xff_ffff
+        at += 4
+        if size > data.len() - at { return }
+        if kind == 4 { vorbis_comments(data[at..at + size], mut t) }
+        if kind == 6 && flac_picture(data[at..at + size]) is .Some(p) { t.add_picture(p.clone()) }
+        at += size
+        if last { return }
+    }
+}
+
+priv fn vorbis_comments(b: [u8], mut t: Tags) {
+    if b.len() < 8 { return }
+    let vendor = std.bytes.load_u32_le(b, 0).to_u64()
+    if vendor > b.len() - 8 { return }
+    let at = 4 + vendor
+    let count = std.bytes.load_u32_le(b, at).to_u64()
+    at += 4
+    for _ in 0..std.num.min(count, MOST_TEXTS) {
+        if b.len() - at < 4 { return }
+        let size = std.bytes.load_u32_le(b, at).to_u64()
+        at += 4
+        if size > b.len() - at { return }
+        let text = lossy(b[at..at + size])
+        at += size
+        let mid = text.find("=") catch { std.NotFound { .. } => continue }
+        t.add(text[0..mid], text[mid + 1..text.len()])
+    }
+}
+
+priv fn flac_picture(b: [u8]) -> Option<Picture> {
+    if b.len() < 32 { return .None }
+    let kind = std.bytes.load_u32_be(b, 0)
+    let m = std.bytes.load_u32_be(b, 4).to_u64()
+    if m > b.len() - 32 { return .None }
+    let at = 8 + m
+    let d = std.bytes.load_u32_be(b, at).to_u64()
+    if d > b.len() - 32 - m { return .None }
+    let about = lossy(b[at + 4..at + 4 + d])
+    at += 4 + d
+    let size = std.bytes.load_u32_be(b, at + 16).to_u64()
+    if size > b.len() - at - 20 { return .None }
+    .Some(Picture {
+        kind, mime: lossy(b[8..8 + m]), about
+        width: std.bytes.load_u32_be(b, at), height: std.bytes.load_u32_be(b, at + 4)
+        depth: std.bytes.load_u32_be(b, at + 8), colors: std.bytes.load_u32_be(b, at + 12)
+        data: b[at + 20..at + 20 + size].to_vec()
+    })
+}
+
+// WAV
+
+/// The entries of a WAV file's `INFO` list, and what they are called here.
+priv const INFO_NAMES: [(str, str); 10] = [
+    ("INAM", "TITLE"), ("IART", "ARTIST"), ("IPRD", "ALBUM"), ("ICRD", "DATE"), ("IGNR", "GENRE"),
+    ("ICMT", "COMMENT"), ("ITRK", "TRACKNUMBER"), ("ICOP", "COPYRIGHT"), ("ISRC", "SOURCE"), ("IPRT", "TRACKNUMBER"),
+]
+
+/// The chunk at `at`: its name, where it lies, and where the next one starts.
+priv fn chunk_at(data: [u8], at: u64, end: u64) -> Option<(str, Span, u64)> {
+    if at > end || end - at < 8 { return .None }
+    let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+    let to = std.num.min(at + 8 + size, end)
+    .Some((lossy(data[at..at + 4]), Span { from: at + 8, to }, to + (to - at) % 2))
+}
+
+priv fn wav_tags(data: [u8], mut t: Tags) {
+    let info = Tags.new()
+    let at: u64 = 12
+    while chunk_at(data, at, data.len()) is .Some(c) {
+        let (name, inside, next) = (c.0.clone(), c.1, c.2)
+        let body = data[inside.from..inside.to]
+        if name == "id3 " || name == "ID3 " { id3_tags(body, mut t) }
+        if name == "LIST" && body.len() >= 4 && std.slice.eq(body[0..4], b"INFO") {
+            let k: u64 = 4
+            while chunk_at(body, k, body.len()) is .Some(e) {
+                for (short, long) in INFO_NAMES {
+                    if e.0 != short || info.get(long).is_some() { continue }
+                    info.add_count(long, if long == "TRACKNUMBER" { "TRACKTOTAL" } else { long }, lossy(body[e.1.from..e.1.to]))
+                }
+                k = e.2
+            }
+        }
+        at = next
+    }
+    t.fill(info)
+}
+
+// MP3 and AAC
+
+/// The frames of ID3 tags, as versions 2.3 and 2.4 and then 2.2 call them, and what they are called here.
+priv const ID3_NAMES: [(str, str, str); 27] = [
+    ("TIT2", "TT2", "TITLE"), ("TPE1", "TP1", "ARTIST"), ("TALB", "TAL", "ALBUM"), ("TPE2", "TP2", "ALBUMARTIST"),
+    ("TCOM", "TCM", "COMPOSER"), ("TRCK", "TRK", "TRACKNUMBER"), ("TPOS", "TPA", "DISCNUMBER"), ("TDRC", "", "DATE"),
+    ("TYER", "TYE", "DATE"), ("TDOR", "", "ORIGINALDATE"), ("TORY", "TOR", "ORIGINALDATE"), ("TCON", "TCO", "GENRE"),
+    ("TPE3", "TP3", "CONDUCTOR"), ("TPE4", "TP4", "REMIXER"), ("TEXT", "TXT", "LYRICIST"), ("TPUB", "TPB", "LABEL"),
+    ("TSRC", "TRC", "ISRC"), ("TCOP", "TCR", "COPYRIGHT"), ("TLAN", "TLA", "LANGUAGE"), ("TIT1", "TT1", "GROUPING"),
+    ("TIT3", "TT3", "SUBTITLE"), ("TBPM", "TBP", "BPM"), ("TMED", "TMT", "MEDIA"), ("TSOT", "TST", "TITLESORT"),
+    ("TSOP", "TSP", "ARTISTSORT"), ("TSOA", "TSA", "ALBUMSORT"), ("TCMP", "TCP", "COMPILATION"),
+]
+
+/// Four bytes that each carry seven bits.
+priv fn syncsafe(b: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..4u64 { n = (n << 7) | (b[at + i] & 0x7f).to_u64() }
+    n
+}
+
+/// Where the ID3 tag at the start of `data` ends.
+fn id3_end(data: [u8]) -> u64 {
+    if data.len() < 10 || !std.slice.eq(data[0..3], b"ID3") { return 0 }
+    let foot: u64 = if (data[5] & 0x10) != 0 { 10 } else { 0 }
+    std.num.min(10 + syncsafe(data, 6) + foot, data.len())
+}
+
+/// Takes out the zeros that keep a tag from looking like sound.
+priv fn resynced(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(b.len())
+    for i in 0..b.len() { if !(b[i] == 0 && i > 0 && b[i - 1] == 0xff) { out.push(b[i]) } }
+    out
+}
+
+priv fn id3_tags(data: [u8], mut t: Tags) {
+    if data.len() < 10 || !std.slice.eq(data[0..3], b"ID3") { return }
+    let version = data[3]
+    if version < 2 || version > 4 { return }
+    let flags = data[5]
+    let body = data[10..std.num.min(10 + syncsafe(data, 6), data.len())].to_vec()
+    // In version 2.4, each frame says so for itself.
+    if (flags & 0x80) != 0 && version < 4 { body = resynced(body) }
+    let at: u64 = 0
+    if (flags & 0x40) != 0 && version > 2 {
+        if body.len() < 4 { return }
+        at = if version == 3 { 4 + std.bytes.load_u32_be(body, 0).to_u64() } else { syncsafe(body, 0) }
+    }
+    let head: u64 = if version == 2 { 6 } else { 10 }
+    while at <= body.len() && body.len() - at >= head && body[at] != 0 {
+        let name = lossy(body[at..at + (if version == 2 { 3u64 } else { 4 })])
+        let size = match version {
+            2 => std.bytes.load_u32_be(body, at + 2).to_u64() & 0xff_ffff
+            3 => std.bytes.load_u32_be(body, at + 4).to_u64()
+            // Old versions of iTunes wrote plain numbers there.
+            _ => if ((body[at + 4] | body[at + 5] | body[at + 6] | body[at + 7]) & 0x80) != 0 { std.bytes.load_u32_be(body, at + 4).to_u64() } else { syncsafe(body, at + 4) }
+        }
+        let how: u8 = if version == 2 { 0 } else { body[at + 9] }
+        at += head
+        if size > body.len() - at { return }
+        let from = at
+        at += size
+        let end = at
+        if version == 3 {
+            // Compressed or encrypted.
+            if (how & 0xc0) != 0 { continue }
+            if (how & 0x20) != 0 { from += 1 }
+        }
+        if version == 4 {
+            if (how & 0x0c) != 0 { continue }
+            if (how & 0x40) != 0 { from += 1 }
+            if (how & 0x01) != 0 { from += 4 }
+        }
+        if from >= end { continue }
+        if version == 4 && (how & 0x02) != 0 { id3_frame(name, resynced(body[from..end]), mut t) } else { id3_frame(name, body[from..end], mut t) }
+    }
+}
+
+priv fn id3_frame(name: str, b: [u8], mut t: Tags) {
+    if b.len() < 2 { return }
+    let code = b[0]
+    if name == "TXXX" || name == "TXX" {
+        let parts = id3_texts(b[1..b.len()], code)
+        if parts.len() >= 2 { for i in 1..parts.len() { t.add(parts[0], parts[i]) } }
+        return
+    }
+    if name == "COMM" || name == "COM" || name == "USLT" || name == "ULT" {
+        if b.len() < 5 { return }
+        let parts = id3_texts(b[4..b.len()], code)
+        if parts.len() < 2 || std.text.ascii_upper_str(parts[0]).starts_with("ITUN") { return }
+        t.add(if name.starts_with("C") { "COMMENT" } else { "LYRICS" }, parts[1])
+        return
+    }
+    if name == "APIC" || name == "PIC" { id3_picture(name == "PIC", b, mut t); return }
+    for (new, old, key) in ID3_NAMES {
+        if name != new && name != old { continue }
+        for text in id3_texts(b[1..b.len()], code) {
+            if key == "TRACKNUMBER" { t.add_count(key, "TRACKTOTAL", text) }
+            else if key == "DISCNUMBER" { t.add_count(key, "DISCTOTAL", text) }
+            else if key == "GENRE" { t.add(key, genre_of(text)) }
+            else { t.add(key, text) }
+        }
+        return
+    }
+}
+
+/// The texts in `b`, which zeros separate, in one of the four codes of ID3.
+priv fn id3_texts(b: [u8], code: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let wide = code == 1 || code == 2
+    let at: u64 = 0
+    // Later texts may lack the mark that says which byte comes first.
+    let big = code == 2
+    while at < b.len() && out.len() < 100 {
+        let (end, next) = text_end(b, at, wide)
+        out.push(if wide { utf16_text(b[at..end], mut big) } else if code == 3 { lossy(b[at..end]) } else { latin1(b[at..end]) })
+        at = next
+    }
+    out
+}
+
+/// Where the text at `at` ends, and where the next one starts.
+priv fn text_end(b: [u8], at: u64, wide: bool) -> (u64, u64) {
+    let i = at
+    if wide {
+        while i + 1 < b.len() {
+            if b[i] == 0 && b[i + 1] == 0 { return (i, i + 2) }
+            i += 2
+        }
+        return (i, b.len())
+    }
+    while i < b.len() {
+        if b[i] == 0 { return (i, i + 1) }
+        i += 1
+    }
+    (i, i)
+}
+
+priv fn latin1(b: [u8]) -> str {
+    let out = ""
+    for c in b { std.text.push_scalar(mut out, c.to_u32()) }
+    out
+}
+
+priv fn utf16_text(b: [u8], mut big: bool) -> str {
+    let out = ""
+    let at: u64 = 0
+    if b.len() >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) {
+        big = b[0] == 0xfe
+        at = 2
+    }
+    while at + 2 <= b.len() {
+        let u = unit(b, at, big)
+        at += 2
+        if u >= 0xd800 && u < 0xdc00 && at + 2 <= b.len() {
+            let low = unit(b, at, big)
+            if low >= 0xdc00 && low < 0xe000 {
+                std.text.push_scalar(mut out, 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00))
+                at += 2
+                continue
+            }
+        }
+        std.text.push_scalar(mut out, if u >= 0xd800 && u < 0xe000 { 0xfffd } else { u })
+    }
+    out
+}
+
+priv fn unit(b: [u8], at: u64, big: bool) -> u32 { if big { std.bytes.load_u16_be(b, at).to_u32() } else { std.bytes.load_u16_le(b, at).to_u32() } }
+
+priv fn id3_picture(old: bool, b: [u8], mut t: Tags) {
+    let code = b[0]
+    let at: u64 = 1
+    let mime = ""
+    if old {
+        if b.len() < 6 { return }
+        let kind = std.text.ascii_upper_str(latin1(b[1..4]))
+        mime = if kind == "PNG" { "image/png" } else if kind == "-->" { kind } else { "image/jpeg" }
+        at = 4
+    } else {
+        let (end, next) = text_end(b, 1, false)
+        mime = latin1(b[1..end])
+        if mime == "" || mime == "image/" || mime == "image/jpg" { mime = "image/jpeg" }
+        at = next
+    }
+    if at + 1 >= b.len() { return }
+    let kind = b[at].to_u32()
+    let (end, next) = text_end(b, at + 1, code == 1 || code == 2)
+    let about = id3_texts(b[at + 1..end], code)
+    t.add_picture(Picture { kind, mime, about: if about.len() > 0 { about[0].clone() } else { "" }, data: b[next..b.len()].to_vec() })
+}
+
+/// The oldest tag, in the last 128 bytes of an MP3.
+priv fn id3v1_tags(data: [u8], mut t: Tags) {
+    if data.len() < 128 { return }
+    let b = data[data.len() - 128..data.len()]
+    if !std.slice.eq(b[0..3], b"TAG") { return }
+    let places: [(str, u64, u64); 5] = [("TITLE", 3, 33), ("ARTIST", 33, 63), ("ALBUM", 63, 93), ("DATE", 93, 97), ("COMMENT", 97, 127)]
+    for (name, from, to) in places { t.add(name, latin1(b[from..text_end(b[0..to], from, false).0])) }
+    if b[125] == 0 && b[126] != 0 { t.add("TRACKNUMBER", "${b[126]}") }
+    if b[127].to_u64() < GENRES.len() { t.add("GENRE", GENRES[b[127].to_u64()]) }
+}
+
+/// The numbers that stand for genres in ID3v1, and in MP4 files one higher.
+priv const GENRES: [str; 80] = [
+    "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age", "Oldies", "Other",
+    "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack",
+    "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion", "Trance", "Classical", "Instrumental", "Acid", "House", "Game",
+    "Sound Clip", "Gospel", "Noise", "Alternative Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop",
+    "Instrumental Rock", "Ethnic", "Gothic", "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream",
+    "Southern Rock", "Comedy", "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret",
+    "New Wave", "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical",
+    "Rock & Roll", "Hard Rock",
+]
+
+/// A genre can be `8`, `(8)`, `(8)Bebop` or a word.
+priv fn genre_of(text: str) -> str {
+    let number = text.trim().clone()
+    if number.starts_with("(") && (try number.find(")")).ok() is .Some(at) {
+        let rest = number[at + 1..number.len()].trim().clone()
+        if rest != "" && !rest.starts_with("(") { return rest }
+        number = number[1..at].clone()
+    }
+    let n = std.num.parse_u64(number) catch { std.Malformed { .. } | std.Overflow { .. } => return text.clone() }
+    if n < GENRES.len() { GENRES[n].clone() } else { text.clone() }
+}
+
+// M4A
+
+/// The entries of an MP4 file, and what they are called here. A leading `*` stands for the sign `©`, which is one byte there.
+priv const MP4_NAMES: [(str, str); 21] = [
+    ("*nam", "TITLE"), ("*ART", "ARTIST"), ("*alb", "ALBUM"), ("aART", "ALBUMARTIST"), ("*wrt", "COMPOSER"), ("*day", "DATE"),
+    ("*gen", "GENRE"), ("*cmt", "COMMENT"), ("*lyr", "LYRICS"), ("*grp", "GROUPING"), ("cprt", "COPYRIGHT"), ("desc", "DESCRIPTION"),
+    ("sonm", "TITLESORT"), ("soar", "ARTISTSORT"), ("soal", "ALBUMSORT"), ("*con", "CONDUCTOR"), ("*pub", "LABEL"),
+    ("trkn", "TRACKNUMBER"), ("disk", "DISCNUMBER"), ("gnre", "GENRE"), ("covr", ""),
+]
+
+priv fn mp4_tags(data: [u8], mut t: Tags) {
+    let all = Span { from: 0, to: data.len() }
+    let meta = box(data, all, ["moov", "udta", "meta"]) ?? { return }
+    // Its first four bytes are a version, except in QuickTime files.
+    let list = box(data, Span { from: std.num.min(meta.from + 4, meta.to), to: meta.to }, ["ilst"]) ?? box(data, meta, ["ilst"]) ?? { return }
+    let at = list.from
+    while box_at(data, at, list.to) is .Some(e) {
+        let (name, inside, next) = e
+        at = next
+        if name == letters("----") { mp4_free(data, inside, mut t); continue }
+        for (short, key) in MP4_NAMES {
+            let want = if short.starts_with("*") { 0xa900_0000 | (letters(short) & 0xff_ffff) } else { letters(short) }
+            if name != want { continue }
+            for value in boxes(data, inside, "data") {
+                if value.to - value.from < 8 { continue }
+                let b = data[value.from + 8..value.to]
+                if short == "covr" {
+                    let png = b.len() >= 4 && std.slice.eq(b[1..4], b"PNG")
+                    t.add_picture(Picture { kind: 3, mime: if png { "image/png" } else { "image/jpeg" }, about: "", data: b.to_vec() })
+                } else if short == "trkn" || short == "disk" {
+                    if b.len() < 6 { continue }
+                    let (n, of) = (std.bytes.load_u16_be(b, 2), std.bytes.load_u16_be(b, 4))
+                    if n > 0 { t.add(key, "$n") }
+                    if of > 0 { t.add(if short == "trkn" { "TRACKTOTAL" } else { "DISCTOTAL" }, "$of") }
+                } else if short == "gnre" {
+                    if b.len() < 2 { continue }
+                    let n = std.bytes.load_u16_be(b, 0).to_u64()
+                    if n > 0 && n <= GENRES.len() { t.add(key, GENRES[n - 1]) }
+                } else { t.add(key, lossy(b)) }
+            }
+        }
+    }
+}
+
+/// An entry with a name of its own.
+priv fn mp4_free(data: [u8], s: Span, mut t: Tags) {
+    let name = box(data, s, ["name"]) ?? { return }
+    if name.to - name.from < 4 { return }
+    let key = lossy(data[name.from + 4..name.to])
+    for value in boxes(data, s, "data") {
+        // Only text.
+        if value.to - value.from >= 8 && std.bytes.load_u32_be(data, value.from) == 1 { t.add(key, lossy(data[value.from + 8..value.to])) }
+    }
+}

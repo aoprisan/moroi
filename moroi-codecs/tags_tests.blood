@@ -1,0 +1,144 @@
+namespace moroi_codecs
+
+priv fn fx_tags() -> Tags {
+    let t = Tags.new()
+    for (k, v) in [("TITLE", "Séite – A"), ("ARTIST", "One"), ("ARTIST", "Two"), ("ALBUM", "Ålbum 日本 🎷"), ("TRACKNUMBER", "3"), ("TRACKTOTAL", "12"), ("DATE", "1961"), ("GENRE", "Jazz"), ("COMMENT", "a\nb"), ("MATRIX", "XEX 1-A")] { t.add(k, v) }
+    t.add_picture(Picture { kind: 3, mime: "image/png", about: "Front ü", data: b"\x89PNG\x00\xff\xe0\x00tail".to_vec() })
+    t
+}
+
+/// The texts by name, in no order that matters.
+priv fn fx_same(a: Tags, b: Tags) -> bool {
+    if a.texts.len() != b.texts.len() || a.pictures != b.pictures { return false }
+    for one in a.texts { if !b.texts.contains(one) { return false } }
+    true
+}
+
+priv fn fx_flac() -> Vec<u8> {
+    // The first block, an old comment, empty room, and what stands for the sound.
+    let f: Vec<u8> = b"fLaC\x00\x00\x00\x22".to_vec()
+    for i in 0..34u64 { f.push(i.to_u8()) }
+    f.push_bytes(b"\x04\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00")
+    f.push_bytes(b"\x81\x00\x00\x03\x00\x00\x00")
+    f.push_bytes(b"\xff\xf8sound")
+    f
+}
+
+priv fn fx_wave() -> Vec<u8> { b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x02\x03\x04".to_vec() }
+
+/// An MP3 frame of 417 bytes, twice.
+priv fn fx_mp3() -> Vec<u8> {
+    let f: Vec<u8> = []
+    for _ in 0..4u64 {
+        f.push_bytes(b"\xff\xfb\x90\x00")
+        for _ in 0..413u64 { f.push(0) }
+    }
+    f
+}
+
+test "tags come back as they were written, and the sound stays" {
+    let t = fx_tags()
+    let flac = fx_flac()
+    let made = tagged(flac, t).whole(flac)
+    assert fx_same(tags_of(made), t)
+    assert std.slice.eq(made[made.len() - 7..made.len()], b"\xff\xf8sound") && std.slice.eq(made[8..42], flac[8..42])
+    // One comment, and only the last block says that it is the last.
+    let at: u64 = 4
+    let comments: u64 = 0
+    while made[at] < 0x80 {
+        if made[at] == 4 { comments += 1 }
+        at += 4 + (std.bytes.load_u32_be(made, at) & 0xff_ffff).to_u64()
+    }
+    at += 4 + (std.bytes.load_u32_be(made, at) & 0xff_ffff).to_u64()
+    assert comments == 1 && at == made.len() - 7
+
+    let wav = fx_wave()
+    let sound = tagged(wav, t).whole(wav)
+    assert fx_same(tags_of(sound), t)
+    assert std.bytes.load_u32_le(sound, 4).to_u64() == sound.len() - 8 && std.slice.eq(sound[8..wav.len()], wav[8..wav.len()])
+
+    // What an encoder put in front goes.
+    let mp3: Vec<u8> = b"ID3\x04\x00\x00\x00\x00\x00\x02\x00\x00".to_vec()
+    mp3.push_bytes(fx_mp3())
+    let song = tagged(mp3, t).whole(mp3)
+    assert fx_same(tags_of(song), t)
+    assert std.slice.eq(song[id3_end(song)..song.len()], fx_mp3())
+    // Without tags, and in other files, nothing changes.
+    assert tagged(flac, Tags.new()).whole(flac) == flac
+    assert tagged(b"something else", t).whole(b"something else") == b"something else".to_vec()
+}
+
+test "old ID3 tags are read" {
+    // Version 2.2: a title in Latin-1, a track, a genre by number, and a JPEG.
+    let two = tags_of(b"ID3\x02\x00\x00\x00\x00\x00\x34TT2\x00\x00\x04\x00\xc4bcTRK\x00\x00\x05\x003/12TCO\x00\x00\x04\x00(8)PIC\x00\x00\x09\x00JPG\x03\x00\x01\x02\x03\x00\x00\x00")
+    assert two.get("TITLE") == .Some("Äbc") && two.get("TRACKNUMBER") == .Some("3") && two.get("TRACKTOTAL") == .Some("12") && two.get("GENRE") == .Some("Jazz")
+    assert two.pictures.len() == 1 && two.pictures[0].mime == "image/jpeg" && two.pictures[0].kind == 3 && std.slice.eq(two.pictures[0].data, [1u8, 2, 3])
+    // Version 2.3 with zeros put in after 0xff: UTF-16 of either order, with a pair of units for one sign.
+    let three = tags_of(b"ID3\x03\x00\x80\x00\x00\x00\x38TIT2\x00\x00\x00\x09\x00\x00\x01\xff\x00\xfeA\x00\x3c\xd8\xb7\xdfTPE1\x00\x00\x00\x05\x00\x00\x01\xfe\xff\x00\x00B\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    assert three.get("TITLE") == .Some("A🎷") && three.get("ARTIST") == .Some("B")
+    // Version 1.1, at the end of the file.
+    let one = fx_mp3()
+    let last: Vec<u8> = Vec.filled(128, 0u8)
+    for (at, text) in [(0u64, "TAG"), (3, "Song"), (33, "Band"), (93, "1961")] { for i in 0..text.len() { last[at + i] = std.bytes.of_str(text)[i] } }
+    last[126] = 7
+    last[127] = 8
+    one.push_bytes(last)
+    let old = tags_of(one)
+    assert old.get("TITLE") == .Some("Song") && old.get("ARTIST") == .Some("Band") && old.get("DATE") == .Some("1961") && old.get("TRACKNUMBER") == .Some("7") && old.get("GENRE") == .Some("Jazz")
+}
+
+priv fn fx_box(name: [u8], body: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_be((body.len() + 8).to_u32())
+    b.push_bytes(name)
+    b.push_bytes(body)
+    b
+}
+
+priv fn fx_mp4() -> Vec<u8> {
+    let list: Vec<u8> = []
+    for (name, kind, text) in [(b"\xa9nam", 1u8, b"T\xc3\xaftle".to_vec()), (b"trkn", 0u8, b"\x00\x00\x00\x03\x00\x0c\x00\x00".to_vec()), (b"covr", 14u8, b"\x89PNG\x01".to_vec())] {
+        let value: Vec<u8> = [0, 0, 0, kind, 0, 0, 0, 0]
+        value.push_bytes(text)
+        list.push_bytes(fx_box(name, fx_box(b"data", value)))
+    }
+    let free = fx_box(b"mean", b"\x00\x00\x00\x00com.apple.iTunes")
+    free.push_bytes(fx_box(b"name", b"\x00\x00\x00\x00matrix"))
+    free.push_bytes(fx_box(b"data", b"\x00\x00\x00\x01\x00\x00\x00\x00XEX 1"))
+    list.push_bytes(fx_box(b"----", free))
+    let meta: Vec<u8> = [0, 0, 0, 0]
+    meta.push_bytes(fx_box(b"ilst", list))
+    let file = fx_box(b"ftyp", b"M4A \x00\x00\x00\x00")
+    file.push_bytes(fx_box(b"moov", fx_box(b"udta", fx_box(b"meta", meta))))
+    file
+}
+
+test "the tags of an M4A file are read" {
+    let t = tags_of(fx_mp4())
+    assert t.get("TITLE") == .Some("Tïtle") && t.get("TRACKNUMBER") == .Some("3") && t.get("TRACKTOTAL") == .Some("12") && t.get("MATRIX") == .Some("XEX 1")
+    assert t.pictures.len() == 1 && t.pictures[0].mime == "image/png"
+}
+
+test "what was true of the old samples only is left out" {
+    let t = Tags.new()
+    for name in ["REPLAYGAIN_TRACK_GAIN", "r128_track_gain", "encoder", "iTunNORM", "a=b", "", "ü"] { t.add(name, "1") }
+    t.add("TITLE", "  ")
+    assert t.is_empty()
+    t.add("artist", " One ")
+    assert t.get("ARTIST") == .Some("One")
+}
+
+test "broken tags do no harm" {
+    let t = fx_tags()
+    let (flac, wav, mp3) = (fx_flac(), fx_wave(), fx_mp3())
+    let seeds = [tagged(flac, t).whole(flac), tagged(wav, t).whole(wav), tagged(mp3, t).whole(mp3), fx_mp4()]
+    for seed in seeds { for i in 0..std.num.min(seed.len(), 900) { let _ = tags_of(seed[0..i]) } }
+    verify.property(seed: 8, trials: 1500) { mut r =>
+        let data = seeds[r.uint_span(0, 3)].clone()
+        for _ in 0..r.uint_span(1, 20) { data[r.uint_span(0, std.num.min(data.len(), 700) - 1)] = if r.uint_span(0, 1) == 0 { 0xff } else { r.uint_span(0, 255).to_u8() } }
+        let read = tags_of(data)
+        // Whatever comes out can be written, and comes back.
+        let again = tags_of(tagged(flac, read).whole(flac))
+        read.texts.len() <= 1000 && again.texts.len() == read.texts.len()
+    }
+}

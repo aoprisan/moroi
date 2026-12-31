@@ -1,4 +1,4 @@
-/// Decoders for compressed audio: bytes in, samples out. Knows nothing of moroi.
+/// Decoders for compressed audio, bytes in and samples out, and tags for all kinds of files. Knows nothing of moroi.
 Package {
     name: "moroi_codecs"
     version: "0.15.0"
