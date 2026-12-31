@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: pip install --break-system-packages playwright==1.66.1 pyte==0.8.2 numpy
       - if: runner.os == 'macOS'
-        run: brew install ffmpeg mpg123 faad2 fdk-aac-encoder gnu-tar
+        run: brew install ffmpeg mpg123 faad2
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg mpg123 faad fdkaac
       - run: playwright install --with-deps chromium
