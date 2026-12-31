@@ -29,7 +29,7 @@ $ build/moroi curves                             # playback curves for --curve
 
 The command, the server and the terminal program share their work among the processors; the library itself runs one job after the other, and they call its jobs side by side. The result is the same on any number. One run of `moroi restore --preset vinyl` on a 22-minute side at 96 kHz and 24 bit, WAV to WAV, took 109 seconds and 1.9 GB of memory on four cores. That is about three and a half times the sound as it is worked on, 46 MB a minute at 96 kHz in stereo: reading and writing a file take that much, and the repairs less. A change of speed, a merge to mono, more volume and dense crackle throughout a side need more.
 
-The [releases](https://github.com/aoprisan/moroi/releases) have the programs ready to run. From the one after 0.15.0 on, there is an archive each for Linux x86-64, Linux arm64 and macOS arm64. The programs for macOS are not signed by a registered developer. If macOS refuses to open one that a browser downloaded, and you trust it, run `xattr -d com.apple.quarantine moroi moroi-server moroi-tui` in its folder.
+The [releases](https://github.com/aoprisan/moroi/releases) have the programs ready to run. From 0.16.0 on, there is an archive each for Linux x86-64, Linux arm64 and macOS arm64. The programs for macOS are not signed by a registered developer. If macOS refuses to open one that a browser downloaded, and you trust it, run `xattr -d com.apple.quarantine moroi moroi-server moroi-tui` in its folder.
 
 ## A folder of record sides
 

@@ -1,6 +1,6 @@
 # What stays stable
 
-From 1.0 on, anything listed here only changes in a way that breaks its users with a new major version (2.0). Until 1.0 it is a plan that is kept to as well as possible. The first release after 0.15.0 is the first to be measured by it.
+From 1.0 on, anything listed here only changes in a way that breaks its users with a new major version (2.0). Until 1.0 it is a plan that is kept to as well as possible. 0.16.0 is the first release that is measured by it: the next one must not break anything here.
 
 `tools/stable.txt` lists every option, address, field and name, and CI fails when one of them goes or changes.
 
@@ -22,7 +22,7 @@ This is the answers of the server, `analyze --json`, `.moroi.json` and `moroi-re
 - Fields keep their names, kind and unit. **New ones can come at any time, so ignore fields that you don't know.** Where a field can be `null`, it can also be missing.
 - `phase` is one of `Uploading`, `Queued`, `Working`, `Done` and `Failed`.
 - An order that was valid stays valid. The server refuses an order with a field that it does not know, so that a misspelt setting is not left out without a word. A script that uses a new setting therefore gets an error from an older server.
-- An error of the interface is `{"code": …, "message": …}` with an HTTP status from 400 up. `code` and the status stay; `message` is for people and may change. There can be new codes. A proxy, or the HTTP package for a request that is not even HTTP, may answer with something else.
+- An error of the interface is `{"code": …, "message": …}` with an HTTP status from 400 up. `code` and the status stay; `message` is for people and may change. There can be new codes. A proxy, or the HTTP package for a request that is not even HTTP, may answer with something else. After a 503, try again a second later: the server has just started, or is busy.
 - `moroi restore --like` reads the `.moroi.json` files of all earlier versions. With another version than the one that wrote it the sound may differ, and the command says so.
 
 The top of `moroi-server/web.blood` lists the addresses, and `Order` in `moroi-jobs/jobs.blood` the settings. Not promised: the files in the data folder, although a new version goes on with the jobs of the one before, and everything under `/_dreyri/` and `/jobs/`, which belongs to the page.

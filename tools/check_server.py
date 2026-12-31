@@ -5,6 +5,7 @@ It kills the server and its workers in the middle of a job, sends what no browse
 machine could see. `moroi-jobs/jobs_tests.blood` has the full disk and the power cut.
 """
 
+import atexit
 import json
 import os
 import signal
@@ -70,13 +71,18 @@ class Server:
     def __init__(self, data):
         self.data = data
         self.log = open(data.parent / "log", "a+")
+        with socket.socket() as line:
+            assert line.connect_ex(("127.0.0.1", PORT)) != 0, f"something else is on port {PORT}"
         self.run = subprocess.Popen([SERVER, "serve", str(data), "--port", str(PORT)], stderr=self.log)
+        # Whatever goes wrong, it doesn't outlive this check.
+        atexit.register(self.run.kill)
         until("the server answers", self.answers)
 
     def answers(self):
         assert self.run.poll() is None, "the server ended"
         try:
-            return call("GET", "/_dreyri/health")[0] == 200
+            # Its health is fine some milliseconds before this is; until then there is a 503.
+            return call("GET", "/api/info")[0] == 200
         except (urllib.error.URLError, ConnectionError):
             return False
 
