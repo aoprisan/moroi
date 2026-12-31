@@ -26,8 +26,9 @@ priv fn ar_fit(x: [f32], from: u64, to: u64, order: u64) -> Vec<f64> {
         c = next
     }
     let r = autocorrelation(w, order)
-    // A -90 dB white floor keeps pure tones from making the system singular.
-    r[0] = r[0] * (1.0 + 1.0e-9)
+    // A -60 dB white floor. Without one, pure tones make the system singular. With a much lower one, the model of a recording
+    // that was brought to a higher sample rate predicts its empty top band almost perfectly, and the click spoils that model.
+    r[0] = r[0] * (1.0 + 1.0e-6)
     levinson(r, order)
 }
 

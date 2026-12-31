@@ -266,7 +266,7 @@ priv fn ref_ar_fit(x: [f32], from: u64, to: u64, order: u64) -> Vec<f64> {
         r.push(acc)
     }
     // A -90 dB white floor keeps pure tones from making the system singular.
-    r[0] = r[0] * (1.0 + 1.0e-9)
+    r[0] = r[0] * (1.0 + 1.0e-6)
     ref_levinson(r, order)
 }
 
