@@ -202,6 +202,23 @@ Clicks don't matter. Tracks last at least 20 seconds. Each file starts 0.3 secon
 `--tracks NUMBER` helps when that goes wrong: it takes the longest gaps, and accepts shorter ones, from 0.4 seconds.
 Live records and medleys have no gaps, and a long pause within a piece looks like one.
 
+## How many clicks it finds
+
+Measured with `tools/check_clicks.py` on noise from 78 rpm records mixed into clean music, so that the truth is known. The music was 30 and 15 dB above the hiss, and no setting was tuned on these discs. Clicks count if they stand out of the music enough to be heard.
+
+| Preset | Found, recorded piano, strings and winds | False a minute | Found, synthetic drums | False a minute |
+|---|---|---|---|---|
+| `tape` | 1 to 2% | 6 to 10 | 1 to 2% | 7 to 9 |
+| `vinyl` | 48 to 56% | 7 to 10 | 49 to 50% | 14 to 19 |
+| `shellac` | 88 to 90% | 135 to 626 | 81 to 83% | 619 to 971 |
+
+- Use `shellac` for 78s. `vinyl` leaves half of their clicks, the weaker ones.
+- The false ones of `shellac` are weak, and repairing them did no harm to piano, strings, winds and voice: the treble came out closer to the clean music than with `vinyl`. **With drums and little noise it did harm**, more than the clicks had done. There, use `vinyl`.
+- Some false ones are not. `tape` reports about as many whatever the music, so they are probably thumps in the noise that the plain rule for the truth misses.
+- There are no recorded drums or voices in this, and no noise from vinyl. Nobody has compared the results by ear.
+
+The noise is the [Gramophone Record Noise Dataset](https://research.spa.aalto.fi/publications/papers/icassp22-denoising/) by Moliner and Välimäki. It states no licence, so it is not in this repository. The recorded music is from [MusicNet](https://zenodo.org/records/5120004) (CC BY 4.0), without transfers from old records, which have clicks of their own.
+
 ## What the report means
 
 | Field | Meaning |
@@ -232,7 +249,7 @@ blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.w
 
 `blood bench moroi` times grading, the search for clicks, denoising and whole restorations at 44.1 and 96 kHz. Save a run with `--save FILE` before a change and pass `--compare FILE` after it. `moroi/reference_tests.blood` holds the plain versions of what was made faster, and the tests that the fast ones give the very same samples.
 
-`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. CI runs all of this on Linux for every push.
+`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. `tools/check_clicks.py --baseline tools/clicks_made.json` counts the clicks that are found, missed and imagined for each preset and kind of music, and fails if there are more of the last two than before. By default both the music and the noise are synthetic, so its rates say what a change did, not how well real records fare; `--noise DIR` and `--music DIR` take recordings. CI runs all of this on Linux for every push.
 
 To release, set the new version in every `package.blood` and in the three programs, run `blood pkg lock`, and merge that. `tools/version.sh` tells whether one was missed. Then publish a release on GitHub whose tag is `v` and that version. About ten minutes later `.github/workflows/release.yml` has tested the tag, built the programs and attached them with their checksums. If a check fails, the release stays without files, and the failed run says why.
 

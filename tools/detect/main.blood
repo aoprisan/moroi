@@ -1,0 +1,23 @@
+/// detect THRESHOLD IN...: a line for each impulse in the first channel of each WAV file: file number, start, length, strength.
+namespace detect
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let names = std.os.args()
+        if names.len() < 2 { std.sys.Stdio.eprintln("usage: detect THRESHOLD IN..."); return 2 }
+        let level = std.num.parse_f64(names[0]) ?? { std.sys.Stdio.eprintln("not a number: ${names[0]}"); return 2 }
+        let k = moroi.Threshold.check(level) ?? { std.sys.Stdio.eprintln("not a threshold: ${names[0]}"); return 2 }
+        let out = ""
+        for f in 1..names.len() {
+            let data = std.sys.Fs.read(names[f]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${names[f]}"); return 2 } }
+            let a = audio.decode_wav(data) catch { audio.Error { detail } => { std.sys.Stdio.eprintln("${names[f]}: $detail"); return 2 } }
+            // A mono file comes with its channel twice.
+            let x: Vec<f32> = Vec.with_capacity(a.samples.len() / 2)
+            for i in 0..a.samples.len() / 2 { x.push(a.samples[i * 2]) }
+            let rate = moroi.SampleRate.check(a.sample_rate) ?? { std.sys.Stdio.eprintln("${names[f]}: sample rate"); return 2 }
+            for c in moroi.detect_clicks(x, rate, k) { out.push("${f - 1} ${c.start} ${c.len} ${c.strength}\n") }
+        }
+        std.sys.Stdio.write_out(out) catch { e => { std.sys.Stdio.eprintln("cannot write: ${e.kind.message()}"); return 2 } }
+        0
+    }
+}

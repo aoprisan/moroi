@@ -38,6 +38,8 @@ jobs:
         run: |
           build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac
           build/moroi analyze build/worn.flac
+      - run: blood build detect.main -o build/detect
+      - run: python3 tools/check_clicks.py --baseline tools/clicks_made.json # No more clicks missed or imagined than before.
       - run: python3 tools/check_ffmpeg.py build/fixture
       - run: python3 tools/check_page.py build/fixture
       - run: python3 tools/check_tui.py build/fixture

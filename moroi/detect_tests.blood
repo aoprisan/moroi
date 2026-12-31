@@ -130,6 +130,25 @@ test "detected clicks are ordered, disjoint and in range" {
     }
 }
 
+/// `x` at twice the rate and with 16 bits, as an editor would save it: nothing is left in the upper half of the band.
+priv fn fx_upsampled(x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(audio.resampled_frames(x.len(), FS, 2 * FS), 0.0)
+    let rs = audio.MonoResampler.new(FS, 2 * FS)
+    let counts = rs.process(x, mut out)
+    out.truncate(counts.written)
+    for v in mut out { v = (std.f64.round(v.to_f64() * 32768.0) / 32768.0).to_f32() }
+    out
+}
+
+test "clicks are found after a recording was brought to twice its sample rate" {
+    let x = fx_music(TEN_S, 3)
+    let truth = fx_clicks(mut x, 40, 0.1, 0.5, 9)
+    for c in mut truth { c = Click { start: 2 * c.start, len: 2 * c.len, strength: c.strength } }
+    let s = fx_score(truth, detect_clicks(fx_upsampled(x), SampleRate(96000), CLICK_SIGMAS))
+    let _ = dbg("$s")
+    assert s.recall >= 0.97 && s.precision >= 0.97
+}
+
 /// A drum machine: a stick of 8 samples and the skin behind it, twice a second, over quiet music. Returns the hits.
 priv fn fx_drums(mut x: Vec<f32>, seed: u64) -> Vec<u64> {
     let st = seed
