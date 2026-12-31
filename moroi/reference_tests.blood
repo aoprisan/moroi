@@ -1,0 +1,388 @@
+/// The click search as it was before it was split into stretches: one pass over all of a channel, with every
+/// buffer as long as the channel. Kept word for word, so that the tests can hold the search in stretches against it.
+namespace moroi
+
+/// Finds impulses of at least `threshold` deviations in one channel, in time order and without
+/// overlap. `x` must be finite.
+priv fn ref_detect_clicks(x: [f32], rate: SampleRate, threshold: Threshold) -> Vec<Click> {
+    let g = layout_of(x.len(), rate)
+    // Two-sided prediction needs a neighbourhood; there is none in a few samples.
+    if g.n < 4 * g.order { return [] }
+    let k: f64 = threshold
+    let frames = (g.n + g.hop - 1) / g.hop
+    let score: Vec<f32> = Vec.filled(g.n, 0.0)
+    let ahead: Vec<f32> = Vec.filled(g.n, 0.0)
+    let models: Vec<f64> = Vec.with_capacity(frames * g.order)
+    for f in 0..frames {
+        let a = ref_score_frame(x, x, g, f, mut score, mut ahead)
+        models.append_copy(a)
+    }
+    let found = ref_find_runs(score, ahead, g, k)
+    let bridged: Vec<f32> = []
+    for pass in 0..2 {
+        if found.len() == 0 { return found }
+        let known = if pass == 0 { ref_dominant(found, g, frames) } else { found.clone() }
+        let clean: Vec<f32> = x.to_vec()
+        let dirty: Vec<bool> = Vec.filled(frames, false)
+        for c in known {
+            let f = c.start / g.hop
+            ref_bridge(mut clean, c, models[f * g.order..(f + 1) * g.order])
+        }
+        // A frame's window reaches half a hop past its edges. Every frame near any suspect is
+        // scored again, including suspects not bridged yet.
+        for c in found {
+            let lo = c.start - std.num.min(c.start, g.hop)
+            let hi = std.num.min(c.start + c.len + g.hop, g.n - 1)
+            for d in (lo / g.hop)..=(hi / g.hop) { dirty[d] = true }
+        }
+        for f in 0..frames {
+            if !dirty[f] { continue }
+            let a = ref_score_frame(x, clean, g, f, mut score, mut ahead)
+            for i in 0..g.order { models[f * g.order + i] = a[i] }
+        }
+        found = ref_find_runs(score, ahead, g, k)
+        bridged = move clean
+    }
+    let out: Vec<Click> = Vec.with_capacity(found.len())
+    for c in found { if c.strength < HIT_SIGMAS || !ref_starts_something(x, bridged, g, c) { out.push(c) } }
+    out
+}
+
+/// Whether the impulse `k` in `x` is the attack of a hit. `clean` is `x` without the other suspects, so that a click
+/// near this one is not taken for what it started.
+priv fn ref_starts_something(x: [f32], clean: [f32], g: Layout, k: Click) -> bool {
+    let ms = std.num.max(g.max_len / 5, 1)
+    let end = k.start + k.len
+    if k.start < 16 * ms || end + 17 * ms > g.n { return false }
+    // Over 15 ms, and right around the impulse: a note that starts a little earlier or later is no reason to keep damage.
+    let rise = ref_rise_between(clean[k.start - 15 * ms..k.start - 3], clean[end + ms..end + 16 * ms])
+    if rise <= HIT_RISE_DB || ref_rise_between(clean[k.start - 4 * ms..k.start - 3], clean[end + ms / 2..end + 4 * ms]) <= HIT_RISE_DB { return false }
+    let own = ref_steepest(x, k.start - 2, end + 2)
+    let next = ref_steepest(clean, end + ms / 2, end + ms / 2 + 10 * ms)
+    20.0 * std.f64.log10((own + 1.0e-9) / (next + 1.0e-9)) - rise < HIT_TOWER_DB
+}
+
+priv fn ref_rise_between(before: [f32], after: [f32]) -> f64 { power_db(sum_power(after) + 1.0e-12) - power_db(sum_power(before) + 1.0e-12) }
+
+/// The largest second difference in `[from, to)`, which looks at the treble, where impulses are.
+priv fn ref_steepest(x: [f32], from: u64, to: u64) -> f64 {
+    let most: f64 = 0.0
+    for i in from + 1..to - 1 { most = std.f64.max(most, (x[i - 1].to_f64() - 2.0 * x[i].to_f64() + x[i + 1].to_f64()).abs()) }
+    most
+}
+
+/// The runs at least a third as strong as the ref_strongest one within a frame of them. A big click
+/// spoils the first model so badly that ordinary music near it looks impulsive; those weaker
+/// suspects must wait for a better model before they are believed.
+priv fn ref_dominant(runs: [Click], g: Layout, frames: u64) -> Vec<Click> {
+    let top: Vec<f64> = Vec.filled(frames, 0.0)
+    for c in runs {
+        let f = c.start / g.hop
+        top[f] = std.f64.max(top[f], c.strength)
+    }
+    let out: Vec<Click> = []
+    for c in runs {
+        let f = c.start / g.hop
+        let peak = top[f]
+        if f > 0 { peak = std.f64.max(peak, top[f - 1]) }
+        if f + 1 < frames { peak = std.f64.max(peak, top[f + 1]) }
+        if 3.0 * c.strength >= peak { out.push(c) }
+    }
+    out
+}
+
+/// Fits frame `f` on `c`, then writes the two-sided error of `x` in deviations to `score`,
+/// and the forward error alone, signed, to `ahead`.
+/// Predicting from `c` rather than `x` keeps a known click out of its neighbours' errors.
+priv fn ref_score_frame(x: [f32], c: [f32], g: Layout, f: u64, mut score: Vec<f32>, mut ahead: Vec<f32>) -> Vec<f64> {
+    let from = f * g.hop
+    let to = std.num.min(from + g.hop, g.n)
+    let half = g.hop / 2
+    let lo = from - std.num.min(from, half)
+    let hi = std.num.min(to + half, g.n)
+    let a = ref_ar_fit(c, lo, hi, g.order)
+
+    let fwd: Vec<f64> = Vec.with_capacity(hi - lo)
+    for i in lo..hi {
+        let p = if i >= g.order { ref_predict_forward(c, i, a) } else { ref_predict_backward(c, i, a) }
+        fwd.push(x[i].to_f64() - p)
+    }
+    let scratch: Vec<f64> = Vec.with_capacity(fwd.len())
+    for e in fwd { scratch.push(e.abs()) }
+    let mid = scratch.len() / 2
+    let whole = select_kth(mut scratch, mid)
+
+    // The music can get louder within a frame, so each eighth also has a local scale, and the
+    // larger one counts.
+    let step = std.num.max(g.hop / 8, 1)
+    let at = from
+    while at < to {
+        let end = std.num.min(at + step, to)
+        let centre = at + step / 2
+        let quarter = g.hop / 4
+        let wl = std.num.max(centre - std.num.min(centre, quarter), lo)
+        let wh = std.num.min(centre + quarter, hi)
+        let near: Vec<f64> = Vec.with_capacity(wh - wl)
+        for j in wl - lo..wh - lo { near.push(fwd[j].abs()) }
+        let near_mid = near.len() / 2
+        let local = if near.len() > 0 { select_kth(mut near, near_mid) } else { whole }
+        let sigma = std.f64.max(std.f64.max(whole, local) * MAD_TO_SIGMA, MIN_SIGMA)
+        for i in at..end {
+            let e = fwd[i - lo].abs()
+            ahead[i] = (fwd[i - lo] / sigma).to_f32()
+            if i >= g.order && i + g.order < g.n {
+                e = std.f64.min(e, (x[i].to_f64() - ref_predict_backward(c, i, a)).abs())
+            }
+            score[i] = (e / sigma).to_f32()
+        }
+        at = end
+    }
+    a
+}
+
+/// Groups suspect samples into clicks: grow each peak to its edges, then fuse close neighbours.
+priv fn ref_find_runs(score: [f32], ahead: [f32], g: Layout, k: f64) -> Vec<Click> {
+    let out: Vec<Click> = []
+    let i: u64 = 0
+    let floor: u64 = 0
+    while i < g.n {
+        if score[i].to_f64() < k {
+            i += 1
+            continue
+        }
+        let start = i
+        while start > floor && score[start - 1].to_f64() > EDGE_SIGMAS { start -= 1 }
+        let peak: f64 = 0.0
+        // At least this sample, also when `k` is below the edge level, or the search would never move on.
+        let end = i + 1
+        let quiet: u64 = 0
+        while i < g.n && quiet <= g.fuse {
+            let s = score[i].to_f64()
+            if s > peak { peak = s }
+            if s > EDGE_SIGMAS {
+                // Weak samples extend a run only when they touch it.
+                if s >= k || quiet == 0 {
+                    end = i + 1
+                    quiet = 0
+                } else { quiet += 1 }
+            } else { quiet += 1 }
+            i += 1
+        }
+        floor = end
+        i = end
+        if end - start <= g.max_len && !ref_recurs(ahead, g, ref_strongest(ahead, start, end)) { out.push(Click { start, len: end - start, strength: peak }) }
+    }
+    out
+}
+
+/// Whether the impulse peaking at `at` returns at some pitch period: `COPIES` times in a row, or more
+/// often than that with gaps, since a real click spoils its neighbours' errors.
+priv fn ref_recurs(ahead: [f32], g: Layout, at: u64) -> bool {
+    for lag in g.min_lag..=g.max_lag {
+        let total: u64 = 0
+        let row: u64 = 0
+        for step in 0..2 * COPIES {
+            // From four periods before to four after, skipping the impulse itself.
+            let early = step < COPIES
+            let away = if early { COPIES - step } else { step - COPIES + 1 }
+            let inside = if early { away * lag <= at } else { at + away * lag < g.n }
+            let copy = inside && ref_has_copy(ahead, at, if early { at - away * lag } else { at + away * lag })
+            if copy {
+                total += 1
+                row += 1
+                if row >= COPIES || total > COPIES { return true }
+            } else { row = 0 }
+        }
+    }
+    false
+}
+
+/// Whether a forward error of the same sign and similar size as the one at `p` sits within two
+/// samples of `q`. The smaller of the two errors is no use here: which direction wins, and so its
+/// sign and size, changes from one copy to the next.
+priv fn ref_has_copy(ahead: [f32], p: u64, q: u64) -> bool {
+    let a = ahead[p].to_f64()
+    let best: f64 = 0.0
+    for i in q - std.num.min(q, 2)..std.num.min(q + 3, ahead.len()) { best = std.f64.max(best, ahead[i].to_f64() * a) }
+    best >= std.f64.max(0.4 * a.abs(), COPY_SIGMAS) * a.abs() && best <= 2.5 * a * a
+}
+
+/// Where the forward error peaks in `[start, end)`.
+priv fn ref_strongest(ahead: [f32], start: u64, end: u64) -> u64 {
+    let top = start
+    for i in start..end { if ahead[i].abs() > ahead[top].abs() { top = i } }
+    top
+}
+
+/// Replaces a click by cross-faded extrapolation from both sides. Good enough to refit the model.
+priv fn ref_bridge(mut c: Vec<f32>, k: Click, a: [f64]) {
+    let end = k.start + k.len
+    let fwd: Vec<f64> = Vec.filled(k.len, 0.0)
+    let bwd: Vec<f64> = Vec.filled(k.len, 0.0)
+    for j in 0..k.len {
+        let acc: f64 = 0.0
+        for i in 0..a.len() {
+            if i < j {
+                acc += a[i] * fwd[j - 1 - i]
+            } else if k.start + j >= i + 1 {
+                acc += a[i] * c[k.start + j - 1 - i].to_f64()
+            }
+        }
+        fwd[j] = acc
+        let back: f64 = 0.0
+        for i in 0..a.len() {
+            if i < j {
+                back += a[i] * bwd[j - 1 - i]
+            } else if end + i - j < c.len() {
+                back += a[i] * c[end + i - j].to_f64()
+            }
+        }
+        bwd[j] = back
+    }
+    for j in 0..k.len {
+        let t = (j + 1).to_f64() / (k.len + 1).to_f64()
+        c[k.start + j] = ((1.0 - t) * fwd[j] + t * bwd[k.len - 1 - j]).to_f32()
+    }
+}
+
+/// Fits `order` coefficients to `x[from, to)`. All zero for silence.
+priv fn ref_ar_fit(x: [f32], from: u64, to: u64, order: u64) -> Vec<f64> {
+    let n = to - from
+    let w: Vec<f64> = Vec.with_capacity(n)
+    // Rotating a unit phasor avoids one cosine per sample.
+    let step = std.f64.TAU / n.to_f64()
+    let (ds, dc) = std.f64.sin_cos(step)
+    let (s, c) = std.f64.sin_cos(0.5 * step)
+    for i in 0..n {
+        w.push(x[from + i].to_f64() * (0.5 - 0.5 * c))
+        let next = c * dc - s * ds
+        s = s * dc + c * ds
+        c = next
+    }
+    let r: Vec<f64> = Vec.with_capacity(order + 1)
+    for lag in 0..=order {
+        let acc: f64 = 0.0
+        for i in lag..n { acc += w[i] * w[i - lag] }
+        r.push(acc)
+    }
+    // A -90 dB white floor keeps pure tones from making the system singular.
+    r[0] = r[0] * (1.0 + 1.0e-9)
+    ref_levinson(r, order)
+}
+
+/// Solves the Toeplitz normal equations for autocorrelation `r[0..=order]`.
+priv fn ref_levinson(r: [f64], order: u64) -> Vec<f64> {
+    let a: Vec<f64> = Vec.filled(order, 0.0)
+    let prev: Vec<f64> = Vec.filled(order, 0.0)
+    let err = r[0]
+    if !(err > 1.0e-20) { return a }
+    for m in 0..order {
+        let acc = r[m + 1]
+        for i in 0..m { acc -= a[i] * r[m - i] }
+        let k = acc / err
+        if !(k.abs() < 1.0) { return a }
+        for i in 0..m { prev[i] = a[i] }
+        for i in 0..m { a[i] = prev[i] - k * prev[m - 1 - i] }
+        a[m] = k
+        err = err * (1.0 - k * k)
+    }
+    a
+}
+
+/// What `a` predicts at `n` from the `a.len()` samples before it. The caller keeps `n >= a.len()`.
+priv fn ref_predict_forward(c: [f32], n: u64, a: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.len() { acc += a[i] * c[n - 1 - i].to_f64() }
+    acc
+}
+
+/// What `a` predicts at `n` from the `a.len()` samples after it. The caller keeps them in range.
+/// A stationary process has the same coefficients in both time directions.
+priv fn ref_predict_backward(c: [f32], n: u64, a: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.len() { acc += a[i] * c[n + 1 + i].to_f64() }
+    acc
+}
+
+priv fn ref_same(a: [Click], b: [Click]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Music with clicks, crackle in bursts and a stretch of dense damage, which is what carries the effect of a cut furthest.
+priv fn ref_worn(n: u64, seed: u64) -> Vec<f32> {
+    let x = fx_music(n, seed)
+    let _ = fx_clicks(mut x, std.num.max(n / 9_000, 1), 0.05, 0.5, seed + 1)
+    let _ = fx_crackle(mut x, 60.0, 0.004, 0.05, seed + 2)
+    let st = seed + 3
+    for i in n / 3..n / 3 + n / 40 {
+        if audio.rng_u01(mut st) < 0.12 { x[i] = x[i] + 0.2 * audio.rng_bipolar(mut st) }
+    }
+    x
+}
+
+priv fn ref_check(rate: u32, seconds: u64, seed: u64, ks: [Threshold]) needs { std.test.Asserts } {
+    let ok = SampleRate.check(rate) ?? { assert false; return }
+    let x = ref_worn(seconds * rate.to_u64() + 777, seed)
+    for k in ks {
+        let whole = ref_detect_clicks(x, ok, k)
+        let level: f64 = k
+        let _ = dbg("$rate Hz, ${whole.len()} impulses at $level")
+        assert whole.len() > 20
+        assert ref_same(detect_clicks(x, ok, k), whole)
+    }
+}
+
+// Each is longer than one stretch of 12.5 seconds.
+test "a search in stretches finds what a search of the whole channel finds, at 44.1 kHz" { ref_check(44100, 14, 5, [CRACKLE_SIGMAS, DECRACKLE]) }
+test "a search in stretches finds what a search of the whole channel finds, at 96 kHz" { ref_check(96000, 13, 7, [Threshold(6.0)]) }
+test "a search in stretches finds what a search of the whole channel finds, at 8 kHz" { ref_check(8000, 30, 8, [Threshold(2.0), TAPE_CLICKS]) }
+
+test "stretches of any length and margin agree with the whole channel" {
+    verify.property(seed: 41, trials: 24) { mut t =>
+        let n = 2000 + t.pick(60_000)
+        let x = ref_worn(n, t.pick(1_000_000) + 1)
+        // Sometimes one channel of two.
+        let step = 1 + t.pick(2)
+        let first = t.pick(step)
+        let wide: Vec<f32> = Vec.filled(n * step, 0.25)
+        for i in 0..n { wide[first + i * step] = x[i] }
+        let count = 1 + t.pick(40)
+        let margin = t.pick(30)
+        let k = [4.5f64, 6.0, 3.5, 2.2, 20.0][t.pick(5)]
+        let whole = ref_detect_clicks(x, FS_OK, Threshold.check(k) ?? CLICK_SIGMAS)
+        let found: Vec<Click> = []
+        let from: u64 = 0
+        while from * 1000 < n {
+            // Two thresholds at once must not change either.
+            let part = search_frames(wide, step, first, FS_OK, from, count, margin, [k, 8.0])
+            found.append_copy(part[0])
+            from += count
+        }
+        ref_same(found, whole)
+    }
+}
+
+test "the side-by-side sums are the plain sums" {
+    verify.property(seed: 42, trials: 200) { mut t =>
+        let n = 1 + t.pick(300)
+        let st = t.pick(1_000_000) + 1
+        let x: Vec<f32> = Vec.with_capacity(n)
+        for _ in 0..n { x.push(audio.rng_bipolar(mut st)) }
+        let order = 1 + t.pick(70)
+        let a = ar_fit(x, 0, n, order)
+        let plain = ref_ar_fit(x, 0, n, order)
+        for i in 0..order { if a[i] != plain[i] { return false } }
+        if n < 2 * order + 2 { return true }
+        let wide: Vec<f64> = Vec.with_capacity(n)
+        for v in x { wide.push(v.to_f64()) }
+        let ahead: Vec<f64> = []
+        let behind: Vec<f64> = []
+        predict_run_forward(wide, a, order, n - order, mut ahead)
+        predict_run_backward(wide, a, 0, n - order, mut behind)
+        for i in order..n { if ahead[i - order] != ref_predict_forward(x, i, a) { return false } }
+        for i in 0..n - order { if behind[i] != ref_predict_backward(x, i, a) { return false } }
+        true
+    }
+}

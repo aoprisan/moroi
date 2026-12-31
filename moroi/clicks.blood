@@ -17,6 +17,10 @@
 /// the music after it, while a drum hit starts something. So an impulse is left alone when the music is louder after it
 /// than before and the impulse hardly stands out above that.
 ///
+/// A channel is searched in stretches of a few seconds, so that the buffers stay small and the stretches can be searched
+/// side by side. Everything above looks only a little way to either side, so a stretch with some of its neighbours
+/// around it gives the same answer as the whole channel would, to the last bit. `Reach` keeps track of how far that holds.
+///
 /// Known limits: a click right on a drum hit stays. Some hits still pass for clicks, about a third of what did without
 /// this rule. When a recording is almost free of noise (about -90 dBFS), an abrupt corner in a
 /// note's attack can exceed the threshold. Any real disc or tape has enough noise to hide it.
@@ -74,59 +78,206 @@ priv fn layout_of(n: u64, rate: SampleRate) -> Layout {
 /// Finds impulses of at least `threshold` deviations in one channel, in time order and without
 /// overlap. `x` must be finite.
 pub fn detect_clicks(x: [f32], rate: SampleRate, threshold: Threshold) -> Vec<Click> {
-    let g = layout_of(x.len(), rate)
-    // Two-sided prediction needs a neighbourhood; there is none in a few samples.
-    if g.n < 4 * g.order { return [] }
     let k: f64 = threshold
-    let frames = (g.n + g.hop - 1) / g.hop
-    let score: Vec<f32> = Vec.filled(g.n, 0.0)
-    let ahead: Vec<f32> = Vec.filled(g.n, 0.0)
-    let models: Vec<f64> = Vec.with_capacity(frames * g.order)
-    for f in 0..frames {
-        let a = score_frame(x, x, g, f, mut score, mut ahead)
-        models.append_copy(a)
+    let out: Vec<Click> = []
+    for part in 0..search_parts(x.len(), rate) {
+        let found = search_part(x, 1, 0, rate, part, [k])
+        out.append_copy(found[0])
     }
-    let found = find_runs(score, ahead, g, k)
-    let bridged: Vec<f32> = []
-    for pass in 0..2 {
-        if found.len() == 0 { return found }
-        let known = if pass == 0 { dominant(found, g, frames) } else { found.clone() }
-        let clean: Vec<f32> = x.to_vec()
-        let dirty: Vec<bool> = Vec.filled(frames, false)
-        for c in known {
-            let f = c.start / g.hop
-            bridge(mut clean, c, models[f * g.order..(f + 1) * g.order])
-        }
-        // A frame's window reaches half a hop past its edges. Every frame near any suspect is
-        // scored again, including suspects not bridged yet.
-        for c in found {
-            let lo = c.start - std.num.min(c.start, g.hop)
-            let hi = std.num.min(c.start + c.len + g.hop, g.n - 1)
-            for d in (lo / g.hop)..=(hi / g.hop) { dirty[d] = true }
-        }
-        for f in 0..frames {
-            if !dirty[f] { continue }
-            let a = score_frame(x, clean, g, f, mut score, mut ahead)
-            for i in 0..g.order { models[f * g.order + i] = a[i] }
-        }
-        found = find_runs(score, ahead, g, k)
-        bridged = move clean
-    }
-    let out: Vec<Click> = Vec.with_capacity(found.len())
-    for c in found { if c.strength < HIT_SIGMAS || !starts_something(x, bridged, g, c) { out.push(c) } }
     out
 }
 
-/// Whether the impulse `k` in `x` is the attack of a hit. `clean` is `x` without the other suspects, so that a click
+/// A stretch is this many frames long, 12.5 seconds.
+priv const SEARCH_FRAMES: u64 = 600
+/// Frames searched before and after a stretch, so that what is found inside does not depend on where it was cut. 0.4
+/// seconds: three looks, each reaching four pitch periods and a few frames further. Sixteen frames were enough in tests.
+priv const SEARCH_MARGIN: u64 = 20
+
+/// How many stretches a channel of `n` samples is searched in.
+priv fn search_parts(n: u64, rate: SampleRate) -> u64 {
+    let g = layout_of(n, rate)
+    if g.n < 4 * g.order { return 0 }
+    (frames_of(g) + SEARCH_FRAMES - 1) / SEARCH_FRAMES
+}
+
+priv fn frames_of(g: Layout) -> u64 { (g.n + g.hop - 1) / g.hop }
+
+/// The impulses that start in stretch `part` of a channel, once for each threshold in `ks`: the same as a search of the
+/// whole channel finds there. The channel is every `step`-th sample of `x`, from `first` on.
+priv fn search_part(x: [f32], step: u64, first: u64, rate: SampleRate, part: u64, ks: [f64]) -> Vec<Vec<Click>> {
+    search_frames(x, step, first, rate, part * SEARCH_FRAMES, SEARCH_FRAMES, SEARCH_MARGIN, ks)
+}
+
+/// The impulses that start in the `count` frames from `from`, searched with `margin` frames around them, or with more
+/// if that turns out too little.
+priv fn search_frames(x: [f32], step: u64, first: u64, rate: SampleRate, from: u64, count: u64, margin: u64, ks: [f64]) -> Vec<Vec<Click>> {
+    let g = layout_of((x.len() + step - 1 - first) / step, rate)
+    let frames = frames_of(g)
+    let to = std.num.min(from + count, frames)
+    let lo = from * g.hop
+    let hi = std.num.min(to * g.hop, g.n)
+    let out: Vec<Vec<Click>> = []
+    for _ in ks { out.push([]) }
+    // Two-sided prediction needs a neighbourhood; there is none in a few samples.
+    if g.n < 4 * g.order || from >= to { return out }
+    let around = std.num.max(margin, 1)
+    loop {
+        let f0 = from - std.num.min(from, around)
+        let f1 = std.num.min(to + around, frames)
+        let cut = cut_out(x, step, first, g, f0, f1)
+        let all = true
+        let found = search_cut(cut, g, ks)
+        for i in 0..ks.len() {
+            // Positions in `found` count from the first frame of the cut.
+            if found[i].reach.from + f0 * g.hop > lo || found[i].reach.to + f0 * g.hop < hi { all = false }
+        }
+        if all {
+            for i in 0..ks.len() {
+                for c in found[i].clicks {
+                    let start = c.start + f0 * g.hop
+                    if start >= lo && start < hi { out[i].push(Click { start, len: c.len, strength: c.strength }) }
+                }
+            }
+            return out
+        }
+        // Dense damage can carry the effect of a cut a long way. The whole channel is always enough.
+        around = around * 4
+    }
+}
+
+/// A stretch of one channel, cut out for a search.
+priv struct Cut {
+    /// The frames searched, with up to a hop of the channel before and after them.
+    w: Vec<f32>
+    /// Where `w[0]` lies in the channel.
+    at: u64
+    /// Samples in `w` before the first frame searched.
+    pad: u64
+    /// Samples searched.
+    len: u64
+    /// Whether the search starts where the channel does, and ends where it does.
+    head: bool
+    tail: bool
+}
+
+priv fn cut_out(x: [f32], step: u64, first: u64, g: Layout, f0: u64, f1: u64) -> Cut {
+    let from = f0 * g.hop
+    let to = std.num.min(f1 * g.hop, g.n)
+    let at = from - std.num.min(from, g.hop)
+    let end = std.num.min(to + g.hop, g.n)
+    let w: Vec<f32> = Vec.with_capacity(end - at)
+    for i in at..end { w.push(x[first + i * step]) }
+    Cut { w: move w, at, pad: from - at, len: to - from, head: from == 0, tail: to == g.n }
+}
+
+/// Where in a cut something is the same as in a search of the whole channel: positions `[from, to)`, counted from
+/// the first frame searched.
+@derive(Copy)
+priv struct Reach { from: u64, to: u64 }
+
+priv struct Found { clicks: Vec<Click>, reach: Reach }
+
+/// Buffers that every frame needs anew.
+priv struct Scratch { wide: Vec<f64>, fwd: Vec<f64>, back: Vec<f64>, sorted: Vec<f64> }
+
+/// Searches a cut for each threshold. The first look does not depend on the threshold, so it is shared.
+priv fn search_cut(cut: Cut, g: Layout, ks: [f64]) -> Vec<Found> {
+    let frames = (cut.len + g.hop - 1) / g.hop
+    let score: Vec<f32> = Vec.filled(cut.len, 0.0)
+    let ahead: Vec<f32> = Vec.filled(cut.len, 0.0)
+    let models: Vec<f64> = Vec.filled(frames * g.order, 0.0)
+    let scratch = Scratch { wide: [], fwd: [], back: [], sorted: [] }
+    for f in 0..frames { score_frame(cut, cut.w, g, f, mut score, mut ahead, mut models, mut scratch) }
+    let out: Vec<Found> = Vec.with_capacity(ks.len())
+    for k in ks { out.push(refine(cut, g, k, score.clone(), ahead.clone(), models.clone(), mut scratch)) }
+    out
+}
+
+/// A click spoils the model that is supposed to expose it: bridges the suspects on a copy, scores again around them and
+/// looks again, twice. Then drops what starts something.
+priv fn refine(cut: Cut, g: Layout, k: f64, move score: Vec<f32>, move ahead: Vec<f32>, move models: Vec<f64>, mut scratch: Scratch) -> Found {
+    let frames = (cut.len + g.hop - 1) / g.hop
+    let scored = Reach { from: 0, to: cut.len }
+    let (found, seen) = find_runs(score, ahead, g, k, cut, scored)
+    let clean: Vec<f32> = []
+    let bridged = Reach { from: 0, to: cut.len }
+    for pass in 0..2 {
+        let (known, sure) = if pass == 0 { dominant(found, g, frames, cut, seen) } else { (found.clone(), seen) }
+        clean = cut.w.clone()
+        for c in known {
+            let f = c.start / g.hop
+            bridge(mut clean, c, models[f * g.order..(f + 1) * g.order], cut)
+        }
+        bridged = bridged_reach(known, sure, g, cut)
+        // A frame's window reaches half a hop past its edges. Every frame near any suspect is
+        // scored again, including suspects not bridged yet.
+        let dirty: Vec<bool> = Vec.filled(frames, false)
+        for c in found {
+            // The frames before this cut are not its business; those of the channel's start are all here.
+            let lo = c.start - std.num.min(c.start, g.hop)
+            let hi = std.num.min(c.start + c.len + g.hop, g.n - 1 - (cut.at + cut.pad))
+            for d in (lo / g.hop)..=std.num.min(hi / g.hop, frames - 1) { dirty[d] = true }
+        }
+        for f in 0..frames {
+            if dirty[f] { score_frame(cut, clean, g, f, mut score, mut ahead, mut models, mut scratch) }
+        }
+        scored = scored_reach(scored, seen, bridged, g, cut)
+        let (again, now) = find_runs(score, ahead, g, k, cut, scored)
+        found = move again
+        seen = now
+    }
+    // Whether an impulse starts something is read from 15 ms before it to 17 ms after it.
+    let far = 4 * g.max_len
+    let from = if cut.head && seen.from == 0 && bridged.from == 0 { 0 } else { std.num.max(seen.from, bridged.from + far) }
+    let to = if cut.tail && seen.to == cut.len && bridged.to == cut.len { cut.len } else { std.num.min(seen.to, bridged.to - std.num.min(bridged.to, far + g.max_len)) }
+    let out: Vec<Click> = Vec.with_capacity(found.len())
+    for c in found { if c.strength < HIT_SIGMAS || !starts_something(cut, clean, g, c) { out.push(c) } }
+    Found { clicks: move out, reach: Reach { from: std.num.min(from, to), to } }
+}
+
+/// Where the bridged copy is the same as in a search of the whole channel, given the impulses `known`, which are right
+/// when they start in `sure`. A bridge reads the model order before its click, where an earlier bridge may lie. So
+/// behind the cut edge the copy is right from the first gap of that length on.
+priv fn bridged_reach(known: [Click], sure: Reach, g: Layout, cut: Cut) -> Reach {
+    if cut.head && sure.from == 0 { return Reach { from: 0, to: sure.to } }
+    // A click that starts before `sure` ends before this.
+    let p = sure.from + g.max_len
+    for c in known {
+        if c.start + c.len <= p { continue }
+        if c.start >= p + g.order { break }
+        p = c.start + c.len
+    }
+    Reach { from: std.num.min(p, sure.to), to: sure.to }
+}
+
+/// Where the scores are right after the frames near suspects were scored again. A frame is, if it was before, if every
+/// suspect within a hop and a click's length of it is known, and if the copy is right as far as its window reads.
+priv fn scored_reach(was: Reach, seen: Reach, bridged: Reach, g: Layout, cut: Cut) -> Reach {
+    let wide = g.hop / 2 + g.order
+    let from = if cut.head && was.from == 0 && seen.from == 0 && bridged.from == 0 { 0 } else {
+        let least = std.num.max(was.from, std.num.max(seen.from + g.hop + g.max_len, bridged.from + wide))
+        (least + g.hop - 1) / g.hop * g.hop
+    }
+    let to = if cut.tail && was.to == cut.len && seen.to == cut.len && bridged.to == cut.len { cut.len } else {
+        let most = std.num.min(was.to, std.num.min(seen.to - std.num.min(seen.to, 2 * g.hop), bridged.to - std.num.min(bridged.to, wide)))
+        most / g.hop * g.hop
+    }
+    Reach { from: std.num.min(from, to), to }
+}
+
+/// Whether the impulse `k` is the attack of a hit. `clean` is the cut without the other suspects, so that a click
 /// near this one is not taken for what it started.
-priv fn starts_something(x: [f32], clean: [f32], g: Layout, k: Click) -> bool {
+priv fn starts_something(cut: Cut, clean: [f32], g: Layout, k: Click) -> bool {
     let ms = std.num.max(g.max_len / 5, 1)
-    let end = k.start + k.len
-    if k.start < 16 * ms || end + 17 * ms > g.n { return false }
+    // In the channel, and in the cut's samples.
+    let begin = k.start + cut.pad + cut.at
+    let start = k.start + cut.pad
+    let end = start + k.len
+    if begin < 16 * ms || begin + k.len + 17 * ms > g.n { return false }
     // Over 15 ms, and right around the impulse: a note that starts a little earlier or later is no reason to keep damage.
-    let rise = rise_between(clean[k.start - 15 * ms..k.start - 3], clean[end + ms..end + 16 * ms])
-    if rise <= HIT_RISE_DB || rise_between(clean[k.start - 4 * ms..k.start - 3], clean[end + ms / 2..end + 4 * ms]) <= HIT_RISE_DB { return false }
-    let own = steepest(x, k.start - 2, end + 2)
+    let rise = rise_between(clean[start - 15 * ms..start - 3], clean[end + ms..end + 16 * ms])
+    if rise <= HIT_RISE_DB || rise_between(clean[start - 4 * ms..start - 3], clean[end + ms / 2..end + 4 * ms]) <= HIT_RISE_DB { return false }
+    let own = steepest(cut.w, start - 2, end + 2)
     let next = steepest(clean, end + ms / 2, end + ms / 2 + 10 * ms)
     20.0 * std.f64.log10((own + 1.0e-9) / (next + 1.0e-9)) - rise < HIT_TOWER_DB
 }
@@ -142,8 +293,9 @@ priv fn steepest(x: [f32], from: u64, to: u64) -> f64 {
 
 /// The runs at least a third as strong as the strongest one within a frame of them. A big click
 /// spoils the first model so badly that ordinary music near it looks impulsive; those weaker
-/// suspects must wait for a better model before they are believed.
-priv fn dominant(runs: [Click], g: Layout, frames: u64) -> Vec<Click> {
+/// suspects must wait for a better model before they are believed. Also where the answer is right, given that `runs`
+/// is right in `seen`: a frame and both its neighbours must lie in there.
+priv fn dominant(runs: [Click], g: Layout, frames: u64, cut: Cut, seen: Reach) -> (Vec<Click>, Reach) {
     let top: Vec<f64> = Vec.filled(frames, 0.0)
     for c in runs {
         let f = c.start / g.hop
@@ -157,29 +309,50 @@ priv fn dominant(runs: [Click], g: Layout, frames: u64) -> Vec<Click> {
         if f + 1 < frames { peak = std.f64.max(peak, top[f + 1]) }
         if 3.0 * c.strength >= peak { out.push(c) }
     }
-    out
+    let from = if cut.head && seen.from == 0 { 0 } else { ((seen.from + g.hop - 1) / g.hop + 1) * g.hop }
+    let to = if cut.tail && seen.to == cut.len { cut.len } else {
+        let whole = seen.to / g.hop
+        (whole - std.num.min(whole, 1)) * g.hop
+    }
+    (move out, Reach { from: std.num.min(from, to), to })
 }
 
-/// Fits frame `f` on `c`, then writes the two-sided error of `x` in deviations to `score`,
-/// and the forward error alone, signed, to `ahead`.
-/// Predicting from `c` rather than `x` keeps a known click out of its neighbours' errors.
-priv fn score_frame(x: [f32], c: [f32], g: Layout, f: u64, mut score: Vec<f32>, mut ahead: Vec<f32>) -> Vec<f64> {
-    let from = f * g.hop
-    let to = std.num.min(from + g.hop, g.n)
+/// Fits frame `f` of the cut on `c`, which has the shape of `cut.w`, then writes the two-sided error of the cut in
+/// deviations to `score`, the forward error alone, signed, to `ahead`, and the model to `models`.
+/// Predicting from `c` rather than the cut keeps a known click out of its neighbours' errors.
+priv fn score_frame(cut: Cut, c: [f32], g: Layout, f: u64, mut score: Vec<f32>, mut ahead: Vec<f32>, mut models: Vec<f64>, mut scratch: Scratch) {
+    // All in the cut's samples. A cut that does not start the channel has a hop before its first frame, so
+    // nothing is cut short here that the whole channel would not cut short as well.
+    let from = f * g.hop + cut.pad
+    let to = std.num.min(from + g.hop, cut.len + cut.pad)
     let half = g.hop / 2
     let lo = from - std.num.min(from, half)
-    let hi = std.num.min(to + half, g.n)
+    let hi = std.num.min(to + half, c.len())
     let a = ar_fit(c, lo, hi, g.order)
+    let p = g.order
 
-    let fwd: Vec<f64> = Vec.with_capacity(hi - lo)
-    for i in lo..hi {
-        let p = if i >= g.order { predict_forward(c, i, a) } else { predict_backward(c, i, a) }
-        fwd.push(x[i].to_f64() - p)
-    }
-    let scratch: Vec<f64> = Vec.with_capacity(fwd.len())
-    for e in fwd { scratch.push(e.abs()) }
-    let mid = scratch.len() / 2
-    let whole = select_kth(mut scratch, mid)
+    // The model reads `p` samples to either side of what it predicts.
+    let wide_from = lo - std.num.min(lo, p)
+    let wide_to = std.num.min(hi + p, c.len())
+    scratch.wide.clear()
+    for i in wide_from..wide_to { scratch.wide.push(c[i].to_f64()) }
+
+    // The first samples of the channel have nothing before them, so they are predicted from behind.
+    let led = std.num.min(std.num.max(lo, p - std.num.min(p, cut.at)), hi)
+    scratch.fwd.clear()
+    predict_run_backward(scratch.wide, a, lo - wide_from, led - lo, mut scratch.fwd)
+    predict_run_forward(scratch.wide, a, led - wide_from, hi - led, mut scratch.fwd)
+    for i in lo..hi { scratch.fwd[i - lo] = cut.w[i].to_f64() - scratch.fwd[i - lo] }
+    scratch.sorted.clear()
+    for e in scratch.fwd { scratch.sorted.push(e.abs()) }
+    let mid = scratch.sorted.len() / 2
+    let whole = select_kth(mut scratch.sorted, mid)
+
+    // Where the channel has `p` samples on both sides, the error from behind counts too.
+    let two_from = std.num.max(from, p - std.num.min(p, cut.at))
+    let two_to = std.num.max(std.num.min(to, g.n - cut.at - p), two_from)
+    scratch.back.clear()
+    predict_run_backward(scratch.wide, a, two_from - wide_from, two_to - two_from, mut scratch.back)
 
     // The music can get louder within a frame, so each eighth also has a local scale, and the
     // larger one counts.
@@ -191,30 +364,33 @@ priv fn score_frame(x: [f32], c: [f32], g: Layout, f: u64, mut score: Vec<f32>, 
         let quarter = g.hop / 4
         let wl = std.num.max(centre - std.num.min(centre, quarter), lo)
         let wh = std.num.min(centre + quarter, hi)
-        let near: Vec<f64> = Vec.with_capacity(wh - wl)
-        for j in wl - lo..wh - lo { near.push(fwd[j].abs()) }
-        let near_mid = near.len() / 2
-        let local = if near.len() > 0 { select_kth(mut near, near_mid) } else { whole }
+        scratch.sorted.clear()
+        for j in wl - lo..wh - lo { scratch.sorted.push(scratch.fwd[j].abs()) }
+        let near_mid = scratch.sorted.len() / 2
+        let local = if scratch.sorted.len() > 0 { select_kth(mut scratch.sorted, near_mid) } else { whole }
         let sigma = std.f64.max(std.f64.max(whole, local) * MAD_TO_SIGMA, MIN_SIGMA)
         for i in at..end {
-            let e = fwd[i - lo].abs()
-            ahead[i] = (fwd[i - lo] / sigma).to_f32()
-            if i >= g.order && i + g.order < g.n {
-                e = std.f64.min(e, (x[i].to_f64() - predict_backward(c, i, a)).abs())
+            let e = scratch.fwd[i - lo].abs()
+            ahead[i - cut.pad] = (scratch.fwd[i - lo] / sigma).to_f32()
+            if i >= two_from && i < two_to {
+                e = std.f64.min(e, (cut.w[i].to_f64() - scratch.back[i - two_from]).abs())
             }
-            score[i] = (e / sigma).to_f32()
+            score[i - cut.pad] = (e / sigma).to_f32()
         }
         at = end
     }
-    a
+    for i in 0..p { models[f * p + i] = a[i] }
 }
 
-/// Groups suspect samples into clicks: grow each peak to its edges, then fuse close neighbours.
-priv fn find_runs(score: [f32], ahead: [f32], g: Layout, k: f64) -> Vec<Click> {
+/// Groups suspect samples into clicks: grow each peak to its edges, then fuse close neighbours. Positions count from
+/// the first frame of the cut. Also where the clicks are the same as in a search of the whole channel, given that the
+/// scores are in `scored`.
+priv fn find_runs(score: [f32], ahead: [f32], g: Layout, k: f64, cut: Cut, scored: Reach) -> (Vec<Click>, Reach) {
+    let n = cut.len
     let out: Vec<Click> = []
     let i: u64 = 0
     let floor: u64 = 0
-    while i < g.n {
+    while i < n {
         if score[i].to_f64() < k {
             i += 1
             continue
@@ -225,7 +401,7 @@ priv fn find_runs(score: [f32], ahead: [f32], g: Layout, k: f64) -> Vec<Click> {
         // At least this sample, also when `k` is below the edge level, or the search would never move on.
         let end = i + 1
         let quiet: u64 = 0
-        while i < g.n && quiet <= g.fuse {
+        while i < n && quiet <= g.fuse {
             let s = score[i].to_f64()
             if s > peak { peak = s }
             if s > EDGE_SIGMAS {
@@ -239,14 +415,39 @@ priv fn find_runs(score: [f32], ahead: [f32], g: Layout, k: f64) -> Vec<Click> {
         }
         floor = end
         i = end
-        if end - start <= g.max_len && !recurs(ahead, g, strongest(ahead, start, end)) { out.push(Click { start, len: end - start, strength: peak }) }
+        if end - start <= g.max_len && !recurs(ahead, g, n, strongest(ahead, start, end)) { out.push(Click { start, len: end - start, strength: peak }) }
     }
-    out
+    (move out, runs_reach(score, g, k, cut, scored))
+}
+
+/// Where runs start that are the same as in the whole channel. On the left, the search has to come to rest first: after
+/// `fuse + 2` samples in a row that neither start nor extend a run, it is where it would be had it come from the
+/// channel's start. A pitch period is looked for four periods to either side, so the scores must be right that far.
+priv fn runs_reach(score: [f32], g: Layout, k: f64, cut: Cut, scored: Reach) -> Reach {
+    let far = COPIES * g.max_lag + 3
+    let from = scored.to
+    if cut.head && scored.from == 0 {
+        from = 0
+    } else {
+        let rest: u64 = 0
+        for i in scored.from..scored.to {
+            let s = score[i].to_f64()
+            rest = if s <= EDGE_SIGMAS && s < k { rest + 1 } else { 0 }
+            if rest >= g.fuse + 2 {
+                from = std.num.min(std.num.max(i + 1, scored.from + far), scored.to)
+                break
+            }
+        }
+    }
+    // A run that is kept ends within a click's length, and is read `fuse + 1` samples further.
+    let lost = far + g.max_len + g.fuse + 2
+    let to = if cut.tail && scored.to == cut.len { cut.len } else { scored.to - std.num.min(scored.to, lost) }
+    Reach { from: std.num.min(from, to), to }
 }
 
 /// Whether the impulse peaking at `at` returns at some pitch period: `COPIES` times in a row, or more
-/// often than that with gaps, since a real click spoils its neighbours' errors.
-priv fn recurs(ahead: [f32], g: Layout, at: u64) -> bool {
+/// often than that with gaps, since a real click spoils its neighbours' errors. `n` is where `ahead` ends.
+priv fn recurs(ahead: [f32], g: Layout, n: u64, at: u64) -> bool {
     for lag in g.min_lag..=g.max_lag {
         let total: u64 = 0
         let row: u64 = 0
@@ -254,7 +455,7 @@ priv fn recurs(ahead: [f32], g: Layout, at: u64) -> bool {
             // From four periods before to four after, skipping the impulse itself.
             let early = step < COPIES
             let away = if early { COPIES - step } else { step - COPIES + 1 }
-            let inside = if early { away * lag <= at } else { at + away * lag < g.n }
+            let inside = if early { away * lag <= at } else { at + away * lag < n }
             let copy = inside && has_copy(ahead, at, if early { at - away * lag } else { at + away * lag })
             if copy {
                 total += 1
@@ -283,9 +484,11 @@ priv fn strongest(ahead: [f32], start: u64, end: u64) -> u64 {
     top
 }
 
-/// Replaces a click by cross-faded extrapolation from both sides. Good enough to refit the model.
-priv fn bridge(mut c: Vec<f32>, k: Click, a: [f64]) {
-    let end = k.start + k.len
+/// Replaces the click `k` in `c`, which has the shape of `cut.w`, by cross-faded extrapolation from both sides. Good
+/// enough to refit the model.
+priv fn bridge(mut c: Vec<f32>, k: Click, a: [f64], cut: Cut) {
+    let start = k.start + cut.pad
+    let end = start + k.len
     let fwd: Vec<f64> = Vec.filled(k.len, 0.0)
     let bwd: Vec<f64> = Vec.filled(k.len, 0.0)
     for j in 0..k.len {
@@ -293,8 +496,9 @@ priv fn bridge(mut c: Vec<f32>, k: Click, a: [f64]) {
         for i in 0..a.len() {
             if i < j {
                 acc += a[i] * fwd[j - 1 - i]
-            } else if k.start + j >= i + 1 {
-                acc += a[i] * c[k.start + j - 1 - i].to_f64()
+            } else if cut.at + start + j >= i + 1 {
+                // Nothing is read from before the channel. A cut inside it has a hop to read from.
+                acc += a[i] * c[start + j - 1 - i].to_f64()
             }
         }
         fwd[j] = acc
@@ -310,6 +514,6 @@ priv fn bridge(mut c: Vec<f32>, k: Click, a: [f64]) {
     }
     for j in 0..k.len {
         let t = (j + 1).to_f64() / (k.len + 1).to_f64()
-        c[k.start + j] = ((1.0 - t) * fwd[j] + t * bwd[k.len - 1 - j]).to_f32()
+        c[start + j] = ((1.0 - t) * fwd[j] + t * bwd[k.len - 1 - j]).to_f32()
     }
 }
