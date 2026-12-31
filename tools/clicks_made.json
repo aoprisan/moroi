@@ -1,0 +1,98 @@
+{
+ "tape brass 30": [
+  0.1951,
+  0.0
+ ],
+ "tape brass 15": [
+  0.1169,
+  0.0
+ ],
+ "tape drums 30": [
+  0.0877,
+  0.0
+ ],
+ "tape drums 15": [
+  0.1268,
+  0.0
+ ],
+ "tape plucked 30": [
+  0.1818,
+  0.0
+ ],
+ "tape plucked 15": [
+  0.0971,
+  0.0
+ ],
+ "tape voice 30": [
+  0.1096,
+  0.0
+ ],
+ "tape voice 15": [
+  0.1351,
+  0.0
+ ],
+ "vinyl brass 30": [
+  0.7805,
+  0.0
+ ],
+ "vinyl brass 15": [
+  0.7143,
+  0.0
+ ],
+ "vinyl drums 30": [
+  0.7602,
+  18.0
+ ],
+ "vinyl drums 15": [
+  0.8439,
+  16.5
+ ],
+ "vinyl plucked 30": [
+  0.8571,
+  0.0
+ ],
+ "vinyl plucked 15": [
+  0.7816,
+  0.0
+ ],
+ "vinyl voice 30": [
+  0.7671,
+  0.0
+ ],
+ "vinyl voice 15": [
+  0.8378,
+  0.0
+ ],
+ "shellac brass 30": [
+  0.8293,
+  40.0
+ ],
+ "shellac brass 15": [
+  0.8766,
+  52.5
+ ],
+ "shellac drums 30": [
+  0.9181,
+  297.0
+ ],
+ "shellac drums 15": [
+  0.961,
+  297.0
+ ],
+ "shellac plucked 30": [
+  0.9221,
+  7.5
+ ],
+ "shellac plucked 15": [
+  0.8835,
+  12.0
+ ],
+ "shellac voice 30": [
+  0.9041,
+  32.5
+ ],
+ "shellac voice 15": [
+  0.9459,
+  47.5
+ ]
+}
