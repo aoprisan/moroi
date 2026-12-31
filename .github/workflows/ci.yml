@@ -40,11 +40,13 @@ jobs:
           # The slowest take 14 s on a fast machine, and Blood stops a test after 30 s.
           BLOOD_TEST_TIMEOUT_MS: 120000
       - run: blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
+        if: runner.os == 'Linux' # Apple's clang can't write WebAssembly.
       - run: blood build moroi_program.main -o build/moroi
       - run: blood build moroi_server.main -o build/moroi-server
       - run: blood build moroi_tui.main -o build/moroi-tui
       - run: python3 tools/make_fixture.py build/fixture
       - run: node tools/check_wasm.mjs build/fixture
+        if: runner.os == 'Linux'
       - run: blood build decode.main -o build/decode
       - run: python3 tools/check_codecs.py build/fixture
       - name: Restore a recording with the command
