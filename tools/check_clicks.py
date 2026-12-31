@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Count the clicks that moroi finds, misses and imagines, for each preset and kind of music.
 
-usage: check_clicks.py [--noise DIR] [--music DIR] [--baseline FILE] [--save FILE]
+usage: check_clicks.py [--noise DIR] [--music DIR] [--most N] [--presets NAMES] [--baseline FILE] [--save FILE]
 
 Clean music and noise are mixed, so that the truth is known. DIR holds WAV files of 16 or 24 bits; a kind of music is
-what comes before the first "-" in a file name. Without them both are synthetic. Needs numpy and build/detect.
+what comes before the first "-" in a file name. --most takes at most N files
+of noise with each kind. A number among the presets is a threshold. Without folders both are synthetic. Needs numpy and build/detect.
 
 The truth comes from the noise alone, before the music covers it, by a plain rule that shares nothing with moroi:
 impulses in what lies above 2 kHz, measured against its local median. One counts as found or missed if it is at least
@@ -25,7 +26,7 @@ import numpy as np
 RATE = 44100
 SECONDS = 20
 PRESETS = {"tape": 20.0, "vinyl": 6.0, "shellac": 3.5}   # The lowest threshold that each preset searches with.
-LEVELS = (30, 15)            # Music over noise in dB: a good disc and a poor one.
+LEVELS = (30, 15)            # Music over hiss in dB: a good disc and a poor one.
 SLACK = 0.02                 # How much worse a rate may get, and a false click every two minutes, before this fails.
 
 
@@ -119,13 +120,9 @@ def folder(path):
     return files
 
 
-def fit(x, n):
-    return np.tile(x, -(-n // len(x)))[:n]
-
-
-def judge(mix, music, noise, found):
+def judge(music, noise, found):
     """Clicks that should be found, how many were, and false ones."""
-    n = len(mix)
+    n = len(music)
     around = local(treble(music), lambda p, axis: np.sqrt(np.mean(p ** 2, axis=axis)), 10)
     marked = np.zeros(n + 1, np.int64)
     for start, length in found:
@@ -146,7 +143,10 @@ def main():
     p = argparse.ArgumentParser()
     for name in ("noise", "music", "baseline", "save"):
         p.add_argument("--" + name)
+    p.add_argument("--most", type=int, default=10 ** 9)
+    p.add_argument("--presets", default=",".join(PRESETS))
     o = p.parse_args()
+    presets = o.presets.split(",")
     rng = np.random.default_rng(6)
     noises = [read(f) for f in folder(o.noise)] if o.noise else [made_noise(rng) for _ in range(2)]
     if o.music:
@@ -160,10 +160,11 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         for kind, pieces in sorted(music.items()):
             for level in LEVELS:
-                for i in range(max(len(pieces), len(noises))):
-                    x = pieces[i % len(pieces)][:RATE * SECONDS]
+                for i in range(min(o.most, max(len(pieces), len(noises)))):
+                    x, y = pieces[i % len(pieces)], noises[i % len(noises)]
+                    n = min(len(x), len(y), RATE * SECONDS)
+                    x, y = x[:n], y[:n]
                     x = x * 0.1 / np.sqrt(np.mean(x ** 2))
-                    y = fit(noises[i % len(noises)], len(x))
                     # The level of the noise is that of its hiss. Its clicks would say more about themselves.
                     y = y * 0.1 * 10 ** (-level / 20) / (1.4826 * np.median(np.abs(y - np.median(y))) + 1e-9)
                     mix = x + y
@@ -173,16 +174,20 @@ def main():
                     cases.append((kind, level, x, y))
 
         def search(job):
-            preset, i = job
-            text = subprocess.run(["build/detect", str(PRESETS[preset]), f"{d}/{i}.wav"], check=True, capture_output=True, text=True).stdout
-            found = [tuple(map(int, line.split()[1:3])) for line in text.splitlines()]
-            kind, level, x, y = cases[i]
-            return (preset, kind, level), judge(x + y, x, y, found)
+            preset, share = job
+            names = [f"{d}/{i}.wav" for i in share]
+            text = subprocess.run(["build/detect", str(PRESETS.get(preset, preset)), *names], check=True, capture_output=True, text=True).stdout
+            found = [[] for _ in share]
+            for line in text.splitlines():
+                f, start, length = map(int, line.split()[:3])
+                found[f].append((start, length))
+            return [((preset, *cases[i][:2]), judge(*cases[i][2:], f)) for i, f in zip(share, found)]
 
         table = {}
         with ThreadPoolExecutor(os.cpu_count()) as pool:
-            for key, part in pool.map(search, [(s, i) for s in PRESETS for i in range(len(cases))]):
-                table[key] = [a + b for a, b in zip(table.get(key, (0, 0, 0, 0)), part)]
+            for parts in pool.map(search, [(s, range(i, min(i + 8, len(cases)))) for s in presets for i in range(0, len(cases), 8)]):
+                for key, part in parts:
+                    table[key] = [a + b for a, b in zip(table.get(key, (0, 0, 0, 0)), part)]
 
     result = {}
     print("| Preset | Music | Over noise | Clicks | Found | Missed | False a minute |\n|---|---|---|---|---|---|---|")

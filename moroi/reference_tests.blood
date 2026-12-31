@@ -44,7 +44,7 @@ priv fn ref_detect_clicks(x: [f32], rate: SampleRate, threshold: Threshold) -> V
         bridged = move clean
     }
     let out: Vec<Click> = Vec.with_capacity(found.len())
-    for c in found { if c.strength < HIT_SIGMAS || !ref_starts_something(x, bridged, g, c) { out.push(c) } }
+    for c in found { if !ref_starts_something(x, bridged, g, c) { out.push(c) } }
     out
 }
 

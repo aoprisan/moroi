@@ -53,9 +53,6 @@ priv const COPY_SIGMAS: f64 = 4.0
 priv const HIT_RISE_DB: f64 = 2.0
 /// A click stands out above what follows by at least this much, in dB, and as much more as the music got louder.
 priv const HIT_TOWER_DB: f64 = 12.0
-/// Weaker impulses hardly stand out above anything, so this can't be asked of them. It needn't be: repairing one that was
-/// music barely changes the sound.
-priv const HIT_SIGMAS: f64 = 6.0
 
 @derive(Copy)
 priv struct Layout {
@@ -231,7 +228,7 @@ priv fn refine(cut: Cut, g: Layout, k: f64, move score: Vec<f32>, move ahead: Ve
     let from = if cut.head && seen.from == 0 && bridged.from == 0 { 0 } else { std.num.max(seen.from, bridged.from + far) }
     let to = if cut.tail && seen.to == cut.len && bridged.to == cut.len { cut.len } else { std.num.min(seen.to, bridged.to - std.num.min(bridged.to, far + g.max_len)) }
     let out: Vec<Click> = Vec.with_capacity(found.len())
-    for c in found { if c.strength < HIT_SIGMAS || !starts_something(cut, clean, g, c) { out.push(c) } }
+    for c in found { if !starts_something(cut, clean, g, c) { out.push(c) } }
     Found { clicks: move out, reach: Reach { from: std.num.min(from, to), to } }
 }
 

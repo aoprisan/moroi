@@ -45,7 +45,7 @@ The browser, terminal, codec and ffmpeg checks were not repeated for this assess
    M5 has changed this since: see its numbers below.
 2. **The server refuses a normal archive transfer.** One 22-minute side at 96 kHz and 24 bit is 760 MB, and the default limit is 500 MB. IASA recommends at least 24 bit and gives 96 kHz as its higher guide value [1]. M5 has raised the limit to 800 MB.
 3. **All evidence is synthetic.** Fixtures and most tests use generated music and damage. Nothing shows how often real grooves, voices or drums are misjudged. The code itself says that about a third of the drum hits it once took for clicks still are.
-4. **Upsampled recordings confuse click detection.** When `damaged.wav` is resampled to 96 kHz, 60 clicks per minute are still reported after the repair, against 0 at 44.1 kHz. With faint noise added above the old band it is 48 to 78, and only 87 to 103 of 120 clicks are repaired. Damage made at 96 kHz is repaired completely, so this concerns files with an empty top band, not the sample rate. The cause is not known yet.
+4. **Upsampled recordings confuse click detection.** When `damaged.wav` is resampled to 96 kHz, 60 clicks per minute are still reported after the repair, against 0 at 44.1 kHz. With faint noise added above the old band it is 48 to 78, and only 87 to 103 of 120 clicks are repaired. Damage made at 96 kHz is repaired completely, so this concerns files with an empty top band, not the sample rate. M6 has found the cause and fixed it.
 5. **Archive work has gaps.** Tags in the original are lost. The command takes one file at a time. The noise sample can only be chosen in the command, not on the page or in the terminal program.
 6. **It reaches few machines.** Releases are for Linux x86-64 only. CI builds the wasm module but never runs it.
 7. **`moroi-jobs` has no tests of its own.** Its 967 lines are covered only through the server and terminal tests.
@@ -93,13 +93,21 @@ What is left:
 
 ### M6: Evidence from real noise
 
-- Mix real surface noise into clean music, so that the truth is known and the damage is real. A candidate is the noise that Moliner and Välimäki took from 78 rpm recordings: 139 minutes from 1386 discs [2]. **Check its licence first.** It must not go into the repository unless that allows it.
-- Report found, missed and false clicks for each preset and kind of music, not only signal-to-noise ratio. Published comparisons of click detectors use hit and false alarm rates against what listeners marked [3].
-- Find the cause of the trouble with upsampled files and fix it, with a test.
-- Then tune thresholds and the rule for drum hits, each change with its numbers.
-- Before claiming that something *sounds* better, run a small blind listening test. MUSHRA (ITU-R BS.1534) is the usual method.
+Done after 0.15.0, except for the listening test.
 
-**Done when** one command prints that table, CI fails if it gets worse, and the README states the rates.
+- **One command counts found, missed and false clicks**: `tools/check_clicks.py`. The README has the rates on real noise from 78s. CI runs it on synthetic music and noise, and fails if they get worse, because the real noise states no licence and so can't be handed on [2].
+- **Synthetic noise had flattered the detector.** With it, `vinyl` found 71 to 86 percent of the clicks. With real noise from 78s it was 44 to 59 percent.
+- **Upsampled files are fixed.** With an empty top band, the model of the music predicted almost perfectly, and a click spoiled it. The model now assumes a noise floor of -60 dB instead of -90. In a 16-bit copy of `damaged.wav` at 96 kHz, 60 of 60 clicks are found instead of 26.
+- **The rule for drum hits now covers weak impulses too.** The code had assumed that repairing those hardly matters. On discs that were not used for tuning, with `shellac` and synthetic drums, the treble came out 2.9 dB (30 dB of music over hiss) and 1.7 dB (15 dB) closer to the clean music than before. Other music changed by 0.03 dB at most.
+- **The thresholds stay.** `vinyl` at 5 instead of 6 gained 0.1 to 0.2 dB on most music and lost 0.5 to 4.3 dB on drums. `shellac` at 4 instead of 3.5 had between a seventh and a half of the false clicks, but came out further from the clean music everywhere but on drums.
+
+The distances to the clean music come from a script that is not in the repository.
+
+What is left:
+
+- `shellac` still harms drums when there is little noise: 3.4 dB further from the clean music than without repair. A stricter rule helped, but cost 0.1 to 0.2 dB on recorded piano and strings, which is not worth it on the evidence of synthetic drums. It needs recorded ones.
+- Recorded voices, and noise from vinyl.
+- **No listening test was run.** It needs people. MUSHRA (ITU-R BS.1534) is the usual method. Until then nothing here says that a result *sounds* better.
 
 ### M7: Archive work
 
