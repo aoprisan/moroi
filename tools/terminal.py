@@ -52,17 +52,21 @@ class Terminal:
         self.screen.resize(rows, cols)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
+    def take(self):
+        """Shows what has come. False at the end."""
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError:
+            return False
+        self.stream.feed(data)
+        return bool(data)
+
     def read(self, seconds=0.3):
         end = time.monotonic() + seconds
         while (left := end - time.monotonic()) > 0:
             if select.select([self.fd], [], [], left)[0]:
-                try:
-                    data = os.read(self.fd, 65536)
-                except OSError:
+                if not self.take():
                     return
-                if not data:
-                    return
-                self.stream.feed(data)
 
     def text(self):
         return "\n".join(line.rstrip() for line in self.screen.display)
@@ -88,6 +92,14 @@ class Terminal:
         while what not in self.text():
             assert time.monotonic() < end, f"no {what!r} in:\n{self.text()}"
             self.read(0.1)
+        self.settle()
+
+    def settle(self):
+        """Reads the rest of what is being drawn: the top of the screen can be new while the rest is still old."""
+        end = time.monotonic() + 1
+        while time.monotonic() < end and select.select([self.fd], [], [], 0.1)[0]:
+            if not self.take():
+                return
 
     def ended(self, seconds=10):
         """The exit status."""
