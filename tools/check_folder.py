@@ -79,6 +79,20 @@ def origin(path):
     return found | {"time_reference": str(int.from_bytes(body[338:346], "little"))}
 
 
+def last_frame(path):
+    """The sample rate, the kbit/s and the mode of the last frame of an MP3, where 1 is joint stereo. The first one is not sound."""
+    data = path.read_bytes()
+    at, said = 10 + sum((data[6 + i] & 127) << (21 - 7 * i) for i in range(4)), None
+    while at + 4 <= len(data) and data[at] == 255:
+        version = data[at + 1] >> 3 & 3
+        kbits = ((0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320) if version == 3
+                 else (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160))[data[at + 2] >> 4]
+        rate = (44100, 48000, 32000)[data[at + 2] >> 2 & 3] // {3: 1, 2: 2, 0: 4}[version]
+        said = (rate, kbits, data[at + 3] >> 6)
+        at += (144 if version == 3 else 72) * 1000 * kbits // rate + (data[at + 2] >> 1 & 1)
+    return said
+
+
 def moroi(*args, code=0):
     run = subprocess.run([MOROI, *map(str, args)], capture_output=True, text=True)
     assert run.returncode == code, (args, run.returncode, run.stdout, run.stderr)
@@ -172,6 +186,16 @@ def main():
             found, codecs, long = probe(home / f"whole.{kind}")
             assert codecs[1:] == ["png"] and found["title"] == "Side A" and found["composer"] == TAGS["composer"] and abs(long - 46) < 0.06, (found, codecs, long)
         ok("30 seconds can be tried first, and WAV and MP3 results are tagged too")
+
+        # The rate of a broadcast WAV file, that of its MP3, and what R 98 of the EBU says about that: the bit rate is for each channel.
+        for rate, new, line in ((96000, 48000, "A=MPEG1L3,F=48000,B=160"), (22050, 22050, "A=MPEG2L3,F=22050,B=80"), (11025, 11025, "A=MPEG2L3,F=11025,B=32")):
+            ffmpeg("-t", "5", "-i", home / "side.wav", "-ar", str(rate), "-metadata", "originator=Archive", "-metadata", f"time_reference={rate * 60}",
+                   "-write_bext", "1", home / f"{rate}.wav")
+            moroi("restore", home / f"{rate}.wav", home / f"{rate}.mp3", "--part", "1-4")
+            found = probe(home / f"{rate}.mp3")[0]
+            assert found["time_reference"] == str(new * 61) and found["coding_history"] == f"{line},W=24,M=joint-stereo,T=moroi {version}", found
+            assert last_frame(home / f"{rate}.mp3") == (new, 2 * int(line.split("B=")[1]), 1)
+        ok("an MP3 of a broadcast WAV file says how it is coded, and counts its time at its own rate")
 
         for p in sides.iterdir():
             assert p.read_bytes() == before[p.name], p

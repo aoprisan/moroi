@@ -41,6 +41,12 @@ fn mp3_rate(rate: u32) -> u32 {
     if rate % 11_025 == 0 && rate > 44_100 { 44_100 } else if rate > 24_000 { 48_000 } else { 24_000 }
 }
 
+/// How many kbit/s LAME spends on each channel. Below 32 kHz an MP3 can have 160 in all, and below 16 kHz 64.
+fn mp3_kbits(rate: u32, stereo: bool) -> u32 {
+    let all: u32 = if rate < 16_000 { 64 } else if rate < 32_000 { 160 } else { return 160 }
+    if stereo { all / 2 } else { all }
+}
+
 /// 160 kbit/s for each channel, the most there is in stereo. LAME takes less by itself where a low rate allows no more.
 priv fn lame_args(program: str, t: Track, to: str) -> Vec<str> {
     [

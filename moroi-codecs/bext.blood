@@ -1,5 +1,5 @@
 /// The `bext` chunk of broadcast WAV files, in which archives keep where a recording comes from and what was done to it
-/// (EBU Tech 3285). Elsewhere its texts are tags with the names that ffmpeg takes for `-write_bext`, so a FLAC file can carry them too, and
+/// (EBU Tech 3285, and R 98 for the history). Elsewhere its texts are tags with the names that ffmpeg takes for `-write_bext`, so a FLAC file can carry them too, and
 /// a WAV file made from that has the chunk again.
 ///
 /// Two things in it hold for the old samples only and are left out: the UMID, which is the identity of one piece of material,
@@ -30,6 +30,17 @@ pub fn Tags.start_later(mut t: Tags, frames: u64) {
     let text = t.get("TIME_REFERENCE") ?? { return }
     let at = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return }
     if at <= std.u64.MAX - frames { t.set("TIME_REFERENCE", "${at + frames}") }
+}
+
+/// Counts the time at which the recording begins in samples of the rate `to` instead of `from`, for a file with that rate.
+pub fn Tags.count_at(mut t: Tags, from: u32, to: u32) {
+    if from == to || from == 0 { return }
+    let text = t.get("TIME_REFERENCE") ?? { return }
+    let at = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return }
+    let (old, new) = (from.to_u64(), to.to_u64())
+    // In whole seconds and the rest, which is exact and has room for any time that makes sense.
+    if at / old >= std.u64.MAX / std.num.max(new, 1) - 1 { t.drop("TIME_REFERENCE"); return }
+    t.set("TIME_REFERENCE", "${at / old * new + (at % old * new + old / 2) / old}")
 }
 
 /// Adds a line to the history of a broadcast WAV file, such as `A=PCM,F=44100,W=24,M=stereo,T=moroi`. Other recordings get none.

@@ -183,6 +183,23 @@ test "a later piece begins later, and what was done is added to the history" {
     assert t.get("TIME_REFERENCE") == .Some("18446744073709551615")
 }
 
+test "the time at which a recording begins is counted at the rate of the file" {
+    let t = fx_broadcast()
+    // An hour and a third of a second at 96 kHz, and the same at 48 kHz and 44.1 kHz.
+    t.set("TIME_REFERENCE", "345632000")
+    let half = t.clone()
+    half.count_at(96_000, 48_000)
+    assert half.get("TIME_REFERENCE") == .Some("172816000")
+    t.count_at(96_000, 44_100)
+    assert t.get("TIME_REFERENCE") == .Some("158774700")
+    // What has no room is left out, and no rate is no reason to trap.
+    t.set("TIME_REFERENCE", "18446744073709551615")
+    t.count_at(0, 1)
+    assert t.get("TIME_REFERENCE") is .Some(_)
+    t.count_at(1, 48_000)
+    assert t.get("TIME_REFERENCE") is .None
+}
+
 test "broken tags do no harm" {
     let t = fx_tags()
     let (flac, wav, mp3) = (fx_flac(), fx_wave(), fx_mp3())

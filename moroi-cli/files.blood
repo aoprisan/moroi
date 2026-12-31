@@ -34,14 +34,26 @@ pub fn is_recording(name: str) -> bool {
 }
 
 /// The tags of a result: those of the recording, and for a broadcast WAV file a line on what was done. `from` is the frame at
-/// which the restored part begins.
+/// which the restored part begins. The start still counts frames of the recording: `for_file` is for the file itself.
 pub fn result_tags(tags: moroi_codecs.Tags, sample_rate: u32, stereo: bool, to: Container, from: u64) -> moroi_codecs.Tags {
     let t = tags.clone()
     t.start_later(from)
-    let mode = if stereo { "stereo" } else { "mono" }
-    let rate = if to is .Mp3 { mp3_rate(sample_rate) } else { sample_rate }
-    let kind = if !(to is .Mp3) { "A=PCM,F=$rate,W=24" } else if rate >= 32_000 { "A=MPEG1L3,F=$rate,B=160" } else { "A=MPEG2L3,F=$rate,B=160" }
-    t.add_history("$kind,M=$mode,T=moroi $VERSION")
+    let kind = if to is .Mp3 {
+        let rate = mp3_rate(sample_rate)
+        // As LAME gets samples of 24 bits, and joins the channels of stereo.
+        "A=${if rate >= 32_000 { "MPEG1L3" } else { "MPEG2L3" }},F=$rate,B=${mp3_kbits(rate, stereo)},W=24,M=${if stereo { "joint-stereo" } else { "mono" }}"
+    } else {
+        "A=PCM,F=$sample_rate,W=24,M=${if stereo { "stereo" } else { "mono" }}"
+    }
+    t.add_history("$kind,T=moroi $VERSION")
+    t
+}
+
+/// The same tags for a file made from sound with `sample_rate`. An MP3 can have another rate, and the time at which a
+/// broadcast recording begins counts samples of the file that it is in.
+pub fn for_file(tags: moroi_codecs.Tags, sample_rate: u32, to: Container) -> moroi_codecs.Tags {
+    let t = tags.clone()
+    if to is .Mp3 { t.count_at(sample_rate, mp3_rate(sample_rate)) }
     t
 }
 
