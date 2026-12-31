@@ -8,7 +8,7 @@ Package {
     deps: [
         Dep { name: "audio", source: .Blood, caps: [] }
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
-        Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Stdio] }
+        Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Scheduler, .Stdio] }
         Dep { name: "moroi_jobs", source: .Path { path: "../moroi-jobs" }, caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }

@@ -68,16 +68,64 @@ priv fn read_track(path: str) -> Track needs { std.sys.Env, std.sys.Fs, std.sys.
 
 /// Grades `t`; `path` only names it in errors.
 pub fn grade_track(path: str, t: Track) -> moroi.Report fails { Fault } {
-    let result = if t.stereo {
-        try moroi.analyze(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() })
-    } else {
-        try moroi.analyze_mono(t.samples, t.sample_rate)
-    }
-    match result {
-        .Ok(a) => a.report
-        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
-    }
+    let found = moroi.analyze_samples(t.samples, t.stereo, t.sample_rate) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    found.report
 }
+
+/// Like `grade_track`, with the work shared out among the processors. The report is the same.
+pub fn grade_track_shared(path: str, t: Track) -> moroi.Report needs { std.tasks.Tasks } fails { Fault } {
+    let work = moroi.Grading.plan(t.samples, t.stereo, t.sample_rate) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    let parts = std.tasks.for_n_bounded(work.jobs(), workers(), { i => work.job(t.samples, i) })
+    work.report(move parts).report
+}
+
+/// Like `grade_track_shared`, for a recording that goes on to `restore_track_shared` with `s`. What it learns about the
+/// clicks on the way saves that a search.
+pub fn grade_ahead(path: str, t: Track, s: moroi.Settings) -> (moroi.Report, Option<moroi.Known>) needs { std.tasks.Tasks } fails { Fault } {
+    let work = moroi.Grading.plan_ahead(t.samples, t.stereo, t.sample_rate, s) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    let parts = std.tasks.for_n_bounded(work.jobs(), workers(), { i => work.job(t.samples, i) })
+    let known = work.known(parts)
+    (work.report(move parts).report, move known)
+}
+
+/// What a result is like: its grades, how many tracks it has, and whether `sounds_mono`.
+pub struct Seen {
+    pub report: moroi.Report
+    pub tracks: u64
+    pub mono: bool
+}
+
+/// One of the things that `look_at` finds out side by side.
+priv struct Look { graded: Option<moroi.Graded> = .None, tracks: u64 = 0, mono: bool = false, failed: Option<str> = .None }
+
+/// Grades `t`, counts its tracks and listens for mono, all at once. `path` only names it in errors.
+pub fn look_at(path: str, t: Track) -> Seen needs { std.tasks.Tasks } fails { Fault } {
+    let work = moroi.Grading.plan(t.samples, t.stereo, t.sample_rate) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    let jobs = work.jobs()
+    let looks = std.tasks.for_n_bounded(jobs + 2, workers(), { i =>
+        if i < jobs { Look { graded: .Some(work.job(t.samples, i)) } }
+        else if i == jobs { Look { mono: sounds_mono(t) } }
+        else {
+            match (try tracks_in(path, t, .None)) {
+                .Ok(found) => Look { tracks: found.len() }
+                .Err(e) => Look { failed: .Some(e.msg.clone()) }
+            }
+        }
+    })
+    let parts: Vec<moroi.Graded> = Vec.with_capacity(jobs)
+    let tracks: u64 = 0
+    let mono = false
+    for look in mut looks {
+        if look.failed is .Some(msg) { fail Fault { msg: msg.clone() } }
+        if std.mem.take(mut look.graded) is .Some(part) { parts.push(move part) }
+        tracks += look.tracks
+        mono = mono || look.mono
+    }
+    Seen { report: work.report(move parts).report, tracks, mono }
+}
+
+/// How many jobs to run at once: one for each processor.
+priv fn workers() -> u64 needs { std.tasks.Tasks } { std.num.clamp(std.tasks.Tasks.width(), 1, 64) }
 
 /// `x` with `places` digits after the point.
 pub fn fixed(x: f64, places: u32) -> str { audio.fmt_fixed(x.to_f32(), places) }
@@ -102,11 +150,11 @@ pub fn report_text(path: str, t: Track, r: moroi.Report) -> str {
     out
 }
 
-priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
     match command {
         .Analyze { input, json } => {
             let track = read_track(input)?
-            let report = grade_track(input, track)?
+            let report = grade_track_shared(input, track)?
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
@@ -125,13 +173,14 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
             can_write(container)?
             let before = read_track(input)?
-            let (repaired, did) = restore_track(input, before, settings, { _ => () })?
-            let (after, rise) = raise_track(input, repaired, how)?
-            write_file(output, encode_as(after, container, scratch_for(output))?)?
+            let (first, known) = grade_ahead(input, before, settings)?
+            let (repaired, did) = restore_track_knowing(input, move before, settings, move known, { _ => () })?
+            let (after, rise) = raise_track_from(input, move repaired, how)?
+            let seen = look_at(output, after)?
+            write_file(output, encode_from(move after, container, scratch_for(output))?)?
             say("${repairs_text(did, settings)}${rise_text(rise)}\n")?
-            let graded = grade_track(output, after)?
-            say(change_text(grade_track(input, before)?, graded))?
-            say(advice(output, graded, settings, tracks_in(output, after, .None)?.len(), sounds_mono(after)))?
+            say(change_text(first, seen.report))?
+            say(advice(output, seen.report, settings, seen.tracks, seen.mono))?
         }
         .Split { input, folder, tracks, format } => split(input, folder, tracks, format)?
         .Curves => say(curves_text())?
@@ -169,11 +218,7 @@ priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { 
 /// Where the tracks of `t` are. `path` only names it in errors.
 pub fn tracks_in(path: str, t: Track, count: Option<u64>) -> Vec<moroi.Piece> fails { Fault } {
     let wanted: Option<moroi.TrackCount> = if count is .Some(n) { .Some(moroi.TrackCount.check(n) ?? { fail Fault { msg: "the number of tracks must be 1 to 40" } }) } else { .None }
-    let found = if t.stereo {
-        try moroi.find_tracks(audio.Buffer { sample_rate: t.sample_rate, samples: t.samples.clone() }, wanted)
-    } else {
-        try moroi.find_tracks_mono(t.samples, t.sample_rate, wanted)
-    }
+    let found = try moroi.find_tracks_in(t.samples, t.stereo, t.sample_rate, wanted)
     match move found {
         .Ok(all) => all
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
@@ -324,14 +369,34 @@ pub fn restore_track(path: str, t: Track, s: moroi.Settings, on_stage: moroi.Sta
         try moroi.restore_mono_watched(t.samples, t.sample_rate, s, on_stage)
     }
     match move result {
-        .Ok(r) => {
-            let samples = r.samples.clone()
-            let gain_db = r.gain_db + fit_scale(mut samples)
-            let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, dropouts: r.dropouts, hum_hz: r.hum_hz, denoised: r.denoised, hiss_guessed: r.hiss_guessed, wow_percent: r.wow_percent, gain_db, merged: r.merged }
-            (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move samples }, did)
-        }
+        .Ok(r) => restored_track(t.sample_rate, t.stereo, move r)
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
     }
+}
+
+/// Like `restore_track`, with the work shared out among the processors, and in the memory of `t`, which it takes. The
+/// result is the same.
+pub fn restore_track_shared(path: str, move t: Track, s: moroi.Settings, on_stage: moroi.Stage -> ()) -> (Track, Repairs) needs { std.tasks.Tasks } fails { Fault } {
+    restore_track_knowing(path, move t, s, .None, on_stage)?
+}
+
+/// Like `restore_track_shared`, with what `grade_ahead` learned about the very same recording and settings.
+pub fn restore_track_knowing(path: str, move t: Track, s: moroi.Settings, move known: Option<moroi.Known>, on_stage: moroi.Stage -> ()) -> (Track, Repairs) needs { std.tasks.Tasks } fails { Fault } {
+    let (rate, stereo) = (t.sample_rate, t.stereo)
+    let chain = moroi.Chain.start_knowing(move t.samples, stereo, rate, s, move known) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    while chain.stage() is .Some(stage) {
+        on_stage(stage)
+        let found: Vec<moroi.Finding> = if chain.jobs() == 0 { [] } else { std.tasks.for_n_bounded(chain.jobs(), workers(), { i => chain.job(i) }) }
+        chain.take(move found) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+    }
+    restored_track(rate, stereo, chain.finish())
+}
+
+priv fn restored_track(sample_rate: u32, stereo: bool, move r: moroi.Restored) -> (Track, Repairs) {
+    let did = Repairs { peaks: r.peaks, clicks: r.clicks, crackles: r.crackles, dropouts: r.dropouts, hum_hz: r.hum_hz, denoised: r.denoised, hiss_guessed: r.hiss_guessed, wow_percent: r.wow_percent, gain_db: r.gain_db, merged: r.merged }
+    let samples = move r.samples
+    did.gain_db = did.gain_db + fit_scale(mut samples)
+    (Track { sample_rate, stereo, samples: move samples }, did)
 }
 
 /// How a recording was made louder.
@@ -359,6 +424,16 @@ pub fn raise_track(path: str, t: Track, how: moroi.Volume) -> (Track, Option<Ris
     (Track { sample_rate: t.sample_rate, stereo: t.stereo, samples: move r.samples }, rise)
 }
 
+/// Like `raise_track`, but takes `t`, so that nothing is copied when the volume stays as it is.
+pub fn raise_track_from(path: str, move t: Track, how: moroi.Volume) -> (Track, Option<Rise>) fails { Fault } {
+    if how is .Same {
+        // What `raise_track` would refuse.
+        let _ = moroi.Grading.plan(t.samples, t.stereo, t.sample_rate) catch { e => fail Fault { msg: "$path: ${e.message()}" } }
+        return (move t, .None)
+    }
+    raise_track(path, t, how)?
+}
+
 /// The end of the sentence on what was done.
 pub fn rise_text(rise: Option<Rise>) -> str {
     let r = rise ?? { return "" }
@@ -380,6 +455,15 @@ pub fn removed_track(before: Track, after: Track, s: moroi.Settings, r: Repairs)
     let samples = moroi.removed(before.samples, after.samples, before.stereo, before.sample_rate, s, r.gain_db, r.merged) catch { e => fail Fault { msg: e.message() } }
     let _ = fit_scale(mut samples)
     .Some(Track { sample_rate: before.sample_rate, stereo: before.stereo, samples: move samples })
+}
+
+/// Like `removed_track`, but takes `before`, and needs no more memory where the settings allow that.
+pub fn removed_track_from(move before: Track, after: Track, s: moroi.Settings, r: Repairs) -> Option<Track> fails { Fault } {
+    if r.wow_percent is .Some(_) { return .None }
+    let (sample_rate, stereo) = (before.sample_rate, before.stereo)
+    let samples = moroi.removed_from(move before.samples, after.samples, stereo, sample_rate, s, r.gain_db, r.merged) catch { e => fail Fault { msg: e.message() } }
+    let _ = fit_scale(mut samples)
+    .Some(Track { sample_rate, stereo, samples: move samples })
 }
 
 /// What was done, without an end to the line, given what was asked for.
@@ -459,7 +543,7 @@ pub fn curves_text() -> str {
 }
 
 /// The whole command, given its arguments. Returns the exit status.
-pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     try {
         run(cli.parse<Command>(args)?)?
         0

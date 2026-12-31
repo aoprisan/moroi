@@ -2,5 +2,5 @@
 namespace moroi_program
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { moroi_cli.run_args(std.os.args()) }
+    provide { std.sys.Host, std.tasks.PoolTasks } { moroi_cli.run_args(std.os.args()) }
 }

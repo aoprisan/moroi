@@ -1,0 +1,94 @@
+namespace moroi_cli
+
+/// Four seconds of a worn record: music, hiss, hum and clicks in both channels.
+priv fn fx_worn(rate: u32, stereo: bool) -> Track {
+    let n = 4 * rate.to_u64()
+    let x: Vec<f32> = []
+    let st: u64 = 31
+    for i in 0..n {
+        let t = i.to_f64() / rate.to_f64()
+        let music = 0.25 * std.f64.sin(std.f64.TAU * 220.0 * t) + 0.1 * std.f64.sin(std.f64.TAU * 331.0 * t)
+        let hum = 0.01 * std.f64.sin(std.f64.TAU * 50.0 * t)
+        for side in 0..(if stereo { 2u64 } else { 1 }) {
+            let click = if (i + 37 * side) % 4099 == 500 { 0.5 } else { 0.0 }
+            x.push((music + hum + click).to_f32() + (audio.rng_u01(mut st) - 0.5) * 0.004)
+        }
+    }
+    Track { sample_rate: rate, stereo, samples: move x }
+}
+
+test "work shared out among the processors gives the same grades and the same restoration" {
+    provide { std.tasks.PoolTasks } {
+        for stereo in [true, false] {
+            let t = fx_worn(22_050, stereo)
+            assert grade_track_shared("x", t)? == grade_track("x", t)?
+            for (preset, mono) in [("vinyl", false), ("shellac", false), ("tape", true)] {
+                let s = moroi.Settings.preset(preset) ?? { assert false; return }
+                s.denoise = moroi.Reduction.check(9.0)
+                s.declip = mono
+                if mono { s.sides = .Mono }
+                let (plain, did) = restore_track("x", t, s, { _ => () })?
+                let copy = Track { sample_rate: t.sample_rate, stereo, samples: t.samples.clone() }
+                let (shared, same) = restore_track_shared("x", move copy, s, { _ => () })?
+                assert did.clicks > 0 && std.json.encode(did) == std.json.encode(same)
+                assert std.slice.eq(plain.samples, shared.samples)
+                // And with the clicks that the grading found on the way, where the restoration starts with them.
+                let (report, known) = grade_ahead("x", t, s)?
+                assert report == grade_track("x", t)? && known.is_some() == !mono
+                let again = Track { sample_rate: t.sample_rate, stereo, samples: t.samples.clone() }
+                let (ahead, told) = restore_track_knowing("x", move again, s, move known, { _ => () })?
+                assert std.json.encode(did) == std.json.encode(told) && std.slice.eq(plain.samples, ahead.samples)
+                let seen = look_at("x", shared)?
+                assert seen.report == grade_track("x", plain)? && seen.mono == sounds_mono(plain) && seen.tracks == tracks_in("x", plain, .None)?.len()
+            }
+        }
+    }
+}
+
+test "a track that is taken comes back as it would have been copied" {
+    let t = fx_worn(22_050, true)
+    let copy = Track { sample_rate: t.sample_rate, stereo: true, samples: t.samples.clone() }
+    let (same, none) = raise_track_from("x", move copy, .Same)?
+    assert none is .None && std.slice.eq(same.samples, raise_track("x", t, .Same)?.0.samples)
+    let again = Track { sample_rate: t.sample_rate, stereo: true, samples: t.samples.clone() }
+    let (full, rise) = raise_track_from("x", move again, .Full)?
+    assert rise is .Some(_) && std.slice.eq(full.samples, raise_track("x", t, .Full)?.0.samples)
+    let bad = Track { sample_rate: 22_050, stereo: true, samples: [0.1, 0.2, 0.3] }
+    assert (try raise_track_from("x", move bad, .Same)).is_err()
+    let wav = Track { sample_rate: t.sample_rate, stereo: true, samples: t.samples.clone() }
+    assert std.slice.eq(encode_owned(move wav, .Wav)?, encode(t, .Wav)?)
+    let packed = Track { sample_rate: t.sample_rate, stereo: true, samples: t.samples.clone() }
+    assert std.slice.eq(encode_owned(move packed, .Flac)?, encode(t, .Flac)?)
+    let one = fx_worn(22_050, false)
+    let single = Track { sample_rate: one.sample_rate, stereo: false, samples: one.samples.clone() }
+    assert std.slice.eq(encode_owned(move single, .Flac)?, encode(one, .Flac)?)
+}
+
+test "a track that is lent to the encoder comes back, and the file is the same" {
+    for stereo in [true, false] {
+        let t = fx_worn(22_050, stereo)
+        let lent = Track { sample_rate: t.sample_rate, stereo, samples: t.samples.clone() }
+        for to in [Container.Wav, Container.Flac] {
+            assert std.slice.eq(encode_lent(mut lent, to)?, encode(t, to)?)
+            assert std.slice.eq(lent.samples, t.samples)
+        }
+        assert (try encode_lent(mut lent, .Mp3)).is_err() && std.slice.eq(lent.samples, t.samples)
+    }
+    // An encoder that refuses gives the samples back too.
+    let none = Track { sample_rate: 44_100, stereo: true, samples: [0.5, 0.25, 0.125] }
+    assert (try encode_lent(mut none, .Wav)).is_err() == (try encode(none, .Wav)).is_err() && none.samples.len() == 3
+}
+
+test "a stereo WAV file is read the same with and without a look by the mono decoder" {
+    let t = fx_worn(8_000, true)
+    let plain = encode(t, .Wav)?
+    assert plainly_stereo(plain) && !plainly_stereo(encode(fx_worn(8_000, false), .Wav)?) && !plainly_stereo(plain[0..20])
+    // A chunk before the format sends the file the long way round.
+    let odd: Vec<u8> = plain[0..12].to_vec()
+    for v in [76u8, 73, 83, 84, 0, 0, 0, 0] { odd.push(v) }
+    for i in 12..plain.len() { odd.push(plain[i]) }
+    assert !plainly_stereo(odd)
+    let a = decode(plain)?
+    assert a.stereo && a.samples.len() == t.samples.len()
+    if (try decode(odd)) is .Ok(b) { assert b.stereo && std.slice.eq(a.samples, b.samples) }
+}

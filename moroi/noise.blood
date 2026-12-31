@@ -16,22 +16,27 @@ priv const NOISE_SPREAD: u64 = 16
 /// RMS level of the steady broadband noise from 200 Hz up, in dBFS. Digital silence is skipped, so
 /// a padded file is not mistaken for a clean one. Input too short for one frame answers the RMS
 /// level of the whole signal, an upper bound.
-pub fn noise_floor_db(x: [f32], rate: SampleRate) -> f64 {
+pub fn noise_floor_db(x: [f32], rate: SampleRate) -> f64 { noise_floor_of(x, 1, 0, rate) }
+
+/// `noise_floor_db` for the channel that is every `step`-th sample of `x`, from `first` on.
+priv fn noise_floor_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> f64 {
     let n = NOISE_FFT
-    if x.len() < n { return power_db(mean_square(x)) }
-    let floor = quiet_bins(x, n)
+    let len = side_len(x, step, first)
+    if len < n { return power_db(mean_square_of(x, step, first, 0, len)) }
+    let floor = quiet_bins(x, step, first, n)
     if floor.len() == 0 { return SILENCE_DB }
     let r: u32 = rate
-    let first = std.f64.ceil(NOISE_LOW_HZ * n.to_f64() / r.to_f64()).to_u64()
+    let lowest = std.f64.ceil(NOISE_LOW_HZ * n.to_f64() / r.to_f64()).to_u64()
     let total: f64 = 0.0
-    for b in first..n / 2 { total += near_median(floor, b, NOISE_SPREAD, first) }
+    for b in lowest..n / 2 { total += near_median(floor, b, NOISE_SPREAD, lowest) }
     power_db(2.0 * total / (n.to_f64() * window_power(n)))
 }
 
 /// Power per FFT bin of the steady noise, for a Hann window of `n`, from the quietest tenth of the
-/// frames. Empty for digital silence. The caller keeps `x.len() >= n`.
-priv fn quiet_bins(x: [f32], n: u64) -> Vec<f64> {
-    let avail = x.len() / n
+/// frames. Empty for digital silence. The channel is every `step`-th sample of `x`, from `first` on, and the caller
+/// keeps it at least `n` long.
+priv fn quiet_bins(x: [f32], step: u64, first: u64, n: u64) -> Vec<f64> {
+    let avail = side_len(x, step, first) / n
     let count = std.num.min(avail, NOISE_MAX_FRAMES)
     let win = audio.hann_window(n)
     let bins = n / 2
@@ -41,9 +46,9 @@ priv fn quiet_bins(x: [f32], n: u64) -> Vec<f64> {
     let im: Vec<f32> = Vec.filled(n, 0.0)
     for f in 0..count {
         let at = (f * avail / count) * n
-        if mean_square(x[at..at + n]) <= 0.0 { continue }
+        if mean_square_of(x, step, first, at, at + n) <= 0.0 { continue }
         for i in 0..n {
-            re[i] = x[at + i] * win[i]
+            re[i] = x[(at + i) * step + first] * win[i]
             im[i] = 0.0
         }
         audio.fft_radix2_inplace(mut re, mut im, n)
@@ -83,8 +88,14 @@ priv fn window_power(n: u64) -> f64 {
     sum
 }
 
-priv fn mean_square(x: [f32]) -> f64 {
+/// Over the samples `from` to `to` of the channel that is every `step`-th sample of `x`, from `first` on.
+priv fn mean_square_of(x: [f32], step: u64, first: u64, from: u64, to: u64) -> f64 {
     let acc: f64 = 0.0
-    for v in x { acc += v.to_f64() * v.to_f64() }
-    if x.len() == 0 { 0.0 } else { acc / x.len().to_f64() }
+    for i in from..to {
+        let v = x[i * step + first].to_f64()
+        acc += v * v
+    }
+    if to <= from { 0.0 } else { acc / (to - from).to_f64() }
 }
+
+priv fn mean_square(x: [f32]) -> f64 { mean_square_of(x, 1, 0, 0, x.len()) }

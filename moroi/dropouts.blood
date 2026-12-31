@@ -84,6 +84,18 @@ pub fn fill_dropouts(mut left: Vec<f32>, mut right: Vec<f32>, rate: SampleRate) 
     out
 }
 
+/// `fill_dropouts` for two channels one after the other in `w`. Returns how many there were.
+priv fn fill_both(mut w: [f32], rate: SampleRate) -> u64 {
+    let n = w.len() / 2
+    let m = measure_bands(w[0..n], w[n..2 * n], rate) ?? { return 0 }
+    let count: u64 = 0
+    for (side, first, last, _) in sunken(m, rate) {
+        fill(mut w[side * n..(side + 1) * n], m, side, first, last, rate)
+        count += 1
+    }
+    count
+}
+
 priv fn placed(m: Bands, side: u64, first: u64, last: u64, depth: f64, n: u64) -> Dropout {
     Dropout { side, start: first * m.hop, end: std.num.min((last + 1) * m.hop, n), depth_db: depth }
 }

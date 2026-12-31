@@ -1,0 +1,613 @@
+/// The click search as it was before it was split into stretches: one pass over all of a channel, with every
+/// buffer as long as the channel. Kept word for word, so that the tests can hold the search in stretches against it.
+namespace moroi
+
+/// Finds impulses of at least `threshold` deviations in one channel, in time order and without
+/// overlap. `x` must be finite.
+priv fn ref_detect_clicks(x: [f32], rate: SampleRate, threshold: Threshold) -> Vec<Click> {
+    let g = layout_of(x.len(), rate)
+    // Two-sided prediction needs a neighbourhood; there is none in a few samples.
+    if g.n < 4 * g.order { return [] }
+    let k: f64 = threshold
+    let frames = (g.n + g.hop - 1) / g.hop
+    let score: Vec<f32> = Vec.filled(g.n, 0.0)
+    let ahead: Vec<f32> = Vec.filled(g.n, 0.0)
+    let models: Vec<f64> = Vec.with_capacity(frames * g.order)
+    for f in 0..frames {
+        let a = ref_score_frame(x, x, g, f, mut score, mut ahead)
+        models.append_copy(a)
+    }
+    let found = ref_find_runs(score, ahead, g, k)
+    let bridged: Vec<f32> = []
+    for pass in 0..2 {
+        if found.len() == 0 { return found }
+        let known = if pass == 0 { ref_dominant(found, g, frames) } else { found.clone() }
+        let clean: Vec<f32> = x.to_vec()
+        let dirty: Vec<bool> = Vec.filled(frames, false)
+        for c in known {
+            let f = c.start / g.hop
+            ref_bridge(mut clean, c, models[f * g.order..(f + 1) * g.order])
+        }
+        // A frame's window reaches half a hop past its edges. Every frame near any suspect is
+        // scored again, including suspects not bridged yet.
+        for c in found {
+            let lo = c.start - std.num.min(c.start, g.hop)
+            let hi = std.num.min(c.start + c.len + g.hop, g.n - 1)
+            for d in (lo / g.hop)..=(hi / g.hop) { dirty[d] = true }
+        }
+        for f in 0..frames {
+            if !dirty[f] { continue }
+            let a = ref_score_frame(x, clean, g, f, mut score, mut ahead)
+            for i in 0..g.order { models[f * g.order + i] = a[i] }
+        }
+        found = ref_find_runs(score, ahead, g, k)
+        bridged = move clean
+    }
+    let out: Vec<Click> = Vec.with_capacity(found.len())
+    for c in found { if c.strength < HIT_SIGMAS || !ref_starts_something(x, bridged, g, c) { out.push(c) } }
+    out
+}
+
+/// Whether the impulse `k` in `x` is the attack of a hit. `clean` is `x` without the other suspects, so that a click
+/// near this one is not taken for what it started.
+priv fn ref_starts_something(x: [f32], clean: [f32], g: Layout, k: Click) -> bool {
+    let ms = std.num.max(g.max_len / 5, 1)
+    let end = k.start + k.len
+    if k.start < 16 * ms || end + 17 * ms > g.n { return false }
+    // Over 15 ms, and right around the impulse: a note that starts a little earlier or later is no reason to keep damage.
+    let rise = ref_rise_between(clean[k.start - 15 * ms..k.start - 3], clean[end + ms..end + 16 * ms])
+    if rise <= HIT_RISE_DB || ref_rise_between(clean[k.start - 4 * ms..k.start - 3], clean[end + ms / 2..end + 4 * ms]) <= HIT_RISE_DB { return false }
+    let own = ref_steepest(x, k.start - 2, end + 2)
+    let next = ref_steepest(clean, end + ms / 2, end + ms / 2 + 10 * ms)
+    20.0 * std.f64.log10((own + 1.0e-9) / (next + 1.0e-9)) - rise < HIT_TOWER_DB
+}
+
+priv fn ref_rise_between(before: [f32], after: [f32]) -> f64 { power_db(sum_power(after) + 1.0e-12) - power_db(sum_power(before) + 1.0e-12) }
+
+/// The largest second difference in `[from, to)`, which looks at the treble, where impulses are.
+priv fn ref_steepest(x: [f32], from: u64, to: u64) -> f64 {
+    let most: f64 = 0.0
+    for i in from + 1..to - 1 { most = std.f64.max(most, (x[i - 1].to_f64() - 2.0 * x[i].to_f64() + x[i + 1].to_f64()).abs()) }
+    most
+}
+
+/// The runs at least a third as strong as the ref_strongest one within a frame of them. A big click
+/// spoils the first model so badly that ordinary music near it looks impulsive; those weaker
+/// suspects must wait for a better model before they are believed.
+priv fn ref_dominant(runs: [Click], g: Layout, frames: u64) -> Vec<Click> {
+    let top: Vec<f64> = Vec.filled(frames, 0.0)
+    for c in runs {
+        let f = c.start / g.hop
+        top[f] = std.f64.max(top[f], c.strength)
+    }
+    let out: Vec<Click> = []
+    for c in runs {
+        let f = c.start / g.hop
+        let peak = top[f]
+        if f > 0 { peak = std.f64.max(peak, top[f - 1]) }
+        if f + 1 < frames { peak = std.f64.max(peak, top[f + 1]) }
+        if 3.0 * c.strength >= peak { out.push(c) }
+    }
+    out
+}
+
+/// Fits frame `f` on `c`, then writes the two-sided error of `x` in deviations to `score`,
+/// and the forward error alone, signed, to `ahead`.
+/// Predicting from `c` rather than `x` keeps a known click out of its neighbours' errors.
+priv fn ref_score_frame(x: [f32], c: [f32], g: Layout, f: u64, mut score: Vec<f32>, mut ahead: Vec<f32>) -> Vec<f64> {
+    let from = f * g.hop
+    let to = std.num.min(from + g.hop, g.n)
+    let half = g.hop / 2
+    let lo = from - std.num.min(from, half)
+    let hi = std.num.min(to + half, g.n)
+    let a = ref_ar_fit(c, lo, hi, g.order)
+
+    let fwd: Vec<f64> = Vec.with_capacity(hi - lo)
+    for i in lo..hi {
+        let p = if i >= g.order { ref_predict_forward(c, i, a) } else { ref_predict_backward(c, i, a) }
+        fwd.push(x[i].to_f64() - p)
+    }
+    let scratch: Vec<f64> = Vec.with_capacity(fwd.len())
+    for e in fwd { scratch.push(e.abs()) }
+    let mid = scratch.len() / 2
+    let whole = select_kth(mut scratch, mid)
+
+    // The music can get louder within a frame, so each eighth also has a local scale, and the
+    // larger one counts.
+    let step = std.num.max(g.hop / 8, 1)
+    let at = from
+    while at < to {
+        let end = std.num.min(at + step, to)
+        let centre = at + step / 2
+        let quarter = g.hop / 4
+        let wl = std.num.max(centre - std.num.min(centre, quarter), lo)
+        let wh = std.num.min(centre + quarter, hi)
+        let near: Vec<f64> = Vec.with_capacity(wh - wl)
+        for j in wl - lo..wh - lo { near.push(fwd[j].abs()) }
+        let near_mid = near.len() / 2
+        let local = if near.len() > 0 { select_kth(mut near, near_mid) } else { whole }
+        let sigma = std.f64.max(std.f64.max(whole, local) * MAD_TO_SIGMA, MIN_SIGMA)
+        for i in at..end {
+            let e = fwd[i - lo].abs()
+            ahead[i] = (fwd[i - lo] / sigma).to_f32()
+            if i >= g.order && i + g.order < g.n {
+                e = std.f64.min(e, (x[i].to_f64() - ref_predict_backward(c, i, a)).abs())
+            }
+            score[i] = (e / sigma).to_f32()
+        }
+        at = end
+    }
+    a
+}
+
+/// Groups suspect samples into clicks: grow each peak to its edges, then fuse close neighbours.
+priv fn ref_find_runs(score: [f32], ahead: [f32], g: Layout, k: f64) -> Vec<Click> {
+    let out: Vec<Click> = []
+    let i: u64 = 0
+    let floor: u64 = 0
+    while i < g.n {
+        if score[i].to_f64() < k {
+            i += 1
+            continue
+        }
+        let start = i
+        while start > floor && score[start - 1].to_f64() > EDGE_SIGMAS { start -= 1 }
+        let peak: f64 = 0.0
+        // At least this sample, also when `k` is below the edge level, or the search would never move on.
+        let end = i + 1
+        let quiet: u64 = 0
+        while i < g.n && quiet <= g.fuse {
+            let s = score[i].to_f64()
+            if s > peak { peak = s }
+            if s > EDGE_SIGMAS {
+                // Weak samples extend a run only when they touch it.
+                if s >= k || quiet == 0 {
+                    end = i + 1
+                    quiet = 0
+                } else { quiet += 1 }
+            } else { quiet += 1 }
+            i += 1
+        }
+        floor = end
+        i = end
+        if end - start <= g.max_len && !ref_recurs(ahead, g, ref_strongest(ahead, start, end)) { out.push(Click { start, len: end - start, strength: peak }) }
+    }
+    out
+}
+
+/// Whether the impulse peaking at `at` returns at some pitch period: `COPIES` times in a row, or more
+/// often than that with gaps, since a real click spoils its neighbours' errors.
+priv fn ref_recurs(ahead: [f32], g: Layout, at: u64) -> bool {
+    for lag in g.min_lag..=g.max_lag {
+        let total: u64 = 0
+        let row: u64 = 0
+        for step in 0..2 * COPIES {
+            // From four periods before to four after, skipping the impulse itself.
+            let early = step < COPIES
+            let away = if early { COPIES - step } else { step - COPIES + 1 }
+            let inside = if early { away * lag <= at } else { at + away * lag < g.n }
+            let copy = inside && ref_has_copy(ahead, at, if early { at - away * lag } else { at + away * lag })
+            if copy {
+                total += 1
+                row += 1
+                if row >= COPIES || total > COPIES { return true }
+            } else { row = 0 }
+        }
+    }
+    false
+}
+
+/// Whether a forward error of the same sign and similar size as the one at `p` sits within two
+/// samples of `q`. The smaller of the two errors is no use here: which direction wins, and so its
+/// sign and size, changes from one copy to the next.
+priv fn ref_has_copy(ahead: [f32], p: u64, q: u64) -> bool {
+    let a = ahead[p].to_f64()
+    let best: f64 = 0.0
+    for i in q - std.num.min(q, 2)..std.num.min(q + 3, ahead.len()) { best = std.f64.max(best, ahead[i].to_f64() * a) }
+    best >= std.f64.max(0.4 * a.abs(), COPY_SIGMAS) * a.abs() && best <= 2.5 * a * a
+}
+
+/// Where the forward error peaks in `[start, end)`.
+priv fn ref_strongest(ahead: [f32], start: u64, end: u64) -> u64 {
+    let top = start
+    for i in start..end { if ahead[i].abs() > ahead[top].abs() { top = i } }
+    top
+}
+
+/// Replaces a click by cross-faded extrapolation from both sides. Good enough to refit the model.
+priv fn ref_bridge(mut c: Vec<f32>, k: Click, a: [f64]) {
+    let end = k.start + k.len
+    let fwd: Vec<f64> = Vec.filled(k.len, 0.0)
+    let bwd: Vec<f64> = Vec.filled(k.len, 0.0)
+    for j in 0..k.len {
+        let acc: f64 = 0.0
+        for i in 0..a.len() {
+            if i < j {
+                acc += a[i] * fwd[j - 1 - i]
+            } else if k.start + j >= i + 1 {
+                acc += a[i] * c[k.start + j - 1 - i].to_f64()
+            }
+        }
+        fwd[j] = acc
+        let back: f64 = 0.0
+        for i in 0..a.len() {
+            if i < j {
+                back += a[i] * bwd[j - 1 - i]
+            } else if end + i - j < c.len() {
+                back += a[i] * c[end + i - j].to_f64()
+            }
+        }
+        bwd[j] = back
+    }
+    for j in 0..k.len {
+        let t = (j + 1).to_f64() / (k.len + 1).to_f64()
+        c[k.start + j] = ((1.0 - t) * fwd[j] + t * bwd[k.len - 1 - j]).to_f32()
+    }
+}
+
+/// Fits `order` coefficients to `x[from, to)`. All zero for silence.
+priv fn ref_ar_fit(x: [f32], from: u64, to: u64, order: u64) -> Vec<f64> {
+    let n = to - from
+    let w: Vec<f64> = Vec.with_capacity(n)
+    // Rotating a unit phasor avoids one cosine per sample.
+    let step = std.f64.TAU / n.to_f64()
+    let (ds, dc) = std.f64.sin_cos(step)
+    let (s, c) = std.f64.sin_cos(0.5 * step)
+    for i in 0..n {
+        w.push(x[from + i].to_f64() * (0.5 - 0.5 * c))
+        let next = c * dc - s * ds
+        s = s * dc + c * ds
+        c = next
+    }
+    let r: Vec<f64> = Vec.with_capacity(order + 1)
+    for lag in 0..=order {
+        let acc: f64 = 0.0
+        for i in lag..n { acc += w[i] * w[i - lag] }
+        r.push(acc)
+    }
+    // A -90 dB white floor keeps pure tones from making the system singular.
+    r[0] = r[0] * (1.0 + 1.0e-9)
+    ref_levinson(r, order)
+}
+
+/// Solves the Toeplitz normal equations for autocorrelation `r[0..=order]`.
+priv fn ref_levinson(r: [f64], order: u64) -> Vec<f64> {
+    let a: Vec<f64> = Vec.filled(order, 0.0)
+    let prev: Vec<f64> = Vec.filled(order, 0.0)
+    let err = r[0]
+    if !(err > 1.0e-20) { return a }
+    for m in 0..order {
+        let acc = r[m + 1]
+        for i in 0..m { acc -= a[i] * r[m - i] }
+        let k = acc / err
+        if !(k.abs() < 1.0) { return a }
+        for i in 0..m { prev[i] = a[i] }
+        for i in 0..m { a[i] = prev[i] - k * prev[m - 1 - i] }
+        a[m] = k
+        err = err * (1.0 - k * k)
+    }
+    a
+}
+
+/// What `a` predicts at `n` from the `a.len()` samples before it. The caller keeps `n >= a.len()`.
+priv fn ref_predict_forward(c: [f32], n: u64, a: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.len() { acc += a[i] * c[n - 1 - i].to_f64() }
+    acc
+}
+
+/// What `a` predicts at `n` from the `a.len()` samples after it. The caller keeps them in range.
+/// A stationary process has the same coefficients in both time directions.
+priv fn ref_predict_backward(c: [f32], n: u64, a: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..a.len() { acc += a[i] * c[n + 1 + i].to_f64() }
+    acc
+}
+
+priv fn ref_same(a: [Click], b: [Click]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Music with clicks, crackle in bursts and a stretch of dense damage, which is what carries the effect of a cut furthest.
+priv fn ref_worn(n: u64, seed: u64) -> Vec<f32> {
+    let x = fx_music(n, seed)
+    let _ = fx_clicks(mut x, std.num.max(n / 9_000, 1), 0.05, 0.5, seed + 1)
+    let _ = fx_crackle(mut x, 60.0, 0.004, 0.05, seed + 2)
+    let st = seed + 3
+    for i in n / 3..n / 3 + n / 40 {
+        if audio.rng_u01(mut st) < 0.12 { x[i] = x[i] + 0.2 * audio.rng_bipolar(mut st) }
+    }
+    x
+}
+
+priv fn ref_check(rate: u32, seconds: u64, seed: u64, ks: [Threshold]) needs { std.test.Asserts } {
+    let ok = SampleRate.check(rate) ?? { assert false; return }
+    let x = ref_worn(seconds * rate.to_u64() + 777, seed)
+    for k in ks {
+        let whole = ref_detect_clicks(x, ok, k)
+        let level: f64 = k
+        let _ = dbg("$rate Hz, ${whole.len()} impulses at $level")
+        assert whole.len() > 20
+        assert ref_same(detect_clicks(x, ok, k), whole)
+    }
+}
+
+// Each is longer than one stretch of 12.5 seconds.
+test "a search in stretches finds what a search of the whole channel finds, at 44.1 kHz" { ref_check(44100, 14, 5, [CRACKLE_SIGMAS, DECRACKLE]) }
+test "a search in stretches finds what a search of the whole channel finds, at 96 kHz" { ref_check(96000, 13, 7, [Threshold(6.0)]) }
+test "a search in stretches finds what a search of the whole channel finds, at 8 kHz" { ref_check(8000, 30, 8, [Threshold(2.0), TAPE_CLICKS]) }
+
+test "stretches of any length and margin agree with the whole channel" {
+    verify.property(seed: 41, trials: 24) { mut t =>
+        let n = 2000 + t.pick(60_000)
+        let x = ref_worn(n, t.pick(1_000_000) + 1)
+        // Sometimes one channel of two.
+        let step = 1 + t.pick(2)
+        let first = t.pick(step)
+        let wide: Vec<f32> = Vec.filled(n * step, 0.25)
+        for i in 0..n { wide[first + i * step] = x[i] }
+        let count = 1 + t.pick(40)
+        let margin = t.pick(30)
+        let k = [4.5f64, 6.0, 3.5, 2.2, 20.0][t.pick(5)]
+        let whole = ref_detect_clicks(x, FS_OK, Threshold.check(k) ?? CLICK_SIGMAS)
+        let found: Vec<Click> = []
+        let from: u64 = 0
+        while from * 1000 < n {
+            // Two thresholds at once must not change either.
+            let part = search_frames(wide, step, first, FS_OK, from, count, margin, [k, 8.0])
+            found.append_copy(part[0])
+            from += count
+        }
+        ref_same(found, whole)
+    }
+}
+
+test "the side-by-side sums are the plain sums" {
+    verify.property(seed: 42, trials: 200) { mut t =>
+        let n = 1 + t.pick(300)
+        let st = t.pick(1_000_000) + 1
+        let x: Vec<f32> = Vec.with_capacity(n)
+        for _ in 0..n { x.push(audio.rng_bipolar(mut st)) }
+        let order = 1 + t.pick(70)
+        let a = ar_fit(x, 0, n, order)
+        let plain = ref_ar_fit(x, 0, n, order)
+        for i in 0..order { if a[i] != plain[i] { return false } }
+        if n < 2 * order + 2 { return true }
+        let wide: Vec<f64> = Vec.with_capacity(n)
+        for v in x { wide.push(v.to_f64()) }
+        let ahead: Vec<f64> = []
+        let behind: Vec<f64> = []
+        predict_run_forward(wide, a, order, n - order, mut ahead)
+        predict_run_backward(wide, a, 0, n - order, mut behind)
+        for i in order..n { if ahead[i - order] != ref_predict_forward(x, i, a) { return false } }
+        for i in 0..n - order { if behind[i] != ref_predict_backward(x, i, a) { return false } }
+        true
+    }
+}
+
+test "one channel of an interleaved recording measures like a copy of it" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    let (l, r) = (ref_worn(5 * 44_100 + 321, 3), ref_worn(5 * 44_100 + 321, 4))
+    // Hum for the hum search, which reads the channel in pieces.
+    for i in 0..l.len() { l[i] = l[i] + 0.01 * std.f32.sin(std.f32.TAU * 50.0 * i.to_f32() / 44_100.0) }
+    let x = interleave(l, r)
+    let sides: Vec<Vec<f32>> = [move l, move r]
+    for c in 0..2u64 {
+        let side = sides[c]
+        assert noise_floor_of(x, 2, c, rate) == noise_floor_db(side, rate)
+        assert hum_of(x, 2, c, rate) == detect_hum(side, rate)
+        assert hiss_of(x, 2, c, rate) == find_hiss(side, rate)
+        assert level_side(x, 2, c) == level_of(side)
+        assert std.slice.eq(decimate(x, 2, c, rate), decimate(side, 1, 0, rate))
+    }
+    assert detect_hum(sides[0], rate) is .Some(_)
+}
+
+/// `repair_clicks` share by share, as `Chain` does it.
+priv fn ref_mended(x: [f32], rate: SampleRate, clicks: [Click]) -> (Vec<f32>, u64) {
+    let y = x.to_vec()
+    let shares = mend_shares(clicks, layout_of(x.len(), rate))
+    for (from, to) in shares {
+        put_mended(mend(x, rate, clicks[from..to]), mut y)
+    }
+    (move y, shares.len())
+}
+
+test "clicks repaired share by share are repaired as all at once" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    // Sparse clicks, which fall into many shares, and dense crackle, which is one.
+    for (seconds, k) in [(40u64, 8.0f64), (14, 3.5)] {
+        let x = ref_worn(seconds * 44_100 + 99, 9)
+        let clicks = detect_clicks(x, rate, Threshold.check(k) ?? { assert false; return })
+        let (y, shares) = ref_mended(x, rate, clicks)
+        let _ = dbg("${clicks.len()} clicks in $shares shares")
+        assert clicks.len() > 20 && std.slice.eq(y, repair_clicks(x, rate, clicks))
+    }
+}
+
+test "clicks at any distance are shared out without a change to the repair" {
+    let rate = SampleRate.check(8_000) ?? { assert false; return }
+    let hop = layout_of(0, rate).hop
+    verify.property(seed: 77, trials: 30) { mut t =>
+        let x = ref_worn(120 * hop * 12 + t.uint_span(0, 500), t.uint_span(1, 1000))
+        // Made-up clicks, many of them about as far apart as decides whether they share a model.
+        let clicks: Vec<Click> = []
+        let at = t.uint_span(0, 3 * hop)
+        while at + 40 < x.len() {
+            let len = t.uint_span(1, 30)
+            clicks.push(Click { start: at, len, strength: 9.0 })
+            at += len + (if t.pick(3) == 0 { t.uint_span(1, 40 * hop) } else { t.uint_span(3 * hop, 5 * hop) })
+        }
+        let (y, _) = ref_mended(x, rate, clicks)
+        std.slice.eq(y, repair_clicks(x, rate, clicks))
+    }
+}
+
+test "the filters that work in place give what the plain ones gave" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    let worn = ref_worn(200_000, 12)
+    for n in [1u64, 2, 700, 44_100 / 5 + 1, 3 * 65_536 + 17, 200_000] {
+        let x = worn[0..n].to_vec()
+        for i in 0..n { x[i] = x[i] + 0.05 + 0.02 * std.f32.sin(std.f32.TAU * 50.0 * i.to_f32() / 44_100.0) }
+        assert std.slice.eq(remove_rumble(x, rate, RUMBLE_HZ), ref_remove_rumble(x, rate, RUMBLE_HZ))
+        if estimate_noise(x, rate) is .Some(noise) {
+            assert std.slice.eq(denoise(x, noise, Reduction(12.0)), ref_denoise(x, noise, Reduction(12.0)))
+        }
+    }
+}
+
+/// `remove_rumble` as it was, with all of the channel in double precision.
+priv fn ref_remove_rumble(x: [f32], rate: SampleRate, corner: RumbleHz) -> Vec<f32> {
+    let flat = remove_dc(x)
+    if flat.len() < 2 { return flat }
+    let r: u32 = rate
+    let n = flat.len()
+    let ext = std.num.min(n - 1, r.to_u64() / 5)
+    let y: Vec<f64> = Vec.with_capacity(n + 2 * ext)
+    let first = 2.0 * flat[0].to_f64()
+    let last = 2.0 * flat[n - 1].to_f64()
+    for i in 0..ext { y.push(first - flat[ext - i].to_f64()) }
+    for v in flat { y.push(v.to_f64()) }
+    for i in 0..ext { y.push(last - flat[n - 2 - i].to_f64()) }
+    for _ in 0..2 {
+        let hp = audio.sfx.biquad_highpass(r.to_f64(), corner, std.f64.sqrt(0.5))
+        for v in mut y { v = hp.step(v) }
+        y.reverse()
+    }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in ext..ext + n { out.push(y[i].to_f32()) }
+    out
+}
+
+/// `denoise` as it was, with a sum as long as the channel.
+priv fn ref_denoise(x: [f32], noise: NoiseProfile, most: Reduction) -> Vec<f32> {
+    let n = noise.size
+    let hop = n / 4
+    let bins = n / 2 + 1
+    let db: f64 = most
+    let floor = std.f64.pow(10.0, -db / 20.0)
+    let win = audio.hann_window(n)
+    let total = x.len() + 2 * n
+    let sum: Vec<f32> = Vec.filled(total + n, 0.0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let last: Vec<f64> = Vec.filled(bins, 0.0)
+    let at: u64 = 0
+    while at < x.len() + n {
+        for i in 0..n {
+            let k = at + i
+            re[i] = if k >= n && k - n < x.len() { x[k - n] * win[i] } else { 0.0 }
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for b in 0..bins {
+            let p = bin_power(re, im, b)
+            let g = 1.0
+            if noise.power[b] > 0.0 {
+                let post = p / noise.power[b]
+                let prior = DECISION_WEIGHT * last[b] / noise.power[b] + (1.0 - DECISION_WEIGHT) * std.f64.max(post - 1.0, 0.0)
+                let first = prior / (1.0 + prior)
+                last[b] = first * first * p
+                let refined = first * first * post
+                g = std.f64.max(refined / (1.0 + refined), floor)
+            }
+            let gf = g.to_f32()
+            re[b] = re[b] * gf
+            im[b] = im[b] * gf
+            if b > 0 && b < n / 2 {
+                re[n - b] = re[n - b] * gf
+                im[n - b] = im[n - b] * gf
+            }
+        }
+        audio.ifft_radix2_inplace(mut re, mut im, n)
+        for i in 0..n { sum[at + i] = sum[at + i] + re[i] * win[i] / 1.5 }
+        at += hop
+    }
+    sum.slice(n, n + x.len())
+}
+
+test "hum removed in the place of the channel is the hum removed with all of it in double precision" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    let worn = ref_worn(300_000, 21)
+    for n in [1u64, 2, 5_000, 88_200, 88_201, 300_000] {
+        let x = worn[0..n].to_vec()
+        for i in 0..n { x[i] = x[i] + 0.02 * std.f32.sin(std.f32.TAU * 50.07 * i.to_f32() / 44_100.0) + 0.01 * std.f32.sin(std.f32.TAU * 150.21 * i.to_f32() / 44_100.0) }
+        let hum = Hum { mains: HZ50, freq: 50.07, harmonics: [1, 3, 5, 400, 500], level_db: -40.0 }
+        assert std.slice.eq(dehum(x, rate, hum, NOTCH_Q), ref_dehum(x, rate, hum, NOTCH_Q))
+    }
+}
+
+test "any bits of a double survive in the place of a sample" {
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let bits = t.draw<u64>()
+        let v = std.f64.from_bits(bits)
+        let kept: Vec<f32> = [std.f32.from_bits((bits >> 32).to_u32())]
+        whole(kept[0], bits.to_u32()).to_bits() == bits && (v != v || whole(kept[0], bits.to_u32()) == v)
+    }
+}
+
+/// `dehum` as it was.
+priv fn ref_dehum(x: [f32], rate: SampleRate, hum: Hum, q: NotchQ) -> Vec<f32> {
+    let r: u32 = rate
+    let sr = r.to_f64()
+    let qf: f64 = q
+    let ext = 2 * r.to_u64()
+    let y: Vec<f64> = Vec.filled(ext, 0.0)
+    for v in x { y.push(v.to_f64()) }
+    for _ in 0..ext { y.push(0.0) }
+    let fit = std.num.min(x.len(), ext)
+    for h in hum.harmonics {
+        let f = hum.freq * h.to_f64()
+        ref_extend_sine(mut y, f / sr, ext, fit, 0, ext)
+        ref_extend_sine(mut y, f / sr, ext + x.len() - fit, fit, ext + x.len(), ext)
+    }
+    for h in hum.harmonics {
+        let f = hum.freq * h.to_f64()
+        if f >= 0.45 * sr { continue }
+        for _ in 0..2 {
+            let bp = audio.sfx.biquad_bandpass(sr, f, qf * h.to_f64())
+            for v in mut y { v = v - bp.step(v) }
+            y.reverse()
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity(x.len())
+    for i in ext..ext + x.len() { out.push(y[i].to_f32()) }
+    out
+}
+
+priv fn ref_extend_sine(mut y: Vec<f64>, turns: f64, at: u64, n: u64, to: u64, count: u64) {
+    let c: f64 = 0.0
+    let s: f64 = 0.0
+    for i in 0..n {
+        let w = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * (i.to_f64() + 0.5) / n.to_f64())
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * (at + i).to_f64()))
+        c += w * y[at + i] * cs
+        s += w * y[at + i] * sn
+    }
+    let scale = 4.0 / n.to_f64()
+    for i in to..to + count {
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * i.to_f64()))
+        y[i] = y[i] + scale * (c * cs + s * sn)
+    }
+}
+
+test "what was removed, worked out in the place of the original, is what a copy gave" {
+    let a = ref_worn(30_000, 11)
+    let b = ref_worn(30_000, 12)
+    let both = interleave(a, b)
+    // A constant on top, so that taking the mean away matters.
+    for i in 0..both.len() { both[i] += 0.01f32 }
+    for stereo in [true, false] {
+        for s in [Settings.vinyl(), Settings.shellac(), Settings { curve: .Some(RIAA), ..Settings.vinyl() }, Settings.tape()] {
+            let did = if stereo { restore(audio.Buffer { sample_rate: 44100, samples: both.clone() }, s)? } else { restore_mono(both, 44100, s)? }
+            let plain = removed(both, did.samples, stereo, 44100, s, did.gain_db)?
+            let here = removed_from(both.clone(), did.samples, stereo, 44100, s, did.gain_db)?
+            assert std.slice.eq(plain, here) && plain.len() == both.len()
+        }
+    }
+    // Lengths that do not fit fail the same way.
+    assert (try removed_from(both.clone(), a, true, 44100, Settings.vinyl(), 0.0)) is .Err(.OddLength)
+    assert (try removed_from(a.clone(), a[0..29_999], true, 44100, Settings.vinyl(), 0.0)) is .Err(.OddLength)
+}

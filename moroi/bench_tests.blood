@@ -1,0 +1,118 @@
+/// Benchmarks for `blood bench`: grading, click repair, denoising and a whole restoration, each on ten seconds of a worn
+/// record at 44.1 and at 96 kHz. They measure the library by itself, on one core.
+namespace moroi
+
+priv const BENCH_SECONDS: u64 = 10
+
+/// One channel of a worn record: plucked notes over hiss, with hum, an offset, three clicks a second and some crackle.
+priv fn bench_side(rate: u32, seed: u64) -> Vec<f32> {
+    let r = rate.to_f64()
+    let n = BENCH_SECONDS * rate.to_u64()
+    let st = seed
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let p = std.f64.TAU * 50.0 * i.to_f64() / r
+        let hum = 0.01 * (std.f64.sin(p) + 0.5 * std.f64.sin(2.0 * p + 1.0) + 0.3 * std.f64.sin(3.0 * p + 2.0))
+        out.push((0.01 + hum + 0.003 * fx_gauss(mut st)).to_f32())
+    }
+    let gap = rate.to_u64() / 4
+    let at: u64 = 0
+    while at < n {
+        let f0 = 110.0 * std.f64.exp2((audio.rng_u01(mut st).to_f64() * 36.0).to_u64().to_f64() / 12.0)
+        for i in 0..std.num.min(3 * gap, n - at) {
+            let t = i.to_f64() / r
+            let v: f64 = 0.0
+            for h in 1..=6 {
+                let hf = h.to_f64()
+                v += std.f64.sin(std.f64.TAU * f0 * hf * t) * std.f64.exp(-(3.0 + hf) * t) / hf
+            }
+            // A smooth onset of 2 ms: a corner would be an impulse of its own.
+            let attack = 0.5 - 0.5 * std.f64.cos(std.f64.PI * std.f64.min(t / 0.002, 1.0))
+            out[at + i] = out[at + i] + (0.15 * attack * v).to_f32()
+        }
+        at += gap
+    }
+    let slot = rate.to_u64() / 3
+    let ms = rate.to_u64() / 1000
+    for c in 0..3 * BENCH_SECONDS {
+        let start = c * slot + 10 * ms + (audio.rng_u01(mut st).to_f64() * (slot - 20 * ms).to_f64()).to_u64()
+        let len = 1 + (audio.rng_u01(mut st).to_f64() * ms.to_f64() / 2.0).to_u64()
+        let amp = 0.1 + 0.4 * audio.rng_u01(mut st).to_f64()
+        for i in 0..len {
+            let shape = if i == 0 { 1.0 } else { audio.rng_bipolar(mut st).to_f64() * std.f64.exp(-3.0 * i.to_f64() / len.to_f64()) }
+            out[start + i] = out[start + i] + (amp * shape).to_f32()
+        }
+    }
+    for _ in 0..40 * BENCH_SECONDS {
+        let s = (audio.rng_u01(mut st).to_f64() * (n - 4).to_f64()).to_u64()
+        out[s] = out[s] + 0.03 * audio.rng_bipolar(mut st)
+    }
+    out
+}
+
+priv fn bench_record(rate: u32) -> audio.Buffer {
+    let l = bench_side(rate, 11)
+    let r = bench_side(rate, 12)
+    let samples: Vec<f32> = Vec.with_capacity(2 * l.len())
+    for i in 0..l.len() {
+        samples.push(l[i])
+        samples.push(r[i])
+    }
+    audio.Buffer { sample_rate: rate, samples: move samples }
+}
+
+priv fn bench_grade(mut b: std.perf.Bencher, rate: u32) -> u64 {
+    let buf = bench_record(rate)
+    let seen: u64 = 0
+    while b.step() {
+        let a = (try analyze(buf)).ok() ?? { return 0 }
+        seen = seen.wrapping_add(a.left.len() + a.right.len())
+    }
+    seen
+}
+
+priv fn bench_clicks(mut b: std.perf.Bencher, rate: u32) -> u64 {
+    let x = bench_side(rate, 11)
+    let ok = SampleRate.check(rate) ?? { return 0 }
+    let seen: u64 = 0
+    while b.step() {
+        let found = detect_clicks(x, ok, Threshold(6.0))
+        let y = repair_clicks(x, ok, found)
+        seen = seen.wrapping_add(found.len() + y.len())
+    }
+    seen
+}
+
+priv fn bench_denoise(mut b: std.perf.Bencher, rate: u32) -> u64 {
+    let x = bench_side(rate, 11)
+    let ok = SampleRate.check(rate) ?? { return 0 }
+    let seen: u64 = 0
+    while b.step() {
+        let noise = estimate_noise(x, ok) ?? { return 0 }
+        seen = seen.wrapping_add(denoise(x, noise, Reduction(12.0)).len())
+    }
+    seen
+}
+
+priv fn bench_restore(mut b: std.perf.Bencher, rate: u32, s: Settings) -> u64 {
+    let buf = bench_record(rate)
+    let seen: u64 = 0
+    while b.step() {
+        let r = (try restore(buf, s)).ok() ?? { return 0 }
+        seen = seen.wrapping_add(r.clicks + r.crackles + r.samples.len())
+    }
+    seen
+}
+
+priv fn bench_shellac() -> Settings { Settings { denoise: .Some(Reduction(12.0)), ..Settings.shellac() } }
+
+pub fn bench_grade_44k(mut b: std.perf.Bencher) -> u64 { bench_grade(mut b, 44100) }
+pub fn bench_grade_96k(mut b: std.perf.Bencher) -> u64 { bench_grade(mut b, 96000) }
+pub fn bench_clicks_44k(mut b: std.perf.Bencher) -> u64 { bench_clicks(mut b, 44100) }
+pub fn bench_clicks_96k(mut b: std.perf.Bencher) -> u64 { bench_clicks(mut b, 96000) }
+pub fn bench_denoise_44k(mut b: std.perf.Bencher) -> u64 { bench_denoise(mut b, 44100) }
+pub fn bench_denoise_96k(mut b: std.perf.Bencher) -> u64 { bench_denoise(mut b, 96000) }
+pub fn bench_restore_vinyl_44k(mut b: std.perf.Bencher) -> u64 { bench_restore(mut b, 44100, Settings.vinyl()) }
+pub fn bench_restore_vinyl_96k(mut b: std.perf.Bencher) -> u64 { bench_restore(mut b, 96000, Settings.vinyl()) }
+pub fn bench_restore_shellac_denoise_44k(mut b: std.perf.Bencher) -> u64 { bench_restore(mut b, 44100, bench_shellac()) }
+pub fn bench_restore_shellac_denoise_96k(mut b: std.perf.Bencher) -> u64 { bench_restore(mut b, 96000, bench_shellac()) }

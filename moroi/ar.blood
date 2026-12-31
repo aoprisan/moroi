@@ -25,15 +25,56 @@ priv fn ar_fit(x: [f32], from: u64, to: u64, order: u64) -> Vec<f64> {
         s = s * dc + c * ds
         c = next
     }
-    let r: Vec<f64> = Vec.with_capacity(order + 1)
-    for lag in 0..=order {
-        let acc: f64 = 0.0
-        for i in lag..n { acc += w[i] * w[i - lag] }
-        r.push(acc)
-    }
+    let r = autocorrelation(w, order)
     // A -90 dB white floor keeps pure tones from making the system singular.
     r[0] = r[0] * (1.0 + 1.0e-9)
     levinson(r, order)
+}
+
+/// `r[lag]`, the sum of `w[i] * w[i - lag]`, for every lag up to `order`. Each sum adds up in the order of `i`, as a plain
+/// loop does, so the result is the same to the last bit. But the additions of one sum have to wait for each other, so
+/// sixteen lags run side by side.
+priv fn autocorrelation(w: [f64], order: u64) -> Vec<f64> {
+    let n = w.len()
+    let r: Vec<f64> = Vec.with_capacity(order + 16)
+    let lag: u64 = 0
+    // The last sixteen may go beyond `order`, which costs less than the rest one by one.
+    while lag <= order && lag + 16 <= n {
+        // Lag `lag + q` starts at `i = lag + q`: these are its terms before all sixteen are under way.
+        let first: [f64; 16] = [0.0; 16]
+        for q in 0..16u64 {
+            for i in lag + q..lag + 15 { first[q] = first[q] + w[i] * w[i - lag - q] }
+        }
+        // `w` is read backwards as the lag grows, so the lanes hold the lags in falling order.
+        let t0 = std.simd.f64x4.from_array([first[3], first[2], first[1], first[0]])
+        let t1 = std.simd.f64x4.from_array([first[7], first[6], first[5], first[4]])
+        let t2 = std.simd.f64x4.from_array([first[11], first[10], first[9], first[8]])
+        let t3 = std.simd.f64x4.from_array([first[15], first[14], first[13], first[12]])
+        for i in lag + 15..n {
+            let v = std.simd.f64x4.splat(w[i])
+            let b = i - lag
+            t0 = t0.add(v.mul(std.simd.f64x4.load_slice(w, b - 3)))
+            t1 = t1.add(v.mul(std.simd.f64x4.load_slice(w, b - 7)))
+            t2 = t2.add(v.mul(std.simd.f64x4.load_slice(w, b - 11)))
+            t3 = t3.add(v.mul(std.simd.f64x4.load_slice(w, b - 15)))
+        }
+        for t in [t0, t1, t2, t3] {
+            let lanes = t.to_array()
+            r.push(lanes[3])
+            r.push(lanes[2])
+            r.push(lanes[1])
+            r.push(lanes[0])
+        }
+        lag += 16
+    }
+    while lag <= order {
+        let acc: f64 = 0.0
+        for i in lag..n { acc += w[i] * w[i - lag] }
+        r.push(acc)
+        lag += 1
+    }
+    r.truncate(order + 1)
+    r
 }
 
 /// Solves the Toeplitz normal equations for autocorrelation `r[0..=order]`.
@@ -70,4 +111,65 @@ priv fn predict_backward(c: [f32], n: u64, a: [f64]) -> f64 {
     let acc: f64 = 0.0
     for i in 0..a.len() { acc += a[i] * c[n + 1 + i].to_f64() }
     acc
+}
+
+/// What `a` predicts at each of `count` samples from the samples before it, appended to `out`: `out[i]` is the sum of
+/// `a[j] * c[at + i - 1 - j]`. Each sum adds up as in `predict_forward`, so it is the same to the last bit, and sixteen
+/// of them run side by side. The caller keeps `at >= a.len()`.
+priv fn predict_run_forward(c: [f64], a: [f64], at: u64, count: u64, mut out: Vec<f64>) {
+    let p = a.len()
+    let i: u64 = 0
+    while i + 16 <= count {
+        let s0 = std.simd.f64x4.splat(0.0)
+        let s1 = std.simd.f64x4.splat(0.0)
+        let s2 = std.simd.f64x4.splat(0.0)
+        let s3 = std.simd.f64x4.splat(0.0)
+        let top = at + i - 1
+        for j in 0..p {
+            let v = std.simd.f64x4.splat(a[j])
+            let b = top - j
+            s0 = s0.add(v.mul(std.simd.f64x4.load_slice(c, b)))
+            s1 = s1.add(v.mul(std.simd.f64x4.load_slice(c, b + 4)))
+            s2 = s2.add(v.mul(std.simd.f64x4.load_slice(c, b + 8)))
+            s3 = s3.add(v.mul(std.simd.f64x4.load_slice(c, b + 12)))
+        }
+        for s in [s0, s1, s2, s3] { for v in s.to_array() { out.push(v) } }
+        i += 16
+    }
+    while i < count {
+        let acc: f64 = 0.0
+        for j in 0..p { acc += a[j] * c[at + i - 1 - j] }
+        out.push(acc)
+        i += 1
+    }
+}
+
+/// The same from the samples after each: `out[i]` is the sum of `a[j] * c[at + i + 1 + j]`, as in `predict_backward`.
+/// The caller keeps `at + count + a.len() <= c.len()`.
+priv fn predict_run_backward(c: [f64], a: [f64], at: u64, count: u64, mut out: Vec<f64>) {
+    let p = a.len()
+    let i: u64 = 0
+    while i + 16 <= count {
+        let s0 = std.simd.f64x4.splat(0.0)
+        let s1 = std.simd.f64x4.splat(0.0)
+        let s2 = std.simd.f64x4.splat(0.0)
+        let s3 = std.simd.f64x4.splat(0.0)
+        let low = at + i + 1
+        for j in 0..p {
+            let v = std.simd.f64x4.splat(a[j])
+            let b = low + j
+            s0 = s0.add(v.mul(std.simd.f64x4.load_slice(c, b)))
+            s1 = s1.add(v.mul(std.simd.f64x4.load_slice(c, b + 4)))
+            s2 = s2.add(v.mul(std.simd.f64x4.load_slice(c, b + 8)))
+            s3 = s3.add(v.mul(std.simd.f64x4.load_slice(c, b + 12)))
+        }
+        for s in [s0, s1, s2, s3] { for v in s.to_array() { out.push(v) } }
+        i += 16
+    }
+    while i < count {
+        let acc: f64 = 0.0
+        for j in 0..p { acc += a[j] * c[at + i + 1 + j] }
+        out.push(acc)
+        i += 1
+    }
 }

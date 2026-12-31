@@ -153,93 +153,358 @@ pub fn restore_mono(x: [f32], sample_rate: u32, s: Settings) -> Restored fails {
 
 /// Like `restore`, and tells `on_stage` about each stage before it starts.
 pub fn restore_watched(buf: audio.Buffer, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
-    let rate = check_samples(buf.samples, buf.sample_rate)?
-    if buf.samples.len() % 2 != 0 { fail .OddLength }
-    run_chain(buf.samples, [take_side(buf.samples, 0), take_side(buf.samples, 1)], rate, s, on_stage)?
+    run_chain(Chain.start(buf.samples.clone(), true, buf.sample_rate, s)?, on_stage)?
 }
 
 /// Like `restore_mono`, and tells `on_stage` about each stage before it starts.
 pub fn restore_mono_watched(x: [f32], sample_rate: u32, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
-    let rate = check_samples(x, sample_rate)?
-    run_chain(x, [x.to_vec()], rate, s, on_stage)?
+    run_chain(Chain.start(x.to_vec(), false, sample_rate, s)?, on_stage)?
 }
 
-/// `sides` holds the channels of `input`, one or two.
-priv fn run_chain(input: [f32], move sides: Vec<Vec<f32>>, rate: SampleRate, s: Settings, on_stage: Stage -> ()) -> Restored fails { Error } {
-    let peaks: u64 = 0
-    if s.declip {
-        on_stage(.Peaks)
-        for c in 0..sides.len() {
-            let tops = find_clipped(sides[c], rate)
-            peaks += tops.len()
-            sides[c] = repair_clipped(sides[c], rate, tops)
+priv fn run_chain(move c: Chain, on_stage: Stage -> ()) -> Restored fails { Error } {
+    while c.stage() is .Some(stage) {
+        on_stage(stage)
+        let found: Vec<Finding> = Vec.with_capacity(c.jobs())
+        for i in 0..c.jobs() { found.push(c.job(i)) }
+        c.take(move found)?
+    }
+    c.finish()
+}
+
+/// A restoration in steps, for a program with several processors. Each step has jobs that only read the recording and
+/// don't depend on each other, so they can run side by side: `job` for every number below `jobs()`. `take` then gets
+/// what they found, in that order, changes the recording and goes on to the next step. A step may have no jobs.
+/// `restore` runs the jobs in turn, and the result is the same either way.
+///
+/// The recording is worked on where it is, and nothing is kept of what came in. A minute of a stereo recording at
+/// 96 kHz is 46 MB here, and the steps take up to as much again on top, or twice as much while hum is removed.
+pub struct Chain {
+    /// Interleaved until `planar`, then one channel after the other.
+    priv w: Vec<f32>
+    priv planar: bool
+    /// Channels in `w`: one once two were merged.
+    priv sides: u64
+    priv frames: u64
+    priv stereo: bool
+    priv rate: SampleRate
+    priv s: Settings
+    priv step: Step
+    /// The true peak of what came in, once measured.
+    priv peak: Option<f64> = .None
+    /// The impulses of each channel that the last search found, and how they are shared out for the repair.
+    priv found: Vec<Vec<Click>> = []
+    priv shares: Vec<Share> = []
+    /// The clicks of each channel, if the grading before found them already.
+    priv known: Vec<Vec<Click>> = []
+    priv hum: Option<Hum> = .None
+    priv map: Option<TimeMap> = .None
+    priv did: Restored
+}
+
+/// Clicks `from` to `to` of a channel.
+@derive(Copy)
+priv struct Share { side: u64, from: u64, to: u64 }
+
+@derive(Copy, Eq, Show)
+priv enum Step { Peak, Declip, Clicks, MendClicks, Crackle, MendCrackle, CrackleAgain, MendAgain, Dropouts, Listening, Filters, Noise, Shape, Finishing, Done }
+
+/// What one job of a `Chain` found.
+pub struct Finding {
+    priv clicks: Vec<Click> = []
+    /// Repaired samples, and the channel they belong to.
+    priv mended: Option<Mended> = .None
+    priv side: u64 = 0
+    priv peak: f64 = 0.0
+    priv hum: Option<Hum> = .None
+    priv map: Option<TimeMap> = .None
+    priv noise: Option<NoiseProfile> = .None
+    priv failed: Option<Error> = .None
+}
+
+/// Takes a recording to restore: one sample per frame, or interleaved pairs if `stereo`.
+pub fn Chain.start(move samples: Vec<f32>, stereo: bool, sample_rate: u32, s: Settings) -> Chain fails { Error } {
+    Chain.start_knowing(move samples, stereo, sample_rate, s, .None)?
+}
+
+/// Like `start`, with what `Grading.known` gave for these very samples and settings, which saves the first search.
+pub fn Chain.start_knowing(move samples: Vec<f32>, stereo: bool, sample_rate: u32, s: Settings, move known: Option<Known>) -> Chain fails { Error } {
+    let rate = check_samples(samples, sample_rate)?
+    if stereo && samples.len() % 2 != 0 { fail .OddLength }
+    let sides: u64 = if stereo { 2 } else { 1 }
+    let frames = samples.len() / sides
+    let did = Restored { samples: [], peaks: 0, clicks: 0, crackles: 0, dropouts: 0, hum_hz: .None, denoised: false, hiss_guessed: false, wow_percent: .None, gain_db: 0.0 }
+    // The first search can run beside the measuring of the peak, unless something changes the recording before it.
+    let searches = !s.declip && !s.undo_riaa && (s.declick is .Some(_) || s.decrackle is .Some(_))
+    let c = Chain { w: move samples, planar: !stereo, sides, frames, stereo, rate, s: s.clone(), step: .Peak, did: move did }
+    if searches { c.step = c.next(.Declip) }
+    if known is .Some(k) && c.step is .Clicks && s.declick is .Some(level) && k.clicks.len() == sides {
+        let asked: f64 = level
+        if asked == k.threshold { c.known = move k.clicks }
+    }
+    c
+}
+
+/// Stretches to search in this step. None if it is no search, or the clicks are known.
+priv fn Chain.parts(c: Chain) -> u64 {
+    if c.searching() is .None || (c.step is .Clicks && c.known.len() > 0) { return 0 }
+    search_parts(c.frames, c.rate)
+}
+
+/// The stage that the next jobs and `take` belong to. `.None` when the restoration is done.
+pub fn Chain.stage(c: Chain) -> Option<Stage> {
+    match c.step {
+        .Peak => stage_of(c.next(.Peak), c)
+        _ => stage_of(c.step, c)
+    }
+}
+
+priv fn stage_of(step: Step, c: Chain) -> Option<Stage> {
+    match step {
+        .Peak | .Declip => .Some(.Peaks)
+        .Clicks | .MendClicks => .Some(.Clicks)
+        .Crackle | .MendCrackle | .CrackleAgain | .MendAgain => .Some(.Crackle)
+        .Dropouts => .Some(if c.s.dropouts && c.sides == 2 { .Dropouts } else { .Listening })
+        .Listening => .Some(.Listening)
+        .Filters | .Noise | .Shape => .Some(.Filters)
+        .Finishing => .Some(.Finishing)
+        .Done => .None
+    }
+}
+
+/// The step after `step` that the settings ask for.
+priv fn Chain.next(c: Chain, step: Step) -> Step {
+    let order: [Step; 15] = [.Peak, .Declip, .Clicks, .MendClicks, .Crackle, .MendCrackle, .CrackleAgain, .MendAgain, .Dropouts, .Listening, .Filters, .Noise, .Shape, .Finishing, .Done]
+    let at: u64 = 0
+    while order[at] != step { at += 1 }
+    for i in at + 1..order.len() {
+        let wanted = match order[i] {
+            .Peak => false
+            .Declip => c.s.declip
+            .Clicks | .MendClicks => c.s.declick is .Some(_)
+            .Crackle | .MendCrackle | .CrackleAgain | .MendAgain => c.s.decrackle is .Some(_)
+            .Noise => c.s.denoise is .Some(_)
+            _ => true
+        }
+        if wanted { return order[i] }
+    }
+    .Done
+}
+
+/// The threshold of the search in this step, if it is one.
+priv fn Chain.searching(c: Chain) -> Option<f64> {
+    let k: Option<Threshold> = match c.step {
+        .Clicks => c.s.declick
+        .Crackle | .CrackleAgain => c.s.decrackle
+        _ => .None
+    }
+    if k is .Some(t) {
+        let level: f64 = t
+        return .Some(level)
+    }
+    .None
+}
+
+/// How many jobs the step has.
+pub fn Chain.jobs(c: Chain) -> u64 {
+    if c.searching() is .Some(_) { return c.sides * c.parts() + (if c.peak is .None { 1 } else { 0 }) }
+    match c.step {
+        .Peak | .Finishing => 1
+        .Declip | .Noise => c.sides
+        .MendClicks | .MendCrackle | .MendAgain => c.shares.len()
+        .Listening => 2 * c.sides
+        _ => 0
+    }
+}
+
+/// Runs job `i` of the step, which is less than `jobs()`.
+pub fn Chain.job(c: Chain, i: u64) -> Finding {
+    let n = c.frames
+    if c.searching() is .Some(k) {
+        let parts = c.parts()
+        if i >= c.sides * parts { return Finding { peak: true_peak(c.w, !c.stereo, c.rate) } }
+        let (side, part) = (i / parts, i % parts)
+        let found = if c.planar { search_part(c.w[side * n..(side + 1) * n], 1, 0, c.rate, part, [k]) } else { search_part(c.w, c.sides, side, c.rate, part, [k]) }
+        return Finding { clicks: found[0].clone() }
+    }
+    match c.step {
+        .Peak | .Finishing => Finding { peak: true_peak(c.w, !c.stereo, c.rate) }
+        .Declip => Finding { clicks: find_clipped(c.w[i * n..(i + 1) * n], c.rate) }
+        .MendClicks | .MendCrackle | .MendAgain => {
+            let share = c.shares[i]
+            let mended = mend(c.w[share.side * n..(share.side + 1) * n], c.rate, c.found[share.side][share.from..share.to])
+            Finding { mended: .Some(move mended), side: share.side }
+        }
+        .Listening => {
+            let x = c.w[i / 2 * n..(i / 2 + 1) * n]
+            if i % 2 == 0 {
+                if c.s.reference is .Some(hz) { Finding { map: track_reference(x, c.rate, hz) } } else { Finding {} }
+            } else {
+                if c.s.dehum is .Some(_) { Finding { hum: detect_hum(x, c.rate) } } else { Finding {} }
+            }
+        }
+        .Noise => {
+            match (try noise_of(c.w[i * n..(i + 1) * n], c.rate, c.s.noise_sample)) {
+                .Ok(noise) => Finding { noise: move noise }
+                .Err(e) => Finding { failed: .Some(e) }
+            }
+        }
+        _ => Finding {}
+    }
+}
+
+/// Takes what the jobs of the step found, `found[i]` from job `i`, and goes on to the next step.
+pub fn Chain.take(mut c: Chain, move found: Vec<Finding>) fails { Error } {
+    let n = c.frames
+    let step = c.step
+    if c.searching() is .Some(_) {
+        let parts = c.parts()
+        if found.len() > c.sides * parts { c.peak = .Some(found[c.sides * parts].peak) }
+        if !c.planar { to_planar(mut c.w); c.planar = true }
+        c.found.clear()
+        c.shares.clear()
+        let g = layout_of(n, c.rate)
+        for side in 0..c.sides {
+            let all: Vec<Click> = if step is .Clicks && c.known.len() > 0 { c.known[side].clone() } else { [] }
+            for p in 0..parts { all.append_copy(found[side * parts + p].clicks) }
+            if step is .Clicks { c.did.clicks = c.did.clicks + all.len() } else { c.did.crackles = c.did.crackles + all.len() }
+            for (from, to) in mend_shares(all, g) { c.shares.push(Share { side, from, to }) }
+            c.found.push(move all)
         }
     }
-    let clicks: u64 = 0
-    let crackles: u64 = 0
-    for c in 0..sides.len() {
-        if s.undo_riaa { sides[c] = equalize(sides[c], rate, RIAA, .Recording) }
-        if s.declick is .Some(k) {
-            on_stage(.Clicks)
-            let found = detect_clicks(sides[c], rate, k)
-            clicks += found.len()
-            sides[c] = repair_clicks(sides[c], rate, found)
+    match step {
+        .Peak => {
+            c.peak = .Some(found[0].peak)
+            if !c.planar { to_planar(mut c.w); c.planar = true }
+            if !c.s.declip { c.undo_riaa() }
         }
-        if s.decrackle is .Some(k) {
-            on_stage(.Crackle)
-            let (y, n) = decrackle(sides[c], rate, k)
-            sides[c] = move y
-            crackles += n
+        .Declip => {
+            for side in 0..c.sides {
+                let y = repair_clipped(c.w[side * n..(side + 1) * n], c.rate, found[side].clicks)
+                c.did.peaks = c.did.peaks + found[side].clicks.len()
+                let _ = std.slice.copy_from(mut c.w[side * n..(side + 1) * n], y)
+            }
+            c.undo_riaa()
+        }
+        .MendClicks | .MendCrackle | .MendAgain => {
+            for f in found { if f.mended is .Some(m) { put_mended(m, mut c.w[f.side * n..(f.side + 1) * n]) } }
+        }
+        .Dropouts => {
+            if c.s.dropouts && c.sides == 2 { c.did.dropouts = fill_both(mut c.w, c.rate) }
+            if c.sides == 2 && plan_merge(c.w[0..n], c.w[n..2 * n], c.rate, c.s.sides) is .Some(m) {
+                c.w = merge_sides(c.w[0..n], c.w[n..2 * n], m)
+                c.sides = 1
+                c.did.merged = .Some(m)
+            }
+        }
+        .Listening => {
+            // The reference may be the very hum that goes next, so it was followed first. Both channels were on
+            // one tape or disc and share a mains supply, so the better channel decides for both.
+            let map: Option<TimeMap> = .None
+            let hum: Option<Hum> = .None
+            for f in mut found {
+                map = steadier(move map, std.mem.take(mut f.map))
+                hum = louder_hum(move hum, std.mem.take(mut f.hum))
+            }
+            c.map = move map
+            c.hum = move hum
+        }
+        .Filters => {
+            for side in 0..c.sides {
+                if c.s.dehum is .Some(q) && c.hum is .Some(h) { dehum_here(mut c.w[side * n..(side + 1) * n], c.rate, h, q) }
+                if c.s.rumble is .Some(hz) { remove_rumble_here(mut c.w[side * n..(side + 1) * n], c.rate, hz) }
+            }
+        }
+        .Noise => {
+            for f in found { if f.failed is .Some(e) { fail e } }
+            for side in 0..c.sides {
+                if c.s.denoise is .Some(most) && found[side].noise is .Some(noise) {
+                    denoise_here(mut c.w[side * n..(side + 1) * n], noise, most)
+                    c.did.denoised = true
+                    c.did.hiss_guessed = c.did.hiss_guessed || noise.guessed
+                }
+            }
+        }
+        .Shape => c.shape()
+        .Finishing => {
+            let before = c.peak ?? found[0].peak
+            c.did.gain_db = hold_peak(mut c.w, before, found[0].peak)
+        }
+        _ => {}
+    }
+    c.step = c.next(step)
+}
+
+/// The restored recording, once `stage()` is `.None`.
+pub fn Chain.finish(move c: Chain) -> Restored {
+    let wow_percent: Option<f64> = if c.map is .Some(m) { .Some(m.peak_percent) } else { .None }
+    Restored { samples: move c.w, hum_hz: hum_number(c.hum), wow_percent, ..c.did }
+}
+
+priv fn Chain.undo_riaa(mut c: Chain) {
+    if !c.s.undo_riaa { return }
+    let n = c.frames
+    for side in 0..c.sides {
+        let y = equalize(c.w[side * n..(side + 1) * n], c.rate, RIAA, .Recording)
+        let _ = std.slice.copy_from(mut c.w[side * n..(side + 1) * n], y)
+    }
+}
+
+/// Evens out and changes the speed, applies the playback curve, and puts the channels back the way they came in.
+priv fn Chain.shape(mut c: Chain) {
+    if c.map is .Some(m) {
+        let even = correct_speed(c.both(), m)
+        c.put_both(even)
+    }
+    if c.s.speed is .Some(by) {
+        let all = change_speed(c.both(), true, by)
+        c.put_both(all)
+    }
+    let n = c.frames
+    if c.s.curve is .Some(curve) {
+        for side in 0..c.sides {
+            let y = equalize(c.w[side * n..(side + 1) * n], c.rate, curve, .Playback)
+            let _ = std.slice.copy_from(mut c.w[side * n..(side + 1) * n], y)
         }
     }
+    if !c.stereo { return }
+    if c.sides == 2 { to_interleaved(mut c.w) } else { c.w = interleave(c.w, c.w) }
+    c.planar = false
+}
 
-    let dropouts: u64 = 0
-    if s.dropouts && sides.len() == 2 {
-        on_stage(.Dropouts)
-        dropouts = refill(mut sides, rate)
-    }
+/// The first channel and the last, interleaved.
+priv fn Chain.both(c: Chain) -> Vec<f32> {
+    let n = c.frames
+    interleave(c.w[0..n], c.w[(c.sides - 1) * n..c.sides * n])
+}
 
-    let stereo = sides.len() == 2
-    let merged: Option<Merge> = if stereo { plan_merge(sides[0], sides[1], rate, s.sides) } else { .None }
-    if merged is .Some(m) { sides = [merge_sides(sides[0], sides[1], m)] }
+/// Takes the channels back from what `both` gave, which may have got shorter or longer.
+priv fn Chain.put_both(mut c: Chain, all: [f32]) {
+    c.frames = all.len() / 2
+    if c.sides == 2 {
+        c.w = all.to_vec()
+        to_planar(mut c.w)
+    } else {
+        c.w = take_side(all, 0)
+    }
+}
 
-    on_stage(.Listening)
-    // The reference may be the very hum that goes next, so follow it now. Both channels were on
-    // one tape or disc and share a mains supply, so the better channel decides for both.
-    let map: Option<TimeMap> = .None
-    let hum: Option<Hum> = .None
-    for c in 0..sides.len() {
-        if s.reference is .Some(hz) { map = steadier(move map, track_reference(sides[c], rate, hz)) }
-        if s.dehum is .Some(_) { hum = louder_hum(move hum, detect_hum(sides[c], rate)) }
-    }
+/// From interleaved pairs to one channel after the other, in the same place.
+priv fn to_planar(mut w: Vec<f32>) {
+    let n = w.len() / 2
+    let right = take_side(w, 1)
+    for i in 0..n { w[i] = w[2 * i] }
+    let _ = std.slice.copy_from(mut w[n..2 * n], right)
+}
 
-    on_stage(.Filters)
-    let denoised = false
-    let hiss_guessed = false
-    for c in 0..sides.len() {
-        if s.dehum is .Some(q) && hum is .Some(h) { sides[c] = dehum(sides[c], rate, h, q) }
-        if s.rumble is .Some(hz) { sides[c] = remove_rumble(sides[c], rate, hz) }
-        if s.denoise is .Some(most) && noise_of(sides[c], rate, s.noise_sample)? is .Some(noise) {
-            sides[c] = denoise(sides[c], noise, most)
-            denoised = true
-            hiss_guessed = hiss_guessed || noise.guessed
-        }
+/// From one channel after the other back to interleaved pairs, in the same place.
+priv fn to_interleaved(mut w: Vec<f32>) {
+    let n = w.len() / 2
+    let right = w[n..2 * n].to_vec()
+    for back in 0..n {
+        let i = n - 1 - back
+        w[2 * i] = w[i]
+        w[2 * i + 1] = right[i]
     }
-    if map is .Some(m) {
-        let even = correct_speed(interleave(sides[0], sides[sides.len() - 1]), m)
-        for c in 0..sides.len() { sides[c] = take_side(even, c) }
-    }
-    if s.speed is .Some(by) { respeed(mut sides, by) }
-    if s.curve is .Some(curve) {
-        for c in 0..sides.len() { sides[c] = equalize(sides[c], rate, curve, .Playback) }
-    }
-
-    on_stage(.Finishing)
-    let mono = !stereo
-    let out = if mono { sides[0].clone() } else { interleave(sides[0], sides[sides.len() - 1]) }
-    let gain_db = hold_peak(mut out, true_peak(input, mono, rate), true_peak(out, mono, rate))
-    let wow_percent: Option<f64> = if map is .Some(m) { .Some(m.peak_percent) } else { .None }
-    Restored { samples: move out, peaks, clicks, crackles, dropouts, hum_hz: hum_number(hum), denoised, hiss_guessed, wow_percent, gain_db, merged }
 }
 
 priv fn respeed(mut sides: Vec<Vec<f32>>, by: Speed) {
@@ -288,6 +553,26 @@ pub fn removed(input: [f32], output: [f32], stereo: bool, sample_rate: u32, s: S
         sides[c] = remove_dc(gone)
     }
     if stereo { interleave(sides[0], sides[1]) } else { sides[0].clone() }
+}
+
+/// Like `removed`, but takes `input` and, where the settings allow it, puts the result in its place: a recording as long
+/// as this one needs no more memory then. The result is the same.
+pub fn removed_from(move input: Vec<f32>, output: [f32], stereo: bool, sample_rate: u32, s: Settings, gain_db: f64, merged: Option<Merge> = .None) -> Vec<f32> fails { Error } {
+    // These change the recording before it is compared, each channel as a whole.
+    if (s.dropouts && stereo) || s.undo_riaa || s.speed is .Some(_) || s.curve is .Some(_) || (merged is .Some(_) && stereo) {
+        return removed(input, output, stereo, sample_rate, s, gain_db, merged)?
+    }
+    let _ = check_samples(input, sample_rate)?
+    if stereo && input.len() % 2 != 0 { fail .OddLength }
+    if output.len() != input.len() { fail .OddLength }
+    let gain = std.f64.sqrt(db_power(gain_db))
+    let step: u64 = if stereo { 2 } else { 1 }
+    for i in 0..input.len() { input[i] = (input[i].to_f64() - output[i].to_f64() / gain).to_f32() }
+    for c in 0..step {
+        let (mean, _) = level_side(input, step, c)
+        for i in 0..input.len() / step { input[i * step + c] = (input[i * step + c].to_f64() - mean).to_f32() }
+    }
+    input
 }
 
 priv fn noise_of(x: [f32], rate: SampleRate, span: Option<Span>) -> Option<NoiseProfile> fails { Error } {

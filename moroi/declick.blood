@@ -37,6 +37,71 @@ pub fn repair_clicks(x: [f32], rate: SampleRate, clicks: [Click]) -> Vec<f32> {
     y
 }
 
+/// Clicks further apart than this many hops are repaired without a look at each other: the model of one is fitted
+/// within two hops of it.
+priv const MEND_APART: u64 = 4
+/// A share of the clicks covers at least this many hops, 12.5 seconds, unless they are all it has.
+priv const MEND_HOPS: u64 = 600
+
+/// Shares out `clicks`, which are in order, for `mend`: the first click of each share, and the one after the last. What
+/// `repair_clicks` makes of a click depends only on the clicks of its share.
+priv fn mend_shares(clicks: [Click], g: Layout) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let reach: u64 = 0
+    for i in 0..clicks.len() {
+        let c = clicks[i]
+        if i > from && c.start > reach + MEND_APART * g.hop && c.start >= clicks[from].start + MEND_HOPS * g.hop {
+            out.push((from, i))
+            from = i
+        }
+        reach = std.num.max(reach, c.start + c.len)
+    }
+    if clicks.len() > from { out.push((from, clicks.len())) }
+    out
+}
+
+/// Repaired samples of a channel: `spots` says where each run of them starts and how long it is, and `samples` holds the
+/// runs one after the other.
+priv struct Mended { spots: Vec<(u64, u64)>, samples: Vec<f32> }
+
+/// What `repair_clicks` makes of the clicks in `share`, some of the clicks of the channel `x` from `mend_shares`. Samples
+/// that it leaves as they were are not among them.
+priv fn mend(x: [f32], rate: SampleRate, share: [Click]) -> Mended {
+    let g = layout_of(x.len(), rate)
+    let out = Mended { spots: [], samples: [] }
+    if share.len() == 0 { return out }
+    let reach: u64 = 0
+    for c in share { reach = std.num.max(reach, c.start + c.len) }
+    // The models are fitted on blocks of half a hop, so the cut keeps to those.
+    let block = std.num.max(g.hop / 2, 1)
+    let around = (MEND_APART - 1) * g.hop
+    let lo = (share[0].start - std.num.min(share[0].start, around)) / block * block
+    let hi = std.num.min(reach + around, g.n)
+    let moved: Vec<Click> = Vec.with_capacity(share.len())
+    for c in share { moved.push(Click { start: c.start - lo, len: c.len, strength: c.strength }) }
+    let y = repair_clicks(x[lo..hi], rate, moved)
+    // The repair widens each click as `pad_clicks` does, and changes nothing further out.
+    let pad = std.num.max(g.hop / 500, 1)
+    for c in moved {
+        let from = c.start - std.num.min(c.start, pad)
+        let to = std.num.min(c.start + c.len + pad, y.len())
+        if to <= from { continue }
+        out.spots.push((lo + from, to - from))
+        for i in from..to { out.samples.push(y[i]) }
+    }
+    out
+}
+
+/// Puts `m` into the channel `x` that it was made for.
+priv fn put_mended(m: Mended, mut x: [f32]) {
+    let at: u64 = 0
+    for (start, len) in m.spots {
+        let _ = std.slice.copy_from(mut x[start..start + len], m.samples[at..at + len])
+        at += len
+    }
+}
+
 /// Keeps a repair from rising above everything within a hop of it. A gap across
 /// a steep wave front can overshoot, and one overshoot would turn the whole recording down.
 priv fn cap_repair(mut y: Vec<f32>, x: [f32], k: Click, g: Layout) {

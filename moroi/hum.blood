@@ -32,8 +32,11 @@ priv const HUM_PROMINENCE: f64 = 16.0
 priv const HUM_MIN_POWER: f64 = 1.0e-9
 
 /// Looks for hum in one channel. Needs two seconds of audio; shorter input answers `.None`.
-pub fn detect_hum(x: [f32], rate: SampleRate) -> Option<Hum> {
-    let low = decimate(x, rate)
+pub fn detect_hum(x: [f32], rate: SampleRate) -> Option<Hum> { hum_of(x, 1, 0, rate) }
+
+/// `detect_hum` for the channel that is every `step`-th sample of `x`, from `first` on.
+priv fn hum_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> Option<Hum> {
+    let low = decimate(x, step, first, rate)
     if low.len() < 2 * HUM_WINDOW { return .None }
     let at50 = scan(low, 50.0)
     let at60 = scan(low, 60.0)
@@ -67,15 +70,34 @@ priv fn pull(x: [f32], f: f64) -> f64 {
     (top.to_f64() - 4.0 + std.f64.clamp(shift, -0.5, 0.5)) * step
 }
 
-priv fn decimate(x: [f32], rate: SampleRate) -> Vec<f32> {
+priv fn decimate(x: [f32], step: u64, first: u64, rate: SampleRate) -> Vec<f32> {
     let r: u32 = rate
-    let cap = audio.resampled_frames(x.len(), r, HUM_RATE)
+    let n = side_len(x, step, first)
+    let cap = audio.resampled_frames(n, r, HUM_RATE)
     let out: Vec<f32> = Vec.filled(cap, 0.0)
     let rs = audio.MonoResampler.new(r, HUM_RATE)
-    let counts = rs.process(x, mut out)
-    out.truncate(counts.written)
+    if step == 1 {
+        let counts = rs.process(x, mut out)
+        out.truncate(counts.written)
+        return out
+    }
+    // The resampler takes its input in pieces and gives the same as for all of it at once.
+    let piece: Vec<f32> = Vec.with_capacity(DECIMATE_PIECE)
+    let written: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        let to = std.num.min(at + DECIMATE_PIECE, n)
+        piece.clear()
+        for i in at..to { piece.push(x[i * step + first]) }
+        let counts = rs.process(piece, mut out[written..cap])
+        written += counts.written
+        at = to
+    }
+    out.truncate(written)
     out
 }
+
+priv const DECIMATE_PIECE: u64 = 65_536
 
 /// Looks for the steady harmonics of `base`.
 priv fn scan(x: [f32], base: f64) -> Scan {

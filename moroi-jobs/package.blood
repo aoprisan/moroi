@@ -5,6 +5,6 @@ Package {
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
-        Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Stdio] }
+        Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Scheduler, .Stdio] }
     ]
 }

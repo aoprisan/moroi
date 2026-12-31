@@ -145,7 +145,7 @@ test "the list of files shows folders and recordings, and finds by name" {
 }
 
 test "a recording is restored, shown, saved and split without touching the original" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let t = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move t)
         let data = t.join("data")?

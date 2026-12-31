@@ -38,7 +38,10 @@ priv struct HalfMoment { power: Vec<f64>, weakest: f64, strongest: f64 }
 
 /// The hiss of `x` at the quietest moment that holds nothing else. `.None` when there is no such moment, or no hiss
 /// that anyone could hear.
-pub fn find_hiss(x: [f32], rate: SampleRate) -> Option<Hiss> {
+pub fn find_hiss(x: [f32], rate: SampleRate) -> Option<Hiss> { hiss_of(x, 1, 0, rate) }
+
+/// `find_hiss` for the channel that is every `step`-th sample of `x`, from `first` on.
+priv fn hiss_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> Option<Hiss> {
     let r: u32 = rate
     if r < HISS_MIN_RATE { return .None }
     let n = denoise_size(rate)
@@ -49,8 +52,8 @@ pub fn find_hiss(x: [f32], rate: SampleRate) -> Option<Hiss> {
     let scale = 2.0 / (n.to_f64() * window_power(n))
     let best: Option<Hiss> = .None
     let last: Option<HalfMoment> = .None
-    for i in 0..x.len() / half {
-        let now = half_moment(x[i * half..(i + 1) * half], win, edges)
+    for i in 0..side_len(x, step, first) / half {
+        let now = half_moment(x, step, first + i * half * step, win, edges)
         if last is .Some(before) {
             let moves = power_db(std.f64.max(now.strongest, before.strongest) * scale) - power_db(std.f64.min(now.weakest, before.weakest) * scale)
             let (level, flat) = evenness(before.power, now.power, edges)
@@ -78,8 +81,8 @@ priv fn hiss_edges(n: u64, rate: u32) -> Vec<u64> {
     edges
 }
 
-/// The caller gives `HISS_HALF` windows of samples.
-priv fn half_moment(x: [f32], win: [f32], edges: [u64]) -> HalfMoment {
+/// Over `HISS_HALF` windows of samples: every `step`-th of `x`, from `start` on.
+priv fn half_moment(x: [f32], step: u64, start: u64, win: [f32], edges: [u64]) -> HalfMoment {
     let n = win.len()
     let first = edges[0]
     let end = edges[edges.len() - 1]
@@ -90,7 +93,7 @@ priv fn half_moment(x: [f32], win: [f32], edges: [u64]) -> HalfMoment {
     let im: Vec<f32> = Vec.filled(n, 0.0)
     for f in 0..HISS_HALF {
         for i in 0..n {
-            re[i] = x[f * n + i] * win[i]
+            re[i] = x[(f * n + i) * step + start] * win[i]
             im[i] = 0.0
         }
         audio.fft_radix2_inplace(mut re, mut im, n)
