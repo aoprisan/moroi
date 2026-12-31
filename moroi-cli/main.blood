@@ -1,6 +1,9 @@
 /// Grade and restore vinyl, shellac and tape transfers
 namespace moroi_cli
 
+/// Stands in the notes next to a result.
+pub const VERSION: str = "0.15.0"
+
 @derive(cli.Command)
 @cli.Command(name: "moroi", version: "0.15.0")
 pub enum Command {
@@ -11,11 +14,11 @@ pub enum Command {
         @cli.Command(help: "Print the report as JSON")
         json: bool,
     }
-    /// Repair a recording: clicks, hum, DC offset and rumble
+    /// Repair a recording, or all in a folder: clicks, hum, DC offset and rumble
     Restore {
-        @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file, mono or stereo")
+        @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file, mono or stereo, or a folder of them")
         input: str,
-        @cli.Command(positional: true, help: "Where to write it: .wav or .flac, 24 bit")
+        @cli.Command(positional: true, help: "Where to write it: .wav or .flac, 24 bit. For a folder, another folder")
         output: str,
         @cli.Command(help: "vinyl, shellac or tape", default: "vinyl", value_name: "NAME")
         preset: str,
@@ -41,6 +44,16 @@ pub enum Command {
         speed: Option<str>,
         @cli.Command(help: "Make one channel of two, for recordings that were mono: mono puts both in step and takes their mean, which loses noise that only one of them has; left and right take that one alone", value_name: "mono|left|right")
         channels: Option<str>,
+        @cli.Command(help: "Save the tracks as well, next to the result: how many there are, or auto for one between every two clear silences", value_name: "NUMBER|auto")
+        tracks: Option<str>,
+        @cli.Command(help: "The number of the first track, if the record begins on another side. 0 leaves the numbers out. A folder counts by itself", default: "1", value_name: "NUMBER")
+        first_track: u64,
+        @cli.Command(help: "Restore only this part, to try the settings: seconds such as 60-90, or auto for 30 seconds from the middle", value_name: "FROM-TO|auto")
+        part: Option<str>,
+        @cli.Command(help: "Use the settings of an earlier restoration, from the .moroi.json file next to its result", value_name: "FILE")
+        like: Option<str>,
+        @cli.Command(help: "For a folder: flac, wav or mp3", default: "flac", value_name: "NAME")
+        format: str,
     }
     /// Save each track of a record side as a file of its own
     Split {
@@ -50,6 +63,8 @@ pub enum Command {
         folder: str,
         @cli.Command(help: "How many tracks there are, 1 to 40. Otherwise every clear silence separates two", value_name: "NUMBER")
         tracks: Option<u64>,
+        @cli.Command(help: "The number of the first track, if the record begins on another side. 0 leaves the numbers out", default: "1", value_name: "NUMBER")
+        first_track: u64,
         @cli.Command(help: "flac or wav with 24 bit, or mp3 with 320 kbit/s, which needs ffmpeg", default: "flac", value_name: "NAME")
         format: str,
     }
@@ -57,13 +72,18 @@ pub enum Command {
     Curves
 }
 
-priv fn read_track(path: str) -> Track needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+priv fn read_track(path: str) -> Track needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } { (read_tagged(path)?).track }
+
+/// A recording, what it says about itself, and a fingerprint of its file.
+struct Source { track: Track, tags: moroi_codecs.Tags, sha256: str }
+
+fn read_tagged(path: str) -> Source needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch {
         std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
     }
     let heard = decode_or_ask(path, data, MAX_BYTES, .Ffmpeg) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
     if heard.by_ffmpeg { std.sys.Stdio.eprintln("$path: read with ffmpeg") }
-    move heard.track
+    Source { track: move heard.track, tags: moroi_codecs.tags_of(data), sha256: std.enc.hex_str(std.crypto.sha256(data)) }
 }
 
 /// Grades `t`; `path` only names it in errors.
@@ -158,58 +178,90 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels } => {
-            let settings = settings_of(preset, curve, undo_riaa)?
-            settings.set_clicks(moroi.Strength.named(clicks) ?? { fail Fault { msg: "--clicks takes off, gentle, normal or strong" } })
-            settings.declip = declip
-            if keep_dropouts { settings.dropouts = false }
-            settings.denoise = reduction_of(denoise, noise_sample.is_some())?
-            settings.noise_sample = span_of(noise_sample)?
-            settings.reference = reference_of(reference)?
-            settings.speed = speed_of(speed)?
-            settings.sides = sides_of(channels)?
-            let how = volume_of(volume)?
-            let container = container_of(output)?
-            if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
-            can_write(container)?
-            let before = read_track(input)?
-            let (first, known) = grade_ahead(input, before, settings)?
-            let (repaired, did) = restore_track_knowing(input, move before, settings, move known, { _ => () })?
-            let (after, rise) = raise_track_from(input, move repaired, how)?
-            let seen = look_at(output, after)?
-            write_file(output, encode_from(move after, container, scratch_for(output))?)?
-            say("${repairs_text(did, settings)}${rise_text(rise)}\n")?
-            say(change_text(first, seen.report))?
-            say(advice(output, seen.report, settings, seen.tracks, seen.mono))?
+        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, part, like, format } => {
+            let recipe = Recipe {
+                preset: preset.clone(), clicks: clicks.clone(), curve: curve.clone(), undo_riaa, declip, dropouts: !keep_dropouts, denoise
+                noise_sample: noise_sample.clone(), reference, volume: volume.clone(), speed: speed.clone(), channels: channels.clone()
+                tracks: tracks.clone(), first_track, part: part.clone()
+            }
+            if like is .Some(path) { recipe = recipe_like(path, recipe)? }
+            if is_folder(input) { restore_folder(input, output, recipe, format)? } else { restore_file(input, output, recipe)? }
         }
-        .Split { input, folder, tracks, format } => split(input, folder, tracks, format)?
+        .Split { input, folder, tracks, first_track, format } => split(input, folder, tracks, first_track, format)?
         .Curves => say(curves_text())?
     }
 }
 
-priv fn split(input: str, folder: str, count: Option<u64>, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
-    let container = Container.named(format) ?? { fail Fault { msg: "unknown format '$format': use flac, wav or mp3" } }
+/// Restores one recording, and writes its tracks and the notes next to it.
+priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Fault } {
+    let settings = recipe.settings()?
+    let how = volume_of(recipe.volume)?
+    let count = recipe.count()?
+    check_part(recipe.part)?
+    let container = container_of(output)?
+    if same_file(input, output) { fail Fault { msg: "$output: refusing to overwrite the original" } }
     can_write(container)?
-    let side = read_track(input)?
-    let _ = fit_scale(mut side.samples)
-    let found = tracks_in(input, side, count)?
-    if found.len() == 0 { fail Fault { msg: "$input: holds only silence" } }
-    let name = std.path.file_name(input) catch { std.NotFound { .. } => "track" }
-    let dot = name.rfind(".") ?? 0
-    let stem = if dot > 0 { name[0..dot].clone() } else { name.clone() }
-    let paths: Vec<str> = []
-    for i in 0..found.len() { paths.push(std.path.join(folder, "$stem ${two_digits(i + 1)}.$format")) }
-    let there = std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } }
-    if !there { std.sys.Fs.create_dir(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } } }
-    // Before the first is written, so that it's all or nothing.
+    // How many there will be isn't known yet, but the first one is always there.
+    if count is .Some(_) { must_be_free([track_path(output, 1)])? }
+    let Source { track, tags, sha256 } = read_tagged(input)?
+    let (before, _) = take_part(input, move track, recipe.part, mut settings)?
+    let (first, known) = grade_ahead(input, before, settings)?
+    let (repaired, did) = restore_track_knowing(input, move before, settings, move known, { _ => () })?
+    let (after, rise) = raise_track_from(input, move repaired, how)?
+    let seen = look_at(output, after)?
+    let found: Vec<moroi.Piece> = if count is .Some(n) { tracks_in(output, after, n)? } else { [] }
+    let tracks = track_places(found, after.sample_rate)
+    if count is .Some(_) && found.len() == 1 && recipe.first_track > 0 && tags.get("TRACKNUMBER") is .None { tags.set("TRACKNUMBER", "${recipe.first_track}") }
+    if found.len() > 1 {
+        let paths: Vec<str> = []
+        for i in 0..found.len() { paths.push(track_path(output, i + 1)) }
+        must_be_free(paths)?
+        for i in 0..found.len() {
+            let mine = track_tags(tags, i + 1, recipe.first_track)
+            write_tagged(paths[i], encode_as(cut(after, found[i]), container, scratch_for(paths[i]))?, mine)?
+        }
+    }
+    write_tagged(output, encode_from(move after, container, scratch_for(output))?, tags)?
+    let summary = "${repairs_text(did, settings)}${rise_text(rise)}"
+    let notes = Notes {
+        moroi: VERSION.clone(), input: file_name(input), sha256, settings: recipe.clone(), before: .Some(first.clone())
+        after: .Some(seen.report.clone()), summary: summary.clone(), tracks: tracks.clone()
+    }
+    // The last file, so that it tells that all others are complete.
+    write_file(notes_path(output), notes.bytes())?
+    say("$summary\n")?
+    say(change_text(first, seen.report))?
+    if recipe.part is .Some(_) { say("This is only a part. For all of it, run the same without --part.\n")? }
+    if count is .Some(_) { say(if tracks.len() > 1 { "saved ${tracks.len()} tracks, from ${track_path(output, 1)}\n" } else { "found no silences to split it at\n" })? }
+    say(advice(output, seen.report, settings, if count is .Some(_) { 0 } else { seen.tracks }, seen.mono))?
+}
+
+/// Fails if there is a file at one of these paths. Ask before the first is written, so that it's all or nothing.
+priv fn must_be_free(paths: Vec<str>) needs { std.sys.Fs } fails { Fault } {
     for path in paths {
         let taken = std.sys.Fs.exists(path) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" } }
         if taken { fail Fault { msg: "$path: already exists" } }
     }
+}
+
+priv fn split(input: str, folder: str, count: Option<u64>, first: u64, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let container = Container.named(format) ?? { fail Fault { msg: "unknown format '$format': use flac, wav or mp3" } }
+    can_write(container)?
+    let Source { track, tags, .. } = read_tagged(input)?
+    let side = move track
+    let _ = fit_scale(mut side.samples)
+    let found = tracks_in(input, side, count)?
+    if found.len() == 0 { fail Fault { msg: "$input: holds only silence" } }
+    let stem = stem_of(file_name(input))
+    let paths: Vec<str> = []
+    for i in 0..found.len() { paths.push(std.path.join(folder, "$stem ${two_digits(i + 1)}.$format")) }
+    let there = std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } }
+    if !there { std.sys.Fs.create_dir(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } } }
+    must_be_free(paths)?
     let rate = side.sample_rate.to_f64()
     for i in 0..found.len() {
         let p = found[i]
-        write_file(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?)?
+        write_tagged(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?, track_tags(tags, i + 1, first))?
         say("${paths[i]}: from ${duration(p.from.to_f64() / rate)}, ${duration((p.to - p.from).to_f64() / rate)} long\n")?
     }
     if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }
@@ -240,27 +292,27 @@ pub fn duration(seconds: f64) -> str {
 /// 07 for 7, as files and clocks need it.
 pub fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-priv fn say(text: str) needs { std.sys.Stdio } fails { Fault } {
+fn say(text: str) needs { std.sys.Stdio } fails { Fault } {
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail Fault { msg: "cannot write output" } }
 }
 
 /// A name next to `path` that no other moroi uses.
-priv fn scratch_for(path: str) -> str needs { std.sys.Process } { "$path.${std.sys.Process.pid()}.part" }
+fn scratch_for(path: str) -> str needs { std.sys.Process } { "$path.${std.sys.Process.pid()}.part" }
 
-priv fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
+fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
     std.sys.Fs.write(path, data) catch {
         std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" }
     }
 }
 
 /// Whether both paths lead to one file. An output that does not exist yet cannot.
-priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
     let x = std.sys.Fs.resolve(a) catch { std.sys.IoError { .. } => return false }
     let y = std.sys.Fs.resolve(b) catch { std.sys.IoError { .. } => return false }
     x == y
 }
 
-priv fn settings_of(preset: str, curve: Option<str>, undo_riaa: bool) -> moroi.Settings fails { Fault } {
+fn settings_of(preset: str, curve: Option<str>, undo_riaa: bool) -> moroi.Settings fails { Fault } {
     let s = moroi.Settings.preset(preset) ?? { fail Fault { msg: "unknown preset '$preset': use vinyl, shellac or tape" } }
     s.undo_riaa = undo_riaa
     if curve is .Some(name) {
@@ -269,7 +321,7 @@ priv fn settings_of(preset: str, curve: Option<str>, undo_riaa: bool) -> moroi.S
     s
 }
 
-priv fn reduction_of(db: Option<f64>, sampled: bool) -> Option<moroi.Reduction> fails { Fault } {
+fn reduction_of(db: Option<f64>, sampled: bool) -> Option<moroi.Reduction> fails { Fault } {
     if db is .Some(v) {
         return .Some(moroi.Reduction.check(v) ?? { fail Fault { msg: "--denoise takes 1 to 40 dB" } })
     }
@@ -277,7 +329,7 @@ priv fn reduction_of(db: Option<f64>, sampled: bool) -> Option<moroi.Reduction> 
     .None
 }
 
-priv fn reference_of(hz: Option<f64>) -> Option<moroi.ReferenceHz> fails { Fault } {
+fn reference_of(hz: Option<f64>) -> Option<moroi.ReferenceHz> fails { Fault } {
     if hz is .Some(v) {
         return .Some(moroi.ReferenceHz.check(v) ?? { fail Fault { msg: "--reference takes 20 to 20000 Hz" } })
     }
@@ -329,9 +381,9 @@ priv fn exact(name: f64) -> Option<f64> {
 }
 
 /// Reads `FROM-TO` in seconds.
-priv fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
+pub fn span_of(text: Option<str>) -> Option<moroi.Span> fails { Fault } {
     if text is .Some(t) {
-        let bad = Fault { msg: "--noise-sample takes seconds as FROM-TO, such as 0.2-1.5" }
+        let bad = Fault { msg: "the noise sample must be seconds as FROM-TO, such as 0.2-1.5" }
         let dash = t.find("-") ?? { fail bad }
         let from = std.num.parse_f64(t[0..dash]) ?? { fail bad }
         let to = std.num.parse_f64(t[dash + 1..t.len()]) ?? { fail bad }

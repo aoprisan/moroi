@@ -5,6 +5,7 @@ Usage: check_tui.py FIXTURE_FOLDER [PICTURE.html]. Build `build/moroi-tui` first
 """
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -118,7 +119,9 @@ def main():
         t.send(BACKSPACE * 7 + ".flac" + ENTER)
         t.wait("already a file")
         t.send(ESC, 0.5)
-        ok("the result is saved, and never over another file")
+        with open(saved + ".moroi.json") as f:
+            assert json.load(f)["settings"]["preset"] == "shellac"
+        ok("the result is saved with its settings, and never over another file")
 
         t.send("o", 0.5)
         t.wait("Try other settings")
@@ -134,6 +137,25 @@ def main():
         t.wait("1 of 2")
         t.wait("clicks normal")
         ok("other settings make a second result, and both stay")
+
+        t.send("o", 0.5)
+        t.wait("Try other settings")
+        t.send(DOWN * 8 + RIGHT)
+        assert "‹ Try 30 seconds first ›" in t.text(), t.text()
+        t.click("Restore again", 2)
+        t.wait("only a part", 120)
+        # The marker is at the start.
+        t.send("l")
+        t.wait("4 of 4", 20)
+        t.wait("hiss 12 dB learned at 0", 120)
+        t.send("a")
+        t.wait("5 of 5", 20)
+        t.wait("Restored: worn side.wav", 120)
+        assert "only a part" not in t.text() and "learned at 0" in t.text(), t.text()
+        ok("settings are tried on a part, the hiss is learned at the marker, and one key restores all of it")
+        for left in (4, 3, 2):
+            t.send("dy")
+            t.wait(f"of {left}")
 
         t.send("q")
         t.wait("Not everything is saved")

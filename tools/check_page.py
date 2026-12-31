@@ -1,10 +1,11 @@
-"""Tries the page of build/moroi-server in Chromium: check_page.py FIXTURES
+"""Tries the page of build/moroi-server in Chromium: check_page.py FIXTURES [PICTURE.png]
 
 FIXTURES is the folder that make_fixture.py wrote. Needs: pip install playwright && playwright install chromium
 """
 import array
 import json
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -50,6 +51,11 @@ def stop(server):
 
 def ok(text):
     print("ok ", text, flush=True)
+
+
+def long(page, player):
+    """The seconds of a player, once it knows them. A function, because the page lets no script come as text."""
+    return page.wait_for_function("id => document.getElementById(id)?.duration", arg=player).json_value()
 
 
 def restores(page, data, fixtures):
@@ -164,7 +170,7 @@ def tries_again(page, data, job):
     expect(page.locator("#summary")).to_contain_text("turned it up by")
     expect(page.locator("#summary")).to_contain_text("made it 2.00% slower")
     expect(page.locator("#respeeded")).to_be_visible()
-    lengths = [page.wait_for_function(f"document.getElementById('audio-{name}').duration").json_value() for name in ("input", "output", "removed")]
+    lengths = [long(page, f"audio-{name}") for name in ("input", "output", "removed")]
     assert max(lengths) - min(lengths) < 0.001 and abs(lengths[0] - 20 / 0.98) < 0.01, lengths
     # The players compare at one level, and the download is louder.
     expect(page.locator("#louder")).to_contain_text("dB louder")
@@ -282,6 +288,57 @@ def splits(page, data, fixtures):
         for n in (1, 2):
             assert together.read(f"side 0{n}.flac") == (data / job / f"track-{n}").read_bytes()
     ok("hiss and tracks are pointed out, a button deals with each, and tracks download one by one or as a ZIP file")
+
+
+def tries_a_part(page, data, fixtures):
+    """Half a minute first, then the hiss is learned where the outline is clicked, and then all of it."""
+    side = data / "part.wav"
+    with wave.open(str(fixtures / "clean.wav")) as f:
+        params, pcm = f.getparams(), array.array("h", f.readframes(f.getnframes()))
+    second = 2 * params.framerate
+    noise = random.Random(2)
+    # 20 s of music, 3 s of hiss alone, and 20 s of music. The middle 30 s begin at 6.5 s.
+    whole = pcm[:20 * second] + array.array("h", bytes(2 * 3 * second)) + pcm[:20 * second]
+    for i, v in enumerate(whole):
+        whole[i] = max(-32768, min(32767, v + round(noise.gauss(0, 60))))
+    with wave.open(str(side), "wb") as f:
+        f.setparams(params)
+        f.writeframes(whole.tobytes())
+    page.goto(URL)
+    page.set_input_files("#recording", side)
+    page.select_option("#part", "auto")
+    page.get_by_role("button", name="Restore", exact=True).click()
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    length = lambda: long(page, "audio-output")
+    assert abs(length() - 30) < 0.01
+    # The marker is where it is quietest to begin with. A click on the outline moves it, and so do the arrow keys.
+    outline = page.locator("figure svg").bounding_box()
+    learn = page.locator(".learn button")
+    expect(learn).to_have_text(re.compile("Learn the hiss at 0:1[345]"))
+    page.mouse.click(outline["x"] + outline["width"] * 0.9, outline["y"] + outline["height"] / 2)
+    expect(learn).to_have_text(re.compile("Learn the hiss at 0:2[678]"))
+    page.mouse.click(outline["x"] + outline["width"] * 14.5 / 30, outline["y"] + outline["height"] / 2)
+    expect(learn).to_have_text(re.compile("Learn the hiss at 0:1[45]"))
+    page.keyboard.press("ArrowRight")
+    if len(sys.argv) > 2:
+        page.screenshot(path=sys.argv[2], full_page=True)
+    first = page.url
+    learn.click()
+    page.wait_for_url(lambda url: url != first)
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(page.locator("#summary")).to_contain_text("hiss 12 dB learned at 2")
+    second_try = page.url
+    page.get_by_role("button", name="Restore all of it").click()
+    page.wait_for_url(lambda url: url != second_try)
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    assert abs(length() - 43) < 0.01
+    with page.expect_download() as file:
+        page.click("#settings")
+    assert file.value.suggested_filename == "part restored.flac.moroi.json", file.value.suggested_filename
+    notes = json.loads(Path(file.value.path()).read_text())["settings"]
+    start, end = map(float, notes["noise_sample"].split("-"))
+    assert 20 <= start < end <= 23.1 and notes["denoise"] == 12 and notes["part"] is None, notes
+    ok("settings are tried on 30 seconds, the hiss is learned on the outline, and the settings can be saved")
 
 
 def deletes(page, data, job):
@@ -418,6 +475,7 @@ def main():
             rebuilds_peaks(other, data, fixtures)
             fills_dropouts(other, data, fixtures)
             splits(other, data, fixtures)
+            tries_a_part(other, data, fixtures)
             takes_large_parts()
             opens_compressed(page, data, fixtures)
             refuses(page)

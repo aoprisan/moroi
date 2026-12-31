@@ -6,5 +6,6 @@ Package {
     deps: [
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
         Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Scheduler, .Stdio] }
+        Dep { name: "moroi_codecs", source: .Path { path: "../moroi-codecs" }, caps: [] }
     ]
 }

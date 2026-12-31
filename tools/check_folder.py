@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Restores a folder of tagged record sides with build/moroi, and lets ffmpeg read what comes out: check_folder.py FIXTURES
+
+FIXTURES is the folder that make_fixture.py wrote. Needs ffmpeg and numpy.
+"""
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+MOROI = Path(__file__).resolve().parent.parent / "build/moroi"
+TAGS = {"artist": "Ärtist", "album": "Ålbum", "album_artist": "Various", "date": "1961", "genre": "Jazz", "composer": "Some One"}
+
+
+def ok(text):
+    print("ok ", text, flush=True)
+
+
+def ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True)
+
+
+def cover(path):
+    """A small blue PNG."""
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    rows = (b"\0" + b"\x10\x80\xf0" * 8) * 8
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def side(fixtures, path):
+    """Two damaged recordings with a silence between them, and hiss throughout."""
+    sound = []
+    for name in ("damaged.wav", "worn.wav"):
+        with wave.open(str(fixtures / name)) as f:
+            rate = f.getframerate()
+            pcm = np.frombuffer(f.readframes(f.getnframes()), "<i2").reshape(-1, f.getnchannels())
+        # The fixtures go on to the last sample, and a needle would leave the music more softly.
+        fade = np.minimum(1, np.minimum(np.arange(len(pcm)), np.arange(len(pcm))[::-1]) / (0.05 * rate))
+        sound += [np.zeros((2 * rate, 2)), pcm * fade[:, None]]
+    sound = np.concatenate([*sound, np.zeros((2 * rate, 2))])
+    sound += np.random.default_rng(1).normal(0, 30, sound.shape)
+    with wave.open(str(path), "wb") as f:
+        f.setparams((2, 2, rate, 0, "NONE", ""))
+        f.writeframes(np.clip(sound, -32768, 32767).round().astype("<i2").tobytes())
+
+
+def probe(path):
+    """Tags by their names in small letters, the codecs, and how long it is. Fails if ffmpeg finds anything wrong."""
+    told = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags:format=duration:stream=codec_name", "-of", "json", path],
+                          capture_output=True, text=True, check=True)
+    heard = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-f", "null", "-"], capture_output=True, text=True, check=True)
+    assert told.stderr + heard.stderr == "", (path, told.stderr, heard.stderr)
+    told = json.loads(told.stdout)
+    return {k.lower(): v for k, v in told["format"]["tags"].items()}, [s["codec_name"] for s in told["streams"]], float(told["format"]["duration"])
+
+
+def moroi(*args, code=0):
+    run = subprocess.run([MOROI, *map(str, args)], capture_output=True, text=True)
+    assert run.returncode == code, (args, run.returncode, run.stdout, run.stderr)
+    return run.stdout
+
+
+def main():
+    fixtures = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder)
+        sides, out = home / "sides", home / "out"
+        sides.mkdir()
+        cover(home / "cover.png")
+        side(fixtures, home / "side.wav")
+        tags = [x for k, v in TAGS.items() for x in ("-metadata", f"{k}={v}")]
+        # A kind for each side, as they pile up in an archive.
+        for name, codec in (("1 Side A.flac", ["flac"]), ("2 Side B.mp3", ["libmp3lame", "-b:a", "256k"]), ("3 Side C.m4a", ["aac", "-b:a", "256k"])):
+            ffmpeg("-i", home / "side.wav", "-i", home / "cover.png", "-map", "0:a", "-map", "1:v", "-c:a", *codec, "-c:v", "copy", "-disposition:v", "attached_pic",
+                   *tags, "-metadata", f"title={name[2:8]}", sides / name)
+        ffmpeg("-i", home / "side.wav", *tags, "-metadata", "title=Side D", "-metadata", "album=Another", "-rf64", "never", sides / "5 Side D.wav")
+        (sides / "4 broken.wav").write_bytes((home / "side.wav").read_bytes()[:30])
+        (sides / "notes.txt").write_text("not a recording")
+        before = {p.name: p.read_bytes() for p in sides.iterdir()}
+
+        said = moroi("restore", sides, out, "--tracks", "auto", "--denoise", "9", code=1)
+        assert "restored 4 of 5 recordings" in said and "failed: " in said, said
+        report = json.loads((out / "moroi-report.json").read_text())
+        assert [f["outcome"] for f in report["files"]] == ["restored", "restored", "restored", "failed", "restored"], report["files"]
+        assert all(f["problem"] if f["outcome"] == "failed" else f["after"]["clicks_per_minute"] < f["before"]["clicks_per_minute"] for f in report["files"])
+        ok("a folder is restored, and goes on after a broken file")
+
+        number = 0
+        for name in ("1 Side A", "2 Side B", "3 Side C", "5 Side D"):
+            number = 0 if name.startswith("5") else number
+            for track in (None, 1, 2):
+                path = out / (f"{name}.flac" if track is None else f"{name} 0{track}.flac")
+                found, codecs, long = probe(path)
+                want = {**TAGS, "title": name[2:] + (f" 0{track}" if track else "")}
+                if name.startswith("5"):
+                    want["album"] = "Another"
+                    # WAV files that ffmpeg writes have no place for these.
+                    del want["album_artist"], want["composer"]
+                if track:
+                    number += 1
+                    want["track"] = str(number)
+                for key, value in want.items():
+                    assert found.get(key) == value, (path.name, key, value, found)
+                assert codecs == (["flac"] if name.startswith("5") else ["flac", "png"]), (path.name, codecs)
+                assert (45.5 < long < 46.5) if track is None else (19 < long < 22.5), (path.name, long)
+        assert number == 2
+        ok("results and tracks have the tags and the cover, and the tracks are numbered through the record")
+
+        made = {p.name: p.read_bytes() for p in out.iterdir() if p.suffix == ".flac"}
+        assert len(made) == 12, sorted(made)
+        (sides / "4 broken.wav").unlink()
+        said = moroi("restore", sides, out, "--tracks", "auto", "--denoise", "9")
+        assert said.count("was restored already") == 4, said
+        moroi("restore", sides, out, "--tracks", "auto", "--denoise", "10", code=1)
+        assert made == {p.name: p.read_bytes() for p in out.iterdir() if p.suffix == ".flac"}
+        ok("a second run keeps what is there, and replaces nothing that was made with other settings")
+
+        again = home / "again.flac"
+        moroi("restore", sides / "1 Side A.flac", again, "--like", out / "1 Side A.flac.moroi.json")
+        assert again.read_bytes() == made["1 Side A.flac"] and (home / "again 02.flac").read_bytes() == made["1 Side A 02.flac"]
+        ok("the notes next to a result make the same result again")
+
+        moroi("restore", sides / "2 Side B.mp3", home / "try.wav", "--part", "auto")
+        assert abs(probe(home / "try.wav")[2] - 30) < 0.01
+        for kind in ("wav", "mp3"):
+            moroi("restore", sides / "1 Side A.flac", home / f"whole.{kind}")
+            found, codecs, long = probe(home / f"whole.{kind}")
+            assert codecs[1:] == ["png"] and found["title"] == "Side A" and found["composer"] == TAGS["composer"] and abs(long - 46) < 0.06, (found, codecs, long)
+        ok("30 seconds can be tried first, and WAV and MP3 results are tagged too")
+
+        for p in sides.iterdir():
+            assert p.read_bytes() == before[p.name], p
+        ok("the recordings are as they were")
+
+
+main()

@@ -116,12 +116,13 @@ pub const DECLIP: u64 = 5
 pub const DROPOUTS: u64 = 6
 pub const FORMAT: u64 = 7
 pub const TRACKS: u64 = 8
-pub const CHANNELS: u64 = 9
-pub const CURVE: u64 = 10
-pub const TONE: u64 = 11
-pub const SPEED: u64 = 12
-pub const UNDO: u64 = 13
-pub const GO: u64 = 14
+pub const PART: u64 = 9
+pub const CHANNELS: u64 = 10
+pub const CURVE: u64 = 11
+pub const TONE: u64 = 12
+pub const SPEED: u64 = 13
+pub const UNDO: u64 = 14
+pub const GO: u64 = 15
 
 priv const KEY_SPACE: u32 = 32
 
@@ -153,6 +154,8 @@ pub fn update(mut s: State, msg: Msg) -> tui.Action {
             s.problem = ""
         }
         .Chosen(path) => {
+            // That was a place in another recording.
+            if path != s.path { s.choices.noise = "" }
             s.path = path.clone()
             s.again = ""
             s.problem = ""
@@ -336,6 +339,7 @@ pub fn choices_at(s: State, line: u64) -> Vec<(str, str)> {
         n if n == VOLUME => all = moroi_jobs.volumes()
         n if n == CHANNELS => all = moroi_jobs.channel_ways()
         n if n == TRACKS => all = moroi_jobs.splits()
+        n if n == PART => all = moroi_jobs.parts()
         n if n == FORMAT => all = moroi_jobs.formats()
         _ => for c in moroi_jobs.curve_names() { all.push((c.name.clone(), c.label.clone())) }
     }
@@ -354,6 +358,7 @@ pub fn value_at(s: State, line: u64) -> str {
         n if n == VOLUME => s.choices.volume.clone()
         n if n == CHANNELS => s.choices.channels.clone()
         n if n == TRACKS => s.choices.tracks.clone()
+        n if n == PART => s.choices.part.clone()
         n if n == FORMAT => s.choices.format.clone()
         _ => s.choices.curve.clone()
     }
@@ -367,6 +372,7 @@ priv fn set_at(mut s: State, line: u64, value: str) {
         n if n == VOLUME => s.choices.volume = value.clone()
         n if n == CHANNELS => s.choices.channels = value.clone()
         n if n == TRACKS => s.choices.tracks = value.clone()
+        n if n == PART => s.choices.part = value.clone()
         n if n == FORMAT => s.choices.format = value.clone()
         _ => s.choices.curve = value.clone()
     }
@@ -494,7 +500,7 @@ pub fn seek(mut s: State, to: f64) {
 }
 
 /// The key that follows a piece of advice, and its name.
-pub fn advice_key(extra: moroi_jobs.Extra) -> (u32, str) { match extra { .Peaks => (112, "P"), .Hiss => (104, "H"), .Mono => (109, "M"), .Tracks => (116, "T") } }
+pub fn advice_key(extra: moroi_jobs.Extra) -> (u32, str) { match extra { .Whole => (97, "A"), .Peaks => (112, "P"), .Hiss => (104, "H"), .Mono => (109, "M"), .Tracks => (116, "T") } }
 
 /// The advice on the screen that a key follows.
 priv fn extra_of(s: State, code: u32) -> Option<moroi_jobs.Extra> {
@@ -531,6 +537,8 @@ priv fn key_job(mut s: State, code: u32) -> tui.Action {
             s.spot = from
             play(mut s)
         }
+        // l
+        c if c == 108 && learns(s) => learn(mut s)
         // s
         c if c == 115 => {
             s.saving = true
@@ -564,6 +572,25 @@ priv fn key_job(mut s: State, code: u32) -> tui.Action {
         }
     }
     .Redraw
+}
+
+/// Whether hiss can be learned from a place on the outline.
+pub fn learns(s: State) -> bool { s.outcome is .Some(o) && o.shape is .Some(shape) && shape.quiet.len() > 0 }
+
+/// Restores again, with the hiss learned at the marker.
+priv fn learn(mut s: State) {
+    if s.sending { return }
+    let .Some(o) = s.outcome else { return }
+    let .Some(shape) = o.shape else { return }
+    let .Some(order) = s.order else { return }
+    let n = shape.quiet.len()
+    let slice = std.num.min((s.spot / std.f64.max(shape.seconds, 0.001) * n.to_f64()).to_u64(), n - 1)
+    let c = moroi_jobs.choices_with_noise(order, shape, slice) catch { moroi_jobs.Refused { msg, .. } => { s.problem = moroi_jobs.sentence(msg); return } }
+    stop(mut s)
+    s.choices = move c
+    fill_in(mut s)
+    s.again = current(s)
+    go(mut s)
 }
 
 pub fn wave_height(rows: u64) -> u64 { std.num.clamp(rows.saturating_sub(18), 3, 14) }

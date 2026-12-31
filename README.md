@@ -5,7 +5,7 @@ Audio restoration for vinyl, shellac and tape transfers, written in [Blood](http
 | Package | What it is |
 |---|---|
 | `moroi` | The library: pure functions over samples. No I/O; also builds for `wasm32-unknown-unknown`. |
-| `moroi-codecs` | Decodes MP3, AAC and ALAC, and reads M4A files. Pure as well, and knows nothing of `moroi`. |
+| `moroi-codecs` | Decodes MP3, AAC and ALAC, reads M4A files, and reads and writes tags. Pure as well, and knows nothing of `moroi`. |
 | `moroi-cli` | What the `moroi` command does. Reads mono or stereo WAV, FLAC, MP3 and M4A, and writes WAV and FLAC, and MP3 with the help of ffmpeg. |
 | `moroi-program` | The `moroi` command itself: `main`, around `moroi-cli`. |
 | `moroi-server` | A web page that takes a recording, restores it and offers the result. |
@@ -29,6 +29,22 @@ $ build/moroi curves                             # playback curves for --curve
 
 The command, the server and the terminal program share their work among the processors; the library itself runs one job after the other, and they call its jobs side by side. The result is the same on any number. One run of `moroi restore --preset vinyl` on a 22-minute side at 96 kHz and 24 bit, WAV to WAV, took 109 seconds and 1.9 GB of memory on four cores. That is about three and a half times the sound as it is worked on, 46 MB a minute at 96 kHz in stereo: reading and writing a file take that much, and the repairs less. A change of speed, a merge to mono, more volume and dense crackle throughout a side need more.
 
+The [releases](https://github.com/aoprisan/moroi/releases) have the programs ready to run. From the one after 0.15.0 on, there is an archive each for Linux x86-64, Linux arm64 and macOS arm64. The programs for macOS are not signed by a registered developer. If macOS refuses to open one that a browser downloaded, and you trust it, run `xattr -d com.apple.quarantine moroi moroi-server moroi-tui` in its folder.
+
+## A folder of record sides
+
+```console
+$ moroi restore "To do/Side A.flac" try.flac --part auto --denoise 12      # 30 seconds, to try the settings
+$ moroi restore "To do" Done --denoise 12 --tracks auto                    # all of it
+```
+
+- **A try first.** `--part auto` restores 30 seconds from the middle, or from the noise sample on if you gave one. `--part 60-90` takes other seconds. Times always count from the start of the recording, also those of the noise sample, which must lie in the part. On the page and in `moroi-tui`, choose “Try 30 seconds first”; then one button, or the key A, restores all of it.
+- **A folder.** Each recording in it, but not in folders within it, becomes a file of the same name in the other folder: FLAC, unless `--format` says `wav` or `mp3`. Each is restored by a process of its own, so a broken file fails alone. `moroi-report.json` has the measurements before and after, the tracks and what went wrong for each. The command ends with an error if any file failed.
+- **Run it again** to go on where it stopped. What is there with the same settings, from the same recording and by the same version is kept, and nothing else is ever replaced.
+- **Tracks.** `--tracks auto` saves the tracks as well, as `Side A 01.flac` and so on. They are numbered from 1. In a folder, sides with the same album, artist and disc number in their tags count on in the order of their names; if one of them fails, the tracks after it get no numbers. `--first-track` sets the first number for a single side, also in `split`.
+- **Tags and cover.** Results have the tags and pictures of the original, from WAV, FLAC, MP3, AAC and M4A files. Tracks have them too, with their number, and with it after the title of the side. Loudness tags (ReplayGain, R128) are left out, because they no longer hold. Tags of the kinds that only ffmpeg reads, and the `bext` chunk of broadcast WAV files, are not taken over.
+- **How it was made.** Next to each result is `RESULT.moroi.json` with the version of `moroi`, a SHA-256 of the recording, all settings and the measurements. `moroi restore IN OUT --like RESULT.moroi.json` restores with the same settings; only `--tracks`, `--first-track` and `--part` can be given with it, and the part of a try is not taken over. `moroi-tui` saves this file with the result, and the page has “Save the settings”.
+
 ## In the terminal
 
 ```console
@@ -39,6 +55,7 @@ $ build/moroi-tui                                # or with a recording or a fold
 `moroi-tui` does what the page does, without a server: choose a recording and how strongly to repair it, see the outline before and after and what was measured, listen to “Before”, “After” and “Removed”, try other settings, split a side into tracks, and save. The last lines always show the keys, and nearly everything can be clicked. A recording can also be dropped on the window.
 
 - It plays through a program that is already there: `afplay` on a Mac, otherwise PipeWire, PulseAudio, ALSA, FFmpeg, mpv or SoX. The first time, a version of a long side takes a few seconds to start. Over SSH, the sound comes out of the other computer.
+- To learn the hiss from a place that has nothing else, move the marker there on the outline and press L. That restores the recording again. The page has the same below its outline. Each takes the quietest half second around there.
 - It never writes over a file. The name it suggests is next to the recording, such as `Side A restored.flac`, with the tracks as `Side A restored 01.flac` and so on.
 - Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about twelve times the recording, or sixty times for an MP3 or M4A.
 - It takes files up to 2147 MB.
@@ -152,7 +169,7 @@ In this order:
    the hiss from a moment where the music pauses, a third of a second is enough, and from the quietest tenth of
    each frequency. If the music never pauses, `moroi` says that it guesses. A guess runs high and can take more
    from cymbals and guitars than from the hiss, so listen to what was removed. `--noise-sample FROM-TO` points
-   at a stretch without music by hand.
+   at a stretch without music by hand, and so does the marker on the outline of the page and of `moroi-tui`.
 10. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
    made, such as a pilot tone or hum picked up by the original recorder. Hum from the playback machine
    does not work. If the tone is missing, too weak or buried in music, the speed is left alone. A high
@@ -249,9 +266,9 @@ blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.w
 
 `blood bench moroi` times grading, the search for clicks, denoising and whole restorations at 44.1 and 96 kHz. Save a run with `--save FILE` before a change and pass `--compare FILE` after it. `moroi/reference_tests.blood` holds the plain versions of what was made faster, and the tests that the fast ones give the very same samples.
 
-`tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. `tools/check_clicks.py --baseline tools/clicks_made.json` counts the clicks that are found, missed and imagined for each preset and kind of music, and fails if there are more of the last two than before. By default both the music and the noise are synthetic, so its rates say what a change did, not how well real records fare; `--noise DIR` and `--music DIR` take recordings. CI runs all of this on Linux for every push.
+`tools/check_folder.py build/fixture` restores a folder of tagged sides and has ffmpeg read the results. `tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. `tools/check_clicks.py --baseline tools/clicks_made.json` counts the clicks that are found, missed and imagined for each preset and kind of music, and fails if there are more of the last two than before. By default both the music and the noise are synthetic, so its rates say what a change did, not how well real records fare; `--noise DIR` and `--music DIR` take recordings. `node tools/check_wasm.mjs build/fixture` runs the wasm module in Node: its reports must be those of the command, and its samples the same but for the rounding to 24 bits. `tools/check_archive.sh build/fixture` unpacks what `tools/pack.sh` packed and tries it. CI runs all of this for every push, on Linux x86-64, Linux arm64 and macOS arm64. Homebrew has no `fdkaac` any more, so the Mac leaves out the files that it would make.
 
-To release, set the new version in every `package.blood` and in the three programs, run `blood pkg lock`, and merge that. `tools/version.sh` tells whether one was missed. Then publish a release on GitHub whose tag is `v` and that version. About ten minutes later `.github/workflows/release.yml` has tested the tag, built the programs and attached them with their checksums. If a check fails, the release stays without files, and the failed run says why.
+To release, set the new version in every `package.blood`, in the three programs and in `VERSION` in `moroi-cli/main.blood`, run `blood pkg lock`, and merge that. `tools/version.sh` tells whether one was missed. Then publish a release on GitHub whose tag is `v` and that version. Then `.github/workflows/release.yml` tests the tag, builds the programs on a machine of each of the three kinds, and attaches an archive for each with their checksums. If a check fails on any of them, the release stays without files, and the failed run says why.
 
 The algorithms follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998). Denoising also uses
 Ephraim & Malah (1984) and Plapous et al. (2006).

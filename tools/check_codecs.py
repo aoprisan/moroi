@@ -5,6 +5,7 @@ Needs build/decode, ffmpeg with libmp3lame, mpg123, faad, fdkaac and numpy. FIXT
 """
 
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -123,6 +124,9 @@ def aac_encoders(folder, fixtures, pool):
     only its loudness can be compared.
     """
     source, jobs = fixtures / "damaged.wav", []
+    fdk_aac = sys.platform != "darwin" or shutil.which("fdkaac")
+    if not fdk_aac:
+        print("--  no fdkaac here: its files are left out")
     for rate in RATES:
         for channels in (1, 2):
             speed = rate * channels * 5 // 2
@@ -131,8 +135,9 @@ def aac_encoders(folder, fixtures, pool):
             assert made.returncode == 0, made.stderr.decode()
             jobs.append((wave, f"a-{rate}-{channels}.m4a", ["-c:a", "aac", "-aac_pns", 0, "-b:a", speed]))
             jobs.append((wave, f"n-{rate}-{channels}.m4a", ["-c:a", "aac", "-b:a", speed]))
-            # At low rates, fdk-aac does so as well.
-            jobs.append((wave, f"{'n' if rate <= 12000 else 'f'}-{rate}-{channels}-fdk.m4a", speed))
+            # At low rates, fdk-aac does so as well. Homebrew has no encoder for it any more, so on a Mac its files are left out.
+            if fdk_aac:
+                jobs.append((wave, f"{'n' if rate <= 12000 else 'f'}-{rate}-{channels}-fdk.m4a", speed))
             jobs.append((wave, f"l-{rate}-{channels}.m4a", ["-c:a", "alac"]))
     whole = folder / "44100-2.wav"
     jobs += [

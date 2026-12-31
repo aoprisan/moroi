@@ -27,6 +27,8 @@ pub struct Page {
     /// Whether to show "Delete it?".
     sure: bool
     problem: str
+    /// The part of the outline that was chosen to learn the hiss from. `.None` until someone moves the marker.
+    mark: Option<u64> = .None
 }
 
 @derive(std.Json)
@@ -38,6 +40,10 @@ pub enum Msg {
     Delete
     /// Restore again with one more repair.
     Also { extra: moroi_jobs.Extra }
+    /// Move the marker on the outline.
+    Mark
+    /// Restore again with the hiss learned at the marker.
+    Learn
     // For `Desk`.
     Hello
     Take { file: dreyri.File, order: moroi_jobs.Order }
@@ -67,7 +73,7 @@ impl dreyri.Live<Msg> for Page {
 
     fn style(_m: Page) -> str { PAGE_CSS.clone() }
 
-    fn accepts(_m: Page, msg: Msg) -> bool { msg is .Send || msg is .Also || msg is .AskDelete || msg is .KeepIt || msg is .Delete }
+    fn accepts(_m: Page, msg: Msg) -> bool { msg is .Send || msg is .Also || msg is .Mark || msg is .Learn || msg is .AskDelete || msg is .KeepIt || msg is .Delete }
 
     fn start(mut _m: Page, mut fx: dreyri.Effects<Msg>) { fx.ask(Msg.Hello, Msg.Busy) }
 
@@ -107,6 +113,21 @@ impl dreyri.Live<Msg> for Page {
                 let .Some(before) = m.order else { return }
                 if m.sending || !(job.phase is .Done) { return }
                 let order = moroi_jobs.order_of(moroi_jobs.choices_with(before, extra), job.name, job.size) catch { moroi_jobs.Refused { msg: why, .. } => { m.problem = moroi_jobs.sentence(why); return } }
+                m.sending = true
+                fx.ask(Msg.Again { id: m.id.clone(), order }, Msg.Busy)
+            }
+            .Mark => {
+                let n = std.num.parse_u64(input.get("mark")) catch { std.Malformed { .. } | std.Overflow { .. } => return }
+                if shape_in(m) is .Some(s) && n < s.quiet.len() { m.mark = .Some(n) }
+            }
+            .Learn => {
+                let .Some(job) = m.job else { return }
+                let .Some(before) = m.order else { return }
+                let .Some(shape) = shape_in(m) else { return }
+                if m.sending || !(job.phase is .Done) { return }
+                m.problem = ""
+                let slice = std.num.parse_u64(input.get("mark")) catch { std.Malformed { .. } | std.Overflow { .. } => m.mark ?? moroi_jobs.quietest(shape) }
+                let order = learned(before, shape, slice, job) catch { moroi_jobs.Refused { msg: why, .. } => { m.problem = moroi_jobs.sentence(why); return } }
                 m.sending = true
                 fx.ask(Msg.Again { id: m.id.clone(), order }, Msg.Busy)
             }
@@ -184,7 +205,16 @@ priv fn deck(mut v: dreyri.View<Msg>, kind: str, body: (mut dreyri.View<Msg>) ->
 /// Whether the page shows the form for a finished job. Until the job is finished it shows the job itself.
 priv fn choosing(m: Page) -> bool { m.again && m.job is .Some(job) && job.phase is .Done }
 
+priv fn shape_in(m: Page) -> Option<moroi_jobs.Shape> { if m.outcome is .Some(o) { o.shape.clone() } else { .None } }
+
+priv fn learned(before: moroi_jobs.Order, shape: moroi_jobs.Shape, slice: u64, job: moroi_jobs.Status) -> moroi_jobs.Order fails { moroi_jobs.Refused } {
+    moroi_jobs.order_of(moroi_jobs.choices_with_noise(before, shape, slice)?, job.name, job.size)?
+}
+
 priv fn open_job(mut m: Page, id: str) {
+    // A place in one recording means nothing in the next, and neither does the marker.
+    m.mark = .None
+    if id == "" { m.choices.noise = "" }
     m.id = id.clone()
     m.again = false
     m.job = .None
@@ -216,6 +246,8 @@ priv fn choices_of(input: dreyri.Input) -> moroi_jobs.Choices {
         volume: input.get("volume")
         speed: input.get("speed").trim().clone()
         channels: input.get("channels")
+        noise: input.get("noise").trim().clone()
+        part: input.get("part")
     }
 }
 
@@ -275,6 +307,12 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     if m.order is .Some(o) && o.tracks is .Some(n) && (n == 1 || n > 12) { ways.push(("$n", "Split it into $n tracks")) }
                     pick(mut v, "tracks", c.tracks, ways)
                 }
+                option(mut v, "part", "How much") { mut v =>
+                    let ways = moroi_jobs.parts()
+                    // A script may have asked for another part.
+                    if c.part != "" && c.part != "auto" { ways.push((c.part.clone(), "Seconds ${c.part}")) }
+                    pick(mut v, "part", c.part, ways)
+                }
                 option(mut v, "format", "Format") { mut v =>
                     let kinds: Vec<(str, str)> = []
                     // MP3 needs ffmpeg, which the server may not use unless told so.
@@ -292,7 +330,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             }
         }
         // It would close at the next update otherwise, and hide what was refused.
-        let more = c.curve != "" || c.undo || c.reference != "" || c.speed != "" || c.channels != ""
+        let more = c.curve != "" || c.undo || c.reference != "" || c.speed != "" || c.channels != "" || c.noise != ""
         v.el("details", mark(more, "open", [])) { mut v =>
             v.leaf("summary", [], "Advanced settings")
             v.el("div", [("class", "options")]) { mut v =>
@@ -313,6 +351,9 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     v.void("input", [("type", "text"), ("id", "speed"), ("name", "speed"), ("list", "speeds"), ("maxlength", "20"), ("autocomplete", "off"), ("pattern", SPEED_PATTERN.clone()), ("title", "A percentage from −60 to 150, or what it is and what it should be, such as 446:440 or 33:45"), ("placeholder", "None"), ("aria-describedby", "about-speed"), ("value", c.speed.clone())])
                     v.el("datalist", [("id", "speeds")]) { mut v => for (value, label) in moroi_jobs.speeds() { v.leaf("option", [("value", value.clone())], label) } }
                 }
+                option(mut v, "noise", "Hiss alone, in seconds as 0.2-1.5") { mut v =>
+                    v.void("input", [("type", "text"), ("id", "noise"), ("name", "noise"), ("maxlength", "40"), ("autocomplete", "off"), ("pattern", r" *[0-9]+([.][0-9]+)?-[0-9]+([.][0-9]+)? *"), ("title", "From and to in seconds, such as 0.2-1.5"), ("placeholder", "Find it"), ("value", c.noise.clone())])
+                }
                 v.el("label", [("class", "check")]) { mut v =>
                     v.void("input", mark(c.undo, "checked", [("type", "checkbox"), ("name", "undo"), ("value", "1")]))
                     v.leaf("span", [], "Undo a wrong RIAA curve first")
@@ -320,6 +361,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
             }
             v.leaf("p", [("class", "soft")], "Gentle click repair keeps more of the music. Strong removes more damage. Reduce hiss before raising the volume. Rebuilding clipped peaks makes the result quieter.")
             v.leaf("p", [("class", "soft")], "Splitting a recording gives you the whole side and each track separately. Choose the track count if the silences are short.")
+            v.leaf("p", [("class", "soft")], "Trying 30 seconds first shows soon whether the settings are right. One button then restores all of it. Where there is only hiss is easier to choose on the outline of a result.")
             v.leaf("p", [("class", "soft")], "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has.")
             v.leaf("p", [("class", "soft"), ("id", "about-speed")], "Speed and pitch change together, for a tape or record that was played too fast or too slow. −1.5 is 1.5 percent slower, 33:45 is for a 45 that was recorded at 33, and 446:440 is for an A that sounds at 446 Hz.")
         }
@@ -373,7 +415,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     v.leaf("progress", [("max", "100"), ("value", "${job.percent}"), ("aria-labelledby", "note")], "")
                 }
                 if m.outcome is .Some(o) {
-                    if shape is .Some(s) { waves(mut v, s) }
+                    if shape is .Some(s) { waves(mut v, s, m) }
                     v.el("div", [("class", "player")]) { mut v =>
                         let louder = moroi_jobs.louder_text(o)
                         let all: Vec<(str, str)> = [("Before", "input"), ("After", "output")]
@@ -407,6 +449,7 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
                     v.el("div", [("class", "actions")]) { mut v =>
                         v.leaf("a", [("id", "download"), ("class", "button"), ("href", "/api/jobs/${job.id}/output"), ("download", "")], "Download (${moroi_jobs.megabytes(job.output_size)})")
                         v.link([("class", "button plain")], "/jobs/${job.id}/again", "Try other settings")
+                        v.leaf("a", [("id", "settings"), ("class", "button plain"), ("href", "/api/jobs/${job.id}/settings"), ("download", "")], "Save the settings")
                     }
                 }
             }
@@ -425,16 +468,26 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
 }
 
 /// The outline of the recording. What was removed sticks out behind the result.
-priv fn waves(mut v: dreyri.View<Msg>, s: moroi_jobs.Shape) {
+priv fn waves(mut v: dreyri.View<Msg>, s: moroi_jobs.Shape, m: Page) {
+    let at = m.mark ?? moroi_jobs.quietest(s)
     v.el("figure", []) { mut v =>
         v.el("svg", [("viewBox", "0 0 ${s.before.len() * 3} 100"), ("preserveAspectRatio", "none"), ("role", "img"), ("aria-label", "The recording before and after")]) { mut v =>
             v.leaf("path", [("class", "before"), ("d", bars(s.before, s.after))], "")
             v.leaf("path", [("class", "after"), ("d", bars(s.after, []))], "")
+            if s.quiet.len() > 0 { v.leaf("path", [("class", "mark"), ("d", "M${at * 3} 0h2v100h-2z")], "") }
         }
         v.el("figcaption", []) { mut v =>
             v.leaf("span", [("class", "before")], "Peaks removed")
             v.leaf("span", [("class", "after")], "Result")
             v.leaf("span", [], moroi_cli.duration(s.seconds))
+        }
+        if s.quiet.len() > 0 {
+            let time = moroi_cli.duration(at.to_f64() * s.seconds / s.quiet.len().to_f64())
+            v.form([("class", "learn")], Msg.Learn) { mut v =>
+                v.input([("type", "range"), ("name", "mark"), ("min", "0"), ("max", "${s.quiet.len() - 1}"), ("value", "$at"), ("aria-label", "Place with only hiss"), ("aria-valuetext", time.clone())], Msg.Mark)
+                v.leaf("span", [], "Move the marker to a place with only hiss.")
+                v.leaf("button", [("class", "plain")], "Learn the hiss at $time")
+            }
         }
     }
 }
@@ -641,6 +694,12 @@ figure { width: 100%; margin: 1.75rem 0 1.5rem; }
 figure svg { display: block; width: 100%; height: clamp(8rem, 24vw, 14rem); }
 path.before { fill: var(--coral); }
 path.after { fill: #fff; }
+path.mark { fill: #ffd76a; opacity: .8; }
+/* The slider lies over the outline, so that a click there moves the marker. */
+figure { position: relative; }
+.learn { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-top: .75rem; font-size: .9375rem; }
+.learn input { position: absolute; inset: 0 0 auto; width: 100%; height: clamp(8rem, 24vw, 14rem); margin: 0; opacity: 0; cursor: pointer; }
+figure:has(.learn input:focus-visible) svg { outline: 3px solid #fff; outline-offset: 3px; }
 figcaption { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .75rem; font-size: .9375rem; }
 figcaption span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
 figcaption [class]::before { content: ""; display: inline-block; width: .7rem; height: .7rem; margin-right: .5rem; border-radius: .2rem; background: #fff; }

@@ -1,0 +1,170 @@
+/// Tags for files that were just encoded, as WAV, FLAC and MP3 files have them.
+namespace moroi_codecs
+
+/// A tagged file: `head`, then the encoded file from its byte `from` on, then `tail`. In three parts, so that a big file
+/// need not be copied to get its tags.
+pub struct Tagged {
+    pub head: Vec<u8>
+    pub from: u64
+    pub tail: Vec<u8>
+}
+
+/// All of the file, for small ones.
+pub fn Tagged.whole(t: Tagged, file: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(t.head.len() + file.len() + t.tail.len())
+    out.push_bytes(t.head)
+    out.push_bytes(file[std.num.min(t.from, file.len())..file.len()])
+    out.push_bytes(t.tail)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Tags a WAV, FLAC or MP3 file that has none yet, except for what its encoder wrote. Other files stay as they are.
+pub fn tagged(file: [u8], tags: Tags) -> Tagged {
+    let same = Tagged { head: [], from: 0, tail: [] }
+    if tags.is_empty() || file.len() < 12 { return same }
+    if std.slice.eq(file[0..4], b"fLaC") { return flac_tagged(file, tags) ?? same }
+    if std.slice.eq(file[0..4], b"RIFF") { return wav_tagged(file, tags) ?? same }
+    if format_of(file) is .Some(.Mp3) { return Tagged { head: id3_of(tags), from: id3_end(file), tail: [] } }
+    same
+}
+
+/// The new blocks come after the first one, which has to stay there.
+priv fn flac_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
+    let blocks: Vec<(u8, Vec<u8>)> = []
+    let at: u64 = 4
+    loop {
+        if file.len() - at < 4 { return .None }
+        let size = std.bytes.load_u32_be(file, at).to_u64() & 0xff_ffff
+        let kind = file[at] & 0x7f
+        let last = file[at] >= 0x80
+        if size > file.len() - at - 4 { return .None }
+        if kind != 4 && kind != 6 && kind != 1 { blocks.push((kind, file[at + 4..at + 4 + size].to_vec())) }
+        at += 4 + size
+        if blocks.len() == 1 {
+            blocks.push((4, comment_block(tags)))
+            for p in tags.pictures { blocks.push((6, picture_block(p))) }
+        }
+        if last { break }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(b"fLaC")
+    for i in 0..blocks.len() {
+        let (kind, body) = blocks[i]
+        if body.len() > 0xff_ffff { return .None }
+        head.push_u32_be(((if i + 1 == blocks.len() { 0x80u32 } else { 0 } | kind.to_u32()) << 24) | body.len().to_u32())
+        head.push_bytes(body)
+    }
+    .Some(Tagged { head: std.bytes.Bytes.into_vec(move head), from: at, tail: [] })
+}
+
+priv fn comment_block(tags: Tags) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let maker = "moroi"
+    b.push_u32_le(maker.len().to_u32())
+    b.push_str(maker)
+    b.push_u32_le(tags.texts.len().to_u32())
+    for (k, v) in tags.texts {
+        b.push_u32_le((k.len() + 1 + v.len()).to_u32())
+        b.push_str(k)
+        b.push_str("=")
+        b.push_str(v)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn picture_block(p: Picture) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(p.data.len() + 200)
+    b.push_u32_be(p.kind)
+    b.push_u32_be(p.mime.len().to_u32())
+    b.push_str(p.mime)
+    b.push_u32_be(p.about.len().to_u32())
+    b.push_str(p.about)
+    for n in [p.width, p.height, p.depth, p.colors] { b.push_u32_be(n) }
+    b.push_u32_be(p.data.len().to_u32())
+    b.push_bytes(p.data)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Both kinds of tags at the end: `INFO`, which nearly every program reads, and ID3, which has room for all of them.
+priv fn wav_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
+    let list = std.bytes.Bytes.new()
+    list.push_bytes(b"INFO")
+    let done: Vec<str> = []
+    for (short, long) in INFO_NAMES {
+        let value = tags.get(long) ?? { continue }
+        if done.contains(long) { continue }
+        done.push(long.clone())
+        // It ends in a zero.
+        value.push("\0")
+        push_chunk(mut list, short, std.bytes.of_str(value))
+    }
+    let tail = std.bytes.Bytes.new()
+    if done.len() > 0 { push_chunk(mut tail, "LIST", list.view_of()) }
+    push_chunk(mut tail, "id3 ", id3_of(tags))
+    let size = file.len() - 8 + tail.len()
+    if size > 0xffff_ffff || file.len() % 2 != 0 { return .None }
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(b"RIFF")
+    head.push_u32_le(size.to_u32())
+    .Some(Tagged { head: std.bytes.Bytes.into_vec(move head), from: 8, tail: std.bytes.Bytes.into_vec(move tail) })
+}
+
+priv fn push_chunk(mut to: std.bytes.Bytes, name: str, body: [u8]) {
+    to.push_str(name)
+    to.push_u32_le(body.len().to_u32())
+    to.push_bytes(body)
+    if body.len() % 2 == 1 { to.push_byte(0) }
+}
+
+/// An ID3 tag of version 2.4, with all text in UTF-8.
+priv fn id3_of(tags: Tags) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let done: Vec<str> = ["TRACKTOTAL", "DISCTOTAL"]
+    for (key, _) in tags.texts {
+        if done.contains(key) { continue }
+        done.push(key.clone())
+        let all: Vec<str> = []
+        for (k, v) in tags.texts { if k == key { all.push(v.clone()) } }
+        if key == "COMMENT" || key == "LYRICS" {
+            // A code, no known language, and no heading.
+            push_frame(mut b, if key == "COMMENT" { "COMM" } else { "USLT" }, "\u{3}XXX\0", std.text.join(all, "\n"))
+            continue
+        }
+        let total: Option<str> = if key == "TRACKNUMBER" { tags.get("TRACKTOTAL") } else if key == "DISCNUMBER" { tags.get("DISCTOTAL") } else { .None }
+        if total is .Some(n) && !all[0].contains("/") { all = ["${all[0]}/$n"] }
+        let name = "TXXX"
+        for (new, _, long) in ID3_NAMES { if long == key { name = new.clone(); break } }
+        push_frame(mut b, name, if name == "TXXX" { "\u{3}$key\0" } else { "\u{3}" }, std.text.join(all, "\0"))
+    }
+    for p in tags.pictures {
+        let body = std.bytes.Bytes.with_capacity(p.data.len() + 200)
+        body.push_byte(3)
+        body.push_str(p.mime)
+        body.push_byte(0)
+        body.push_byte(std.num.min(p.kind, 255).to_u8())
+        body.push_str(p.about)
+        body.push_byte(0)
+        body.push_bytes(p.data)
+        frame_head(mut b, "APIC", body.len())
+        b.push_bytes(body.view_of())
+    }
+    let out = std.bytes.Bytes.with_capacity(b.len() + 10)
+    out.push_bytes([0x49, 0x44, 0x33, 4, 0, 0])
+    push_syncsafe(mut out, b.len())
+    out.push_bytes(b.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_frame(mut to: std.bytes.Bytes, name: str, before: str, text: str) {
+    frame_head(mut to, name, before.len() + text.len())
+    to.push_str(before)
+    to.push_str(text)
+}
+
+priv fn frame_head(mut to: std.bytes.Bytes, name: str, size: u64) {
+    to.push_str(name)
+    push_syncsafe(mut to, size)
+    to.push_u16_be(0)
+}
+
+priv fn push_syncsafe(mut to: std.bytes.Bytes, n: u64) { for k in [21u64, 14, 7, 0] { to.push_byte(((n >> k) & 0x7f).to_u8()) } }

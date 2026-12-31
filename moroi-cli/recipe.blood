@@ -1,0 +1,155 @@
+/// The settings of a restoration as a file, so that it can be repeated: `Side A restored.flac.moroi.json`.
+namespace moroi_cli
+
+/// What to do to a recording, in the words of the options.
+@derive(Eq, Show, std.Json)
+pub struct Recipe {
+    pub preset: str = "vinyl"
+    pub clicks: str = "normal"
+    pub curve: Option<str> = .None
+    pub undo_riaa: bool = false
+    pub declip: bool = false
+    pub dropouts: bool = true
+    pub denoise: Option<f64> = .None
+    /// Seconds from the start of the recording, also when only a part of it is restored.
+    pub noise_sample: Option<str> = .None
+    pub reference: Option<f64> = .None
+    pub volume: Option<str> = .None
+    pub speed: Option<str> = .None
+    pub channels: Option<str> = .None
+    /// `auto`, or how many.
+    pub tracks: Option<str> = .None
+    pub first_track: u64 = 1
+    pub part: Option<str> = .None
+}
+
+/// What was done to a recording, and how to do it again.
+@derive(std.Json)
+pub struct Notes {
+    /// The version of moroi.
+    pub moroi: str
+    /// The name of the recording, and a fingerprint of its file.
+    pub input: str
+    pub sha256: str
+    pub settings: Recipe
+    pub before: Option<moroi.Report> = .None
+    pub after: Option<moroi.Report> = .None
+    pub summary: str = ""
+    pub tracks: Vec<Place> = []
+}
+
+/// Where a track is in the result.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Place { pub from_s: f64, pub seconds: f64 }
+
+pub fn Notes.bytes(n: Notes) -> Vec<u8> { std.bytes.of_str("${std.json.encode_pretty(n)}\n") }
+
+pub fn notes_path(output: str) -> str { "$output.moroi.json" }
+
+/// More than any notes take.
+priv const MOST_NOTES: u64 = 1_000_000
+
+pub fn read_notes(path: str) -> Notes needs { std.sys.Fs } fails { Fault } {
+    let data = std.sys.Fs.read_regular_bounded(path, MOST_NOTES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$path: ${kind.message()}" } }
+    std.json.decode_bytes<Notes>(data) catch { _ => fail Fault { msg: "$path: these are not the settings of a restoration" } }
+}
+
+/// The settings in the notes at `path`. Of the options in `now`, only those that don't change the repair may be given with them. A
+/// part is never taken from there: what was tried on one is meant for all of it.
+fn recipe_like(path: str, now: Recipe) -> Recipe needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let repair = Recipe { tracks: .None, first_track: 1, part: .None, ..now.clone() }
+    let usual = Recipe {}
+    if repair != usual { fail Fault { msg: "--like brings all settings; only --tracks, --first-track and --part go with it" } }
+    let notes = read_notes(path)?
+    if notes.moroi != VERSION { std.sys.Stdio.eprintln("$path: made with moroi ${notes.moroi}, and this is $VERSION, so the result may differ") }
+    let r = notes.settings.clone()
+    r.part = now.part.clone()
+    if now.tracks is .Some(_) { r.tracks = now.tracks.clone() }
+    if now.first_track != 1 { r.first_track = now.first_track }
+    r
+}
+
+pub fn Recipe.settings(r: Recipe) -> moroi.Settings fails { Fault } {
+    let s = settings_of(r.preset, r.curve, r.undo_riaa)?
+    s.set_clicks(moroi.Strength.named(r.clicks) ?? { fail Fault { msg: "--clicks takes off, gentle, normal or strong" } })
+    s.declip = r.declip
+    if !r.dropouts { s.dropouts = false }
+    s.denoise = reduction_of(r.denoise, r.noise_sample.is_some())?
+    s.noise_sample = span_of(r.noise_sample)?
+    s.reference = reference_of(r.reference)?
+    s.speed = speed_of(r.speed)?
+    s.sides = sides_of(r.channels)?
+    s
+}
+
+/// Whether to save tracks, and how many if that is known.
+fn Recipe.count(r: Recipe) -> Option<Option<u64>> fails { Fault } {
+    let text = r.tracks ?? { return .None }
+    if text == "auto" { return .Some(.None) }
+    let n = std.num.parse_u64(text) catch { _ => fail Fault { msg: "--tracks takes a number or auto" } }
+    if moroi.TrackCount.check(n) is .None { fail Fault { msg: "the number of tracks must be 1 to 40" } }
+    .Some(.Some(n))
+}
+
+/// The options that say the same as `r`.
+fn Recipe.options(r: Recipe) -> Vec<str> {
+    let out: Vec<str> = ["--preset=${r.preset}", "--clicks=${r.clicks}", "--first-track=${r.first_track}"]
+    for (name, yes) in [("undo-riaa", r.undo_riaa), ("declip", r.declip), ("keep-dropouts", !r.dropouts)] { if yes { out.push("--$name") } }
+    for (name, value) in [("curve", r.curve.clone()), ("noise-sample", r.noise_sample.clone()), ("volume", r.volume.clone()), ("speed", r.speed.clone()), ("channels", r.channels.clone()), ("tracks", r.tracks.clone()), ("part", r.part.clone())] {
+        if value is .Some(v) { out.push("--$name=$v") }
+    }
+    for (name, value) in [("denoise", r.denoise), ("reference", r.reference)] { if value is .Some(v) { out.push("--$name=$v") } }
+    out
+}
+
+/// Seconds to try settings on.
+pub const TRY_SECONDS: f64 = 30.0
+
+/// Whether `part` can be asked for at all.
+pub fn check_part(part: Option<str>) fails { Fault } { let _ = asked_part(part)? }
+
+/// `.None` for all of it, and `.Some(.None)` for `auto`.
+priv fn asked_part(part: Option<str>) -> Option<Option<moroi.Span>> fails { Fault } {
+    let text = part ?? { return .None }
+    if text == "auto" { return .Some(.None) }
+    let bad = Fault { msg: "the part must be auto, or seconds as FROM-TO, such as 60-90" }
+    let asked = (span_of(.Some(text.clone())) catch { Fault { .. } => fail bad }) ?? { fail bad }
+    if !(asked.from >= 0.0 && asked.to > asked.from) { fail bad }
+    .Some(.Some(asked))
+}
+
+/// Cuts `t` to the part that is asked for: `FROM-TO` in seconds, or `auto` for half a minute, from the noise sample on if there is
+/// one, or else from the middle. The noise sample in `s` moves along. Also returns where the part begins, in seconds.
+pub fn take_part(path: str, move t: Track, part: Option<str>, mut s: moroi.Settings) -> (Track, f64) fails { Fault } {
+    let asked = asked_part(part)? ?? { return (move t, 0.0) }
+    let channels: u64 = if t.stereo { 2 } else { 1 }
+    let rate = t.sample_rate.to_f64()
+    let whole = (t.samples.len() / channels).to_f64() / rate
+    let from: f64 = 0.0
+    let to: f64 = whole
+    if asked is .Some(span) {
+        if span.from >= whole { fail Fault { msg: "$path: ends before the part begins" } }
+        from = span.from
+        to = std.f64.min(span.to, whole)
+    } else {
+        if whole <= TRY_SECONDS { return (move t, 0.0) }
+        from = if s.noise_sample is .Some(n) { n.from } else { (whole - TRY_SECONDS) / 2.0 }
+        from = std.f64.clamp(from, 0.0, whole - TRY_SECONDS)
+        to = from + TRY_SECONDS
+    }
+    let first = std.f64.round(from * rate).to_u64()
+    let last = std.num.min(std.f64.round(to * rate).to_u64(), t.samples.len() / channels)
+    if last <= first { fail Fault { msg: "$path: the part is too short" } }
+    if s.noise_sample is .Some(n) {
+        if n.from < from || n.to > to { fail Fault { msg: "the noise sample must lie within the part that is restored" } }
+        let at = first.to_f64() / rate
+        s.noise_sample = .Some(moroi.Span { from: std.f64.max(n.from - at, 0.0), to: std.f64.min(n.to - at, (last - first).to_f64() / rate) })
+    }
+    (cut(t, moroi.Piece { from: first, to: last }), first.to_f64() / rate)
+}
+
+fn track_places(found: Vec<moroi.Piece>, rate: u32) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for p in found { out.push(Place { from_s: p.from.to_f64() / rate.to_f64(), seconds: (p.to - p.from).to_f64() / rate.to_f64() }) }
+    out
+}

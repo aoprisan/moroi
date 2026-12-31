@@ -1,4 +1,4 @@
-# When a release is published: tests its tag, builds the programs and attaches them. Takes about ten minutes.
+# When a release is published: tests its tag, builds the programs on each kind of machine, and attaches them if all went well.
 name: release
 on:
   release:
@@ -32,10 +32,16 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
-          path: build/release
-      - run: sha256sum -c SHA256SUMS
-        working-directory: build/release
+          pattern: release-*
+          path: build/parts
+      - name: One folder, with one list of checksums
+        run: |
+          mkdir -p build/release
+          cat build/parts/*/SHA256SUMS | sort -k 2 > build/release/SHA256SUMS
+          mv build/parts/*/*.tar.gz build/release/
+          cd build/release
+          sha256sum -c SHA256SUMS
+          [ "$(ls *.tar.gz | wc -l)" -eq 3 ] # Linux x86-64, Linux arm64 and macOS arm64.
       - run: sh tools/attach.sh "$REPO" "$TAG" build/release
         env:
           GH_TOKEN: ${{ github.token }}

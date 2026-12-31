@@ -139,7 +139,7 @@ priv fn open_path(path: str) -> Msg needs { std.sys.Fs } fails { moroi_jobs.Refu
             let there = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(full, e.name))) catch { std.sys.IoError { .. } => continue }
             there.kind
         } else { e.kind }
-        if kind is .Dir { folders.push(e.name.clone()) } else if kind is .File && is_recording(e.name) { files.push(e.name.clone()) }
+        if kind is .Dir { folders.push(e.name.clone()) } else if kind is .File && moroi_cli.is_recording(e.name) { files.push(e.name.clone()) }
     }
     std.slice.sort_by(mut folders, by_name)
     std.slice.sort_by(mut files, by_name)
@@ -151,12 +151,6 @@ priv fn open_path(path: str) -> Msg needs { std.sys.Fs } fails { moroi_jobs.Refu
 }
 
 priv fn by_name(a: str, b: str) -> std.Ordering { std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b)) }
-
-priv fn is_recording(name: str) -> bool {
-    let low = std.text.ascii_lower_str(name)
-    for end in [".wav", ".flac", ".aiff", ".aif", ".caf", ".ape", ".wv"] { if low.ends_with(end) { return true } }
-    moroi_jobs.is_small(name)
-}
 
 /// News about the watched job, if there is any.
 priv fn look(mut d: Desk) -> Option<Msg> needs { std.sys.Fs, std.sys.Clock } {
@@ -262,22 +256,25 @@ priv fn save(dir: str, id: str, what: What, path: str) -> str needs { std.sys.Fs
     let format = if what is .Removed { "flac" } else { order.format.clone() }
     let target = named_with(path, format)
     let made: Vec<(str, str)> = []
+    // How it was made, for `moroi restore --like`. Results of older versions don't say.
+    if !(what is .Removed) && moroi_jobs.size_of(dir, id, "notes.json") > 0 { made.push(("notes.json", moroi_cli.notes_path(target))) }
+    let notes = made.len()
     if what is .Result || what is .Both { made.push(("output", target.clone())) }
     if what is .Removed { made.push(("removed", target.clone())) }
     if what is .Both || what is .Tracks {
-        for n in 1..=tracks_of(dir, id) { made.push(("track-$n", track_path(target, n, format))) }
+        for n in 1..=tracks_of(dir, id) { made.push(("track-$n", moroi_cli.track_path(target, n))) }
     }
+    if made.len() == notes { fail moroi_jobs.refuse(422, "tracks", "there are no tracks to save") }
     for (_, to) in made {
         if std.sys.Fs.exists(to) catch { e => fail cannot_save(to, e) } { fail moroi_jobs.refuse(409, "exists", "there is already a file $to; choose another name") }
     }
     for (from, to) in made {
         let _ = std.sys.Fs.copy_file(moroi_jobs.path_of(dir, id, from), to) catch { e => fail cannot_save(to, e) }
     }
-    if made.len() == 0 { fail moroi_jobs.refuse(422, "tracks", "there are no tracks to save") }
     match what {
         .Result | .Removed => "Saved as $target"
-        .Both => "Saved as $target, and ${made.len() - 1} tracks next to it"
-        .Tracks => "Saved ${made.len()} tracks, from ${made[0].1}"
+        .Both => "Saved as $target, and ${made.len() - 1 - notes} tracks next to it"
+        .Tracks => "Saved ${made.len() - notes} tracks, from ${made[notes].1}"
     }
 }
 
@@ -285,9 +282,6 @@ priv fn cannot_save(to: str, e: std.sys.IoError) -> moroi_jobs.Refused { moroi_j
 
 /// The name with the ending that fits what is in the file.
 priv fn named_with(path: str, format: str) -> str { if std.text.ascii_lower_str(path).ends_with(".$format") { path.clone() } else { "$path.$format" } }
-
-/// `Side A 01.flac` for `Side A.flac`.
-priv fn track_path(target: str, n: u64, format: str) -> str { "${target[0..target.len() - format.len() - 1]} ${moroi_cli.two_digits(n)}.$format" }
 
 priv fn tracks_of(dir: str, id: str) -> u64 needs { std.sys.Fs } {
     if moroi_jobs.read_outcome(dir, id) is .Some(o) && o.tracks is .Some(all) { all.len() } else { 0 }
@@ -300,11 +294,11 @@ priv fn free_name(dir: str, id: str, order: moroi_jobs.Order, from: str, what: W
     let ending = std.path.extension(name) ?? ""
     let end = if ending == "" { name.len() } else { name.len() - ending.len() - 1 }
     let folder = std.path.parent(from) ?? "."
-    let stem = std.path.join(folder, "${name[0..end]} ${if what is .Removed { "removed" } else { "restored" }}")
+    let stem = std.path.join(folder, "${name[0..end]} ${if what is .Removed { "removed" } else { moroi_jobs.result_word(order) }}")
     let tracks = tracks_of(dir, id)
     for i in 1..1000u64 {
         let one = if i == 1 { "$stem.$format" } else { "$stem $i.$format" }
-        let taken = (std.sys.Fs.exists(one) ?? false) || (tracks > 0 && (std.sys.Fs.exists(track_path(one, 1, format)) ?? false))
+        let taken = (std.sys.Fs.exists(one) ?? false) || (std.sys.Fs.exists(moroi_cli.notes_path(one)) ?? false) || (tracks > 0 && (std.sys.Fs.exists(moroi_cli.track_path(one, 1)) ?? false))
         if !taken { return one }
     }
     "$stem.$format"
