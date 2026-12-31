@@ -149,11 +149,26 @@ What is left:
 
 ### M9: 1.0
 
-- Settle the command's options, the JSON interface and the library's public names, and say what will stay stable.
-- Give `moroi-jobs` tests of its own, above all for a full disk, a killed worker and a restart.
-- Review the server's security. Until then, keep the advice to run it behind a proxy.
+Done after 0.15.0, except for the wait: the interfaces still have to go one release without a breaking change.
 
-**Done when** the documented interfaces have gone one release without a breaking change.
+- **What stays stable** is in [STABLE.md](STABLE.md). No option, field or name had to change for it. `tools/check_stable.py` compares them with a list in CI, so nothing goes unnoticed.
+- **`moroi-jobs` has tests of its own**: a disk that is full during the upload, the work and the report of a failure, a power cut that loses unsaved data in 40 different ways, a worker that dies, a stop, and one crash after the other.
+- **The server was reviewed**, and `tools/check_server.py` attacks it in CI. The review and the tests found these, all repaired:
+
+  | Problem | Now |
+  |---|---|
+  | A server that was killed left its worker running, and the next one started a second on the same job | It ends the old one first |
+  | After a power cut, a job could be in the queue with a part of its recording missing | The recording is on the disk before the job is in the queue |
+  | With no room left for its state, a job started again and again, or never ended | It gives its room back and fails with the reason |
+  | A job that brought the machine down did so again after each start | It is given up after three times |
+  | Other accounts on the machine could see the addresses of jobs, which are the only key to them | Neither the data folder nor the list of processes shows them |
+  | An order could hold megabytes of text, and a misspelt setting was ignored | Both are refused |
+
+What is left:
+
+- The next release starts the count for 1.0.
+- The review was done by the author of the code. Neither it nor Blood's HTTP package has had an independent audit, so the advice to run the server behind a proxy stays.
+- The process that restores a recording can still do whatever the server's account can. The README has a systemd unit that takes most of that away.
 
 ## Not planned
 

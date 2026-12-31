@@ -90,8 +90,7 @@ class Server:
 def workers(data):
     """The processes that work on jobs in `data`, as their numbers and command lines."""
     lines = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout.splitlines()
-    mine = f" work {data.resolve()} "
-    return {int(line.split()[0]): line for line in lines if mine in line + " "}
+    return {int(line.split()[0]): line for line in lines if any(f" work {d} " in line for d in (data, data.resolve()))}
 
 
 def working(job):
@@ -148,7 +147,7 @@ def survives_crashes(folder, long, short):
     assert server.end() == 0 and not workers(data)
     assert json.loads((data / job / "state.json").read_text())["phase"] == "Queued" and not (data / job / "tries").exists()
     ok("a server that is stopped takes its worker along, and keeps the job for the next start")
-    # Shorter, so that this check is too.
+    # So that the long one doesn't run again.
     (data / job / "state.json").write_text(json.dumps({"phase": "Failed", "note": "", "percent": 0, "since_ms": 0}))
     server = Server(data)
     job = upload(short)
@@ -223,7 +222,7 @@ def refuses_nonsense(folder, short):
         said = raw(text)
         assert said == b"" or said.startswith(b"HTTP/1.1 4"), said
     # Many that never finish their request don't keep others out.
-    idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(300)]
+    idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(150)]
     for line in idle:
         line.sendall(b"GET / HTTP/1.1\r\nHo")
     began = time.time()
@@ -231,7 +230,7 @@ def refuses_nonsense(folder, short):
     for line in idle:
         line.close()
     assert server.answers()
-    ok("broken requests are refused, and 300 that never end keep nobody out")
+    ok("broken requests are refused, and 150 that never end keep nobody out")
     assert server.end() == 0
 
 

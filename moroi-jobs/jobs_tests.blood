@@ -95,7 +95,7 @@ test "while a full disk takes no word about a dead worker, the queue waits, and 
             // It tries after one second and after six. Until then the job must not look finished.
             let early = (try std.tasks.sleep(std.time.seconds(3))).is_ok() && read_state(FX_DIR, id) is .Some(s) && s.phase is .Queued
             fx_space(0)
-            let ended = std.tasks.Task.join(move worker) catch { _ => false }
+            let ended = std.tasks.Task.join_ok(move worker)
             early && ended
         }
         assert went_on

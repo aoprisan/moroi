@@ -25,7 +25,7 @@ command -v sha256sum > /dev/null || sum="shasum -a 256"
 name="moroi-$version-$system"
 rm -rf build/release
 mkdir -p "build/release/$name/licences-of-blood"
-cp build/moroi build/moroi-server build/moroi-tui README.md LICENSE "build/release/$name/"
+cp build/moroi build/moroi-server build/moroi-tui README.md STABLE.md LICENSE "build/release/$name/"
 # The programs contain Blood's runtime.
 blood="${BLOOD_HOME:-$HOME/.blood}/toolchains/v$(blood --version | cut -d' ' -f2)"
 cp "$blood/LICENSE" "$blood/THIRD-PARTY-NOTICES.md" "$blood/UNICODE-LICENSE.txt" "build/release/$name/licences-of-blood/"

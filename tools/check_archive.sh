@@ -31,7 +31,7 @@ for program in moroi moroi-server moroi-tui; do
     fi
     [ -z "$others" ] || { echo "$program needs what others may lack: $others" >&2; exit 1; }
 done
-for file in README.md LICENSE licences-of-blood/LICENSE; do [ -s "$file" ]; done
+for file in README.md STABLE.md LICENSE licences-of-blood/LICENSE; do [ -s "$file" ]; done
 ./moroi restore "$fixtures/damaged.wav" ../restored.flac --preset vinyl
 ./moroi analyze ../restored.flac
 echo "ok  the archive works on $(uname -sm)"

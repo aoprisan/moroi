@@ -31,7 +31,7 @@ pub struct Order {
     /// Size in bytes of the whole recording.
     pub size: u64
     pub preset: str
-    /// `flac` or `wav`.
+    /// `flac` or `wav`, or `mp3` from a server with `--ffmpeg`.
     pub format: str
     /// How strongly to repair clicks and crackle: `off`, `gentle`, `normal` or `strong`. Normal when it's missing.
     pub clicks: Option<str>

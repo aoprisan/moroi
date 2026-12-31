@@ -31,7 +31,7 @@ Indent Blood code with four spaces. Use `snake_case` for files, functions, and v
 
 Place Blood tests beside the implementation in `*_tests.blood` files. Give each test a descriptive name such as `test "loudness of the BS.1770 reference tone"`. For numerical assertions, explain the expected value and use an explicit tolerance.
 
-Run `BLOOD_TEST_TIMEOUT_MS=120000 blood test` to match CI. For interface changes, build the affected executable and generate fixtures first. Run `python3 tools/check_page.py build/fixture` for Playwright browser checks or `python3 tools/check_tui.py build/fixture` for terminal checks. See `.github/workflows/ci.yml` for dependencies and codec checks.
+Run `BLOOD_TEST_TIMEOUT_MS=120000 blood test` to match CI. For interface changes, build the affected executable and generate fixtures first. Run `python3 tools/check_page.py build/fixture` for Playwright browser checks or `python3 tools/check_tui.py build/fixture` for terminal checks. After a change to jobs or the server, run `python3 tools/check_server.py build/fixture`. `python3 tools/check_stable.py` compares options, JSON fields and library names with what `STABLE.md` promises. See `.github/workflows/ci.yml` for dependencies and codec checks.
 
 ## Commits and Pull Requests
 

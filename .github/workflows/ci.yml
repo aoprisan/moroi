@@ -73,6 +73,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python3 tools/check_folder.py build/fixture
         if: ${{ !cancelled() }}
+      - run: python3 tools/check_server.py build/fixture
+        if: ${{ !cancelled() }}
+      - run: python3 tools/check_stable.py
+        if: ${{ !cancelled() }}
       - run: python3 tools/check_page.py build/fixture
         if: ${{ !cancelled() }}
       - run: python3 tools/check_tui.py build/fixture
