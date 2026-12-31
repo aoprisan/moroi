@@ -33,9 +33,23 @@ pub fn is_recording(name: str) -> bool {
     is_small(name)
 }
 
-/// The tags of track `n` of a side with `tags`, from 1. `first` is the number that the first one gets, or 0 for none.
-pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64) -> moroi_codecs.Tags {
+/// The tags of a result: those of the recording, and for a broadcast WAV file a line on what was done. `from` is the frame at
+/// which the restored part begins.
+pub fn result_tags(tags: moroi_codecs.Tags, sample_rate: u32, stereo: bool, to: Container, from: u64) -> moroi_codecs.Tags {
     let t = tags.clone()
+    t.start_later(from)
+    let mode = if stereo { "stereo" } else { "mono" }
+    let rate = if to is .Mp3 { mp3_rate(sample_rate) } else { sample_rate }
+    let kind = if !(to is .Mp3) { "A=PCM,F=$rate,W=24" } else if rate >= 32_000 { "A=MPEG1L3,F=$rate,B=160" } else { "A=MPEG2L3,F=$rate,B=160" }
+    t.add_history("$kind,M=$mode,T=moroi $VERSION")
+    t
+}
+
+/// The tags of track `n` of a side with `tags`, from 1, that begins at the frame `from`. `first` is the number that the first one
+/// gets, or 0 for none.
+pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64, from: u64) -> moroi_codecs.Tags {
+    let t = tags.clone()
+    t.start_later(from)
     // They are about the side as a whole.
     for name in ["TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "CUESHEET", "ISRC", "TITLESORT", "LYRICS"] { t.drop(name) }
     if tags.get("TITLE") is .Some(title) { t.set("TITLE", "$title ${two_digits(n)}") }

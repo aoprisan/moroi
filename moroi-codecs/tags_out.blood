@@ -85,7 +85,8 @@ priv fn picture_block(p: Picture) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// Both kinds of tags at the end: `INFO`, which nearly every program reads, and ID3, which has room for all of them.
+/// Both kinds of tags at the end: `INFO`, which nearly every program reads, and ID3, which has room for all of them. The
+/// `bext` chunk of a broadcast WAV file goes before the sound, where programs look for it.
 priv fn wav_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
     let list = std.bytes.Bytes.new()
     list.push_bytes(b"INFO")
@@ -101,12 +102,23 @@ priv fn wav_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
     let tail = std.bytes.Bytes.new()
     if done.len() > 0 { push_chunk(mut tail, "LIST", list.view_of()) }
     push_chunk(mut tail, "id3 ", id3_of(tags))
-    let size = file.len() - 8 + tail.len()
+    let early = std.bytes.Bytes.new()
+    let from: u64 = 8
+    if tags.is_broadcast() {
+        // After the format, which comes first.
+        if file.len() < 36 || !std.slice.eq(file[8..16], b"WAVEfmt ") { return .None }
+        from = 20 + std.bytes.load_u32_le(file, 16).to_u64()
+        if from % 2 != 0 || from > file.len() { return .None }
+        early.push_bytes(file[8..from])
+        push_chunk(mut early, "bext", bext_of(tags))
+    }
+    let size = early.len() + file.len() - from + tail.len()
     if size > 0xffff_ffff || file.len() % 2 != 0 { return .None }
     let head = std.bytes.Bytes.new()
     head.push_bytes(b"RIFF")
     head.push_u32_le(size.to_u32())
-    .Some(Tagged { head: std.bytes.Bytes.into_vec(move head), from: 8, tail: std.bytes.Bytes.into_vec(move tail) })
+    head.push_bytes(early.view_of())
+    .Some(Tagged { head: std.bytes.Bytes.into_vec(move head), from, tail: std.bytes.Bytes.into_vec(move tail) })
 }
 
 priv fn push_chunk(mut to: std.bytes.Bytes, name: str, body: [u8]) {

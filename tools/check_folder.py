@@ -17,6 +17,10 @@ import numpy as np
 MOROI = Path(__file__).resolve().parent.parent / "build/moroi"
 TAGS = {"artist": "Ärtist", "album": "Ålbum", "album_artist": "Various", "date": "1961", "genre": "Jazz", "composer": "Some One"}
 
+# What a broadcast WAV file says about where it comes from. The time is in samples since midnight.
+ORIGIN = {"description": "Tape 12", "originator": "Archive", "originator_reference": "ROARC000012", "origination_date": "1999-12-31",
+          "origination_time": "23:59:58", "time_reference": "4410000", "coding_history": "A=ANALOGUE,M=stereo,T=Studer A80"}
+
 
 def ok(text):
     print("ok ", text, flush=True)
@@ -62,6 +66,19 @@ def probe(path):
     return {k.lower(): v for k, v in told["format"]["tags"].items()}, [s["codec_name"] for s in told["streams"]], float(told["format"]["duration"])
 
 
+def origin(path):
+    """The chunk of a broadcast WAV file, read by its bytes, because ffmpeg shows some of it under other names."""
+    data, at = path.read_bytes(), 12
+    while data[at : at + 4] != b"bext":
+        assert data[at : at + 4] != b"data", "the chunk belongs before the sound"
+        at += 8 + (int.from_bytes(data[at + 4 : at + 8], "little") + 1) // 2 * 2
+    body = data[at + 8 : at + 8 + int.from_bytes(data[at + 4 : at + 8], "little")]
+    places = {"description": (0, 256), "originator": (256, 288), "originator_reference": (288, 320), "origination_date": (320, 330),
+              "origination_time": (330, 338), "coding_history": (602, len(body))}
+    found = {name: body[a:b].split(b"\0")[0].decode() for name, (a, b) in places.items()}
+    return found | {"time_reference": str(int.from_bytes(body[338:346], "little"))}
+
+
 def moroi(*args, code=0):
     run = subprocess.run([MOROI, *map(str, args)], capture_output=True, text=True)
     assert run.returncode == code, (args, run.returncode, run.stdout, run.stderr)
@@ -81,7 +98,7 @@ def main():
         for name, codec in (("1 Side A.flac", ["flac"]), ("2 Side B.mp3", ["libmp3lame", "-b:a", "256k"]), ("3 Side C.m4a", ["aac", "-b:a", "256k"])):
             ffmpeg("-i", home / "side.wav", "-i", home / "cover.png", "-map", "0:a", "-map", "1:v", "-c:a", *codec, "-c:v", "copy", "-disposition:v", "attached_pic",
                    *tags, "-metadata", f"title={name[2:8]}", sides / name)
-        ffmpeg("-i", home / "side.wav", *tags, "-metadata", "title=Side D", "-metadata", "album=Another", "-rf64", "never", sides / "5 Side D.wav")
+        ffmpeg("-i", home / "side.wav", *tags, "-metadata", "title=Side D", "-metadata", "album=Another", *[x for k, v in ORIGIN.items() for x in ("-metadata", f"{k}={v}")], "-write_bext", "1", "-rf64", "never", sides / "5 Side D.wav")
         (sides / "4 broken.wav").write_bytes((home / "side.wav").read_bytes()[:30])
         (sides / "notes.txt").write_text("not a recording")
         before = {p.name: p.read_bytes() for p in sides.iterdir()}
@@ -113,6 +130,26 @@ def main():
                 assert (45.5 < long < 46.5) if track is None else (19 < long < 22.5), (path.name, long)
         assert number == 2
         ok("results and tracks have the tags and the cover, and the tracks are numbered through the record")
+
+        version = moroi("--version").strip()
+        done = f"{ORIGIN['coding_history']}\r\nA=PCM,F=44100,W=24,M=stereo,T=moroi {version}"
+        places = report["files"][4]["tracks"]
+        for path, later in ((out / "5 Side D.flac", 0), (out / "5 Side D 02.flac", places[1]["from_s"])):
+            # From the FLAC file into a WAV file, which has the chunk again, by moroi and by ffmpeg.
+            moroi("restore", path, home / "back.wav", "--part", "1-4")
+            ffmpeg("-i", path, "-write_bext", "1", home / "theirs.wav")
+            for file, more, lines in ((path, 0, done), (home / "back.wav", 1, f"{done}\r\n{done.splitlines()[1]}"), (home / "theirs.wav", 0, done)):
+                found = probe(file)[0] if file.suffix == ".flac" else origin(file)
+                if file.name != "back.wav":
+                    # ffmpeg calls it a comment in FLAC files, and then doesn't write it into the chunk.
+                    found["description"] = probe(file)[0]["comment"]
+                start = 4410000 + round(44100 * (later + more))
+                want = {**ORIGIN, "time_reference": str(start), "coding_history": lines}
+                assert {k: found.get(k, "").strip() for k in want} == want, (file.name, found, want)
+            data = (home / "back.wav").read_bytes()
+            assert data[36:40] == b"bext" and b"\0" * 254 in data[44 + 348 : 44 + 602]
+        assert "originator" not in probe(out / "1 Side A.flac")[0]
+        ok("the origin and the history of a broadcast WAV file are kept, in FLAC and in WAV, and go on")
 
         made = {p.name: p.read_bytes() for p in out.iterdir() if p.suffix == ".flac"}
         assert len(made) == 12, sorted(made)

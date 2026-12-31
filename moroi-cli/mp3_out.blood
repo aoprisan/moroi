@@ -36,7 +36,7 @@ pub fn encode_from(move t: Track, to: Container, scratch: str) -> Vec<u8> needs 
 }
 
 /// The sample rate of the MP3: that of the recording where MP3 has it, otherwise the closest that divides it well.
-priv fn mp3_rate(rate: u32) -> u32 {
+fn mp3_rate(rate: u32) -> u32 {
     for r in [8_000u32, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000] { if rate == r { return r } }
     if rate % 11_025 == 0 && rate > 44_100 { 44_100 } else if rate > 24_000 { 48_000 } else { 24_000 }
 }
