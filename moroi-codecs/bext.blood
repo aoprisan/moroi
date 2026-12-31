@@ -1,0 +1,90 @@
+/// The `bext` chunk of broadcast WAV files, in which archives keep where a recording comes from and what was done to it
+/// (EBU Tech 3285, and R 98 for the history). Elsewhere its texts are tags with the names that ffmpeg takes for `-write_bext`, so a FLAC file can carry them too, and
+/// a WAV file made from that has the chunk again.
+///
+/// Two things in it hold for the old samples only and are left out: the UMID, which is the identity of one piece of material,
+/// and the loudness.
+namespace moroi_codecs
+
+/// The texts with a fixed place: name, start and end.
+priv const PLACES: [(str, u64, u64); 5] = [
+    ("DESCRIPTION", 0, 256), ("ORIGINATOR", 256, 288), ("ORIGINATOR_REFERENCE", 288, 320), ("ORIGINATION_DATE", 320, 330), ("ORIGINATION_TIME", 330, 338),
+]
+/// Samples since midnight, as eight bytes.
+priv const TIME_AT: u64 = 338
+/// The version, the UMID, the loudness and room for more come between the time and the history.
+priv const HISTORY_AT: u64 = 602
+/// Far more than any history takes.
+priv const MOST_HISTORY: u64 = 100_000
+
+/// Whether the recording came from a broadcast WAV file. A description alone can be in any file.
+pub fn Tags.is_broadcast(t: Tags) -> bool {
+    for name in ["ORIGINATOR", "ORIGINATOR_REFERENCE", "ORIGINATION_DATE", "ORIGINATION_TIME", "TIME_REFERENCE", "CODING_HISTORY"] {
+        if t.get(name) is .Some(_) { return true }
+    }
+    false
+}
+
+/// Moves the time at which the recording begins by `frames`, for a piece from further on in it.
+pub fn Tags.start_later(mut t: Tags, frames: u64) {
+    let text = t.get("TIME_REFERENCE") ?? { return }
+    let at = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return }
+    if at <= std.u64.MAX - frames { t.set("TIME_REFERENCE", "${at + frames}") }
+}
+
+/// Counts the time at which the recording begins in samples of the rate `to` instead of `from`, for a file with that rate.
+pub fn Tags.count_at(mut t: Tags, from: u32, to: u32) {
+    if from == to || from == 0 { return }
+    let text = t.get("TIME_REFERENCE") ?? { return }
+    let at = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return }
+    let (old, new) = (from.to_u64(), to.to_u64())
+    // In whole seconds and the rest, which is exact and has room for any time that makes sense.
+    if at / old >= std.u64.MAX / std.num.max(new, 1) - 1 { t.drop("TIME_REFERENCE"); return }
+    t.set("TIME_REFERENCE", "${at / old * new + (at % old * new + old / 2) / old}")
+}
+
+/// Adds a line to the history of a broadcast WAV file, such as `A=PCM,F=44100,W=24,M=stereo,T=moroi`. Other recordings get none.
+pub fn Tags.add_history(mut t: Tags, line: str) {
+    if !t.is_broadcast() { return }
+    let before = t.get("CODING_HISTORY") ?? ""
+    t.set("CODING_HISTORY", if before == "" { line.clone() } else { "$before\r\n$line" })
+}
+
+fn bext_tags(b: [u8], mut t: Tags) {
+    if b.len() < HISTORY_AT { return }
+    let found = Tags.new()
+    for (name, from, to) in PLACES { found.add(name, plain(b[from..to])) }
+    found.add("TIME_REFERENCE", "${std.bytes.load_u64_le(b, TIME_AT)}")
+    found.add("CODING_HISTORY", plain(b[HISTORY_AT..std.num.min(b.len(), HISTORY_AT + MOST_HISTORY)]))
+    for (name, value) in found.texts {
+        // The same tag can be in the file as ID3, where there is room for all of it. Otherwise this one counts.
+        if t.get(name) is .Some(longer) && longer.starts_with(value) { continue }
+        t.set(name, value)
+    }
+}
+
+/// It should be ASCII, but is often something else.
+priv fn plain(b: [u8]) -> str {
+    let (end, _) = text_end(b, 0, false)
+    std.bytes.to_str(b[0..end]) catch { std.Malformed { .. } => latin1(b[0..end]) }
+}
+
+/// The chunk for a new file with these tags.
+fn bext_of(t: Tags) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(HISTORY_AT + 1000)
+    for (name, from, to) in PLACES {
+        let text = t.get(name) ?? ""
+        let len = std.text.floor_char_boundary(text, std.num.min(text.len(), to - from))
+        b.push_str(text[0..len])
+        for _ in len..to - from { b.push_byte(0) }
+    }
+    b.push_u64_le(std.num.parse_u64(t.get("TIME_REFERENCE") ?? "0") catch { std.Malformed { .. } | std.Overflow { .. } => 0 })
+    // Version 1 has no loudness, so nobody takes these zeros for one.
+    b.push_u16_le(1)
+    while b.len() < HISTORY_AT { b.push_byte(0) }
+    if t.get("CODING_HISTORY") is .Some(text) {
+        b.push_str(text)
+        b.push_str("\r\n")
+    }
+    std.bytes.Bytes.into_vec(move b)
+}

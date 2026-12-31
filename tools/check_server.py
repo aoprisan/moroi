@@ -6,6 +6,7 @@ machine could see. `moroi-jobs/jobs_tests.blood` has the full disk and the power
 """
 
 import atexit
+import errno
 import json
 import os
 import signal
@@ -67,12 +68,18 @@ def until(what, test, seconds=30):
     raise AssertionError(f"never: {what}")
 
 
+def port_is_free():
+    with socket.socket() as line:
+        line.settimeout(1)
+        return line.connect_ex(("127.0.0.1", PORT)) == errno.ECONNREFUSED
+
+
 class Server:
     def __init__(self, data):
         self.data = data
         self.log = open(data.parent / "log", "a+")
-        with socket.socket() as line:
-            assert line.connect_ex(("127.0.0.1", PORT)) != 0, f"something else is on port {PORT}"
+        # The system takes some milliseconds to give back the port of a server that was killed.
+        until(f"port {PORT} is free, or is something else on it?", port_is_free, 5)
         self.run = subprocess.Popen([SERVER, "serve", str(data), "--port", str(PORT)], stderr=self.log)
         # Whatever goes wrong, it doesn't outlive this check.
         atexit.register(self.run.kill)

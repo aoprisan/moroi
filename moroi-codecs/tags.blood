@@ -55,7 +55,7 @@ priv const MOST_PICTURE: u64 = 16_700_000
 priv const MOST_PICTURES_BYTES: u64 = 50_000_000
 
 /// What was true of the old samples only, or of the program that wrote them.
-priv const STALE: [str; 5] = ["ENCODER", "ENCODERSETTINGS", "ENCODEDBY", "ENCODED_BY", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"]
+priv const STALE: [str; 6] = ["UMID", "ENCODER", "ENCODERSETTINGS", "ENCODEDBY", "ENCODED_BY", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"]
 
 fn Tags.add(mut t: Tags, name: str, value: str) {
     let key = std.text.ascii_upper_str(name.trim())
@@ -102,7 +102,7 @@ fn Tags.add_count(mut t: Tags, name: str, total: str, value: str) {
 pub fn tags_of(data: [u8]) -> Tags {
     let t = Tags.new()
     if data.len() < 12 { return t }
-    if std.slice.eq(data[0..4], b"RIFF") { wav_tags(data, mut t) }
+    if std.slice.eq(data[0..4], b"RIFF") || std.slice.eq(data[0..4], b"RF64") { wav_tags(data, mut t) }
     else if std.slice.eq(data[0..4], b"fLaC") { flac_tags(data, mut t) }
     else if is_mp4(data) { mp4_tags(data, mut t) }
     else if std.slice.eq(data[0..3], b"ID3") {
@@ -195,11 +195,13 @@ priv fn chunk_at(data: [u8], at: u64, end: u64) -> Option<(str, Span, u64)> {
 
 priv fn wav_tags(data: [u8], mut t: Tags) {
     let info = Tags.new()
+    let broadcast: Option<Span> = .None
     let at: u64 = 12
     while chunk_at(data, at, data.len()) is .Some(c) {
         let (name, inside, next) = (c.0.clone(), c.1, c.2)
         let body = data[inside.from..inside.to]
         if name == "id3 " || name == "ID3 " { id3_tags(body, mut t) }
+        if name == "bext" && broadcast is .None { broadcast = .Some(inside) }
         if name == "LIST" && body.len() >= 4 && std.slice.eq(body[0..4], b"INFO") {
             let k: u64 = 4
             while chunk_at(body, k, body.len()) is .Some(e) {
@@ -212,6 +214,7 @@ priv fn wav_tags(data: [u8], mut t: Tags) {
         }
         at = next
     }
+    if broadcast is .Some(b) { bext_tags(data[b.from..b.to], mut t) }
     t.fill(info)
 }
 
@@ -336,7 +339,7 @@ priv fn id3_texts(b: [u8], code: u8) -> Vec<str> {
 }
 
 /// Where the text at `at` ends, and where the next one starts.
-priv fn text_end(b: [u8], at: u64, wide: bool) -> (u64, u64) {
+fn text_end(b: [u8], at: u64, wide: bool) -> (u64, u64) {
     let i = at
     if wide {
         while i + 1 < b.len() {
@@ -352,7 +355,7 @@ priv fn text_end(b: [u8], at: u64, wide: bool) -> (u64, u64) {
     (i, i)
 }
 
-priv fn latin1(b: [u8]) -> str {
+fn latin1(b: [u8]) -> str {
     let out = ""
     for c in b { std.text.push_scalar(mut out, c.to_u32()) }
     out

@@ -121,7 +121,7 @@ Done in 0.16.0. `tools/check_folder.py` has a FLAC, an MP3, an M4A, a WAV and a 
 
 What is left:
 
-- Tags of files that only ffmpeg reads, and the `bext` chunk of broadcast WAV files, which archives use, are lost.
+- Tags of files that only ffmpeg reads are lost, and so are the `iXML`, `axml` and `cue` chunks of WAV files. The `bext` chunk of broadcast WAV files is kept from the version after 0.16.0 on. `tools/check_folder.py` has ffmpeg write one, and read it from the results.
 - A track is named after its side. Real titles need another program, or a way to type them in.
 - Folders within a folder are not looked at.
 

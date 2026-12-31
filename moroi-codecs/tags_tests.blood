@@ -128,17 +128,91 @@ test "what was true of the old samples only is left out" {
     assert t.get("ARTIST") == .Some("One")
 }
 
+priv fn fx_broadcast() -> Tags {
+    let t = Tags.new()
+    for (k, v) in [("DESCRIPTION", "Tape 12, side A"), ("ORIGINATOR", "Radio Ärchive"), ("ORIGINATOR_REFERENCE", "ROARC000012"), ("ORIGINATION_DATE", "1999-12-31"), ("ORIGINATION_TIME", "23:59:58"), ("TIME_REFERENCE", "8589934592"), ("CODING_HISTORY", "A=ANALOGUE,M=stereo,T=Studer A80\r\nA=PCM,F=44100,W=24,M=stereo,T=Prism")] { t.add(k, v) }
+    t
+}
+
+test "the bext chunk of a broadcast WAV file comes back, before the sound" {
+    let t = fx_broadcast()
+    let wav = fx_wave()
+    let made = tagged(wav, t).whole(wav)
+    assert fx_same(tags_of(made), t)
+    // RIFF, WAVE and the format take 36 bytes.
+    assert std.slice.eq(made[36..40], b"bext") && std.slice.eq(made[44..59], b"Tape 12, side A") && made[59] == 0
+    // The places that EBU Tech 3285 gives: the date after 320 bytes, the time in samples after 338, version 1 after 346, the history after 602.
+    assert std.slice.eq(made[44 + 320..44 + 338], b"1999-12-3123:59:58") && std.bytes.load_u64_le(made, 44 + 338) == 8_589_934_592 && std.bytes.load_u16_le(made, 44 + 346) == 1
+    assert std.slice.eq(made[44 + 602..44 + 612], b"A=ANALOGUE")
+    let size = std.bytes.load_u32_le(made, 40).to_u64()
+    assert std.slice.eq(made[44 + size + size % 2..44 + size + size % 2 + 12], wav[36..48])
+    assert std.bytes.load_u32_le(made, 4).to_u64() == made.len() - 8
+    // Through a FLAC file it is the same.
+    let flac = fx_flac()
+    assert fx_same(tags_of(tagged(flac, t).whole(flac)), t)
+    // Other files get no such chunk, and no history.
+    let other = fx_tags()
+    other.add("DESCRIPTION", "Not from a broadcaster")
+    other.add_history("A=PCM")
+    assert other.get("CODING_HISTORY") is .None && std.slice.eq(tagged(wav, other).whole(wav)[36..40], b"data")
+}
+
+test "a bext chunk that another program changed counts more than the copy of it in ID3" {
+    let t = fx_broadcast()
+    let long = std.text.repeat("ü", 200)
+    t.set("DESCRIPTION", long)
+    let wav = fx_wave()
+    let made = tagged(wav, t).whole(wav)
+    // It has room for 128 of the letters, which take two bytes each, but all are in ID3.
+    assert tags_of(made).get("DESCRIPTION") == .Some(long)
+    made[44 + 256] = 66
+    assert tags_of(made).get("ORIGINATOR") == .Some("Badio Ärchive")
+    // Half a letter at the end of its place, or an older code: something readable comes out.
+    made[44 + 257] = 0xe4
+    assert tags_of(made).get("ORIGINATOR") is .Some(text) && text.starts_with("Bädio")
+}
+
+test "a later piece begins later, and what was done is added to the history" {
+    let t = fx_broadcast()
+    t.start_later(44_100)
+    t.add_history("A=PCM,F=44100,W=24,M=stereo,T=moroi")
+    assert t.get("TIME_REFERENCE") == .Some("8589978692")
+    assert t.get("CODING_HISTORY") is .Some(h) && h.ends_with("T=Prism\r\nA=PCM,F=44100,W=24,M=stereo,T=moroi")
+    t.set("TIME_REFERENCE", "18446744073709551615")
+    t.start_later(1)
+    assert t.get("TIME_REFERENCE") == .Some("18446744073709551615")
+}
+
+test "the time at which a recording begins is counted at the rate of the file" {
+    let t = fx_broadcast()
+    // An hour and a third of a second at 96 kHz, and the same at 48 kHz and 44.1 kHz.
+    t.set("TIME_REFERENCE", "345632000")
+    let half = t.clone()
+    half.count_at(96_000, 48_000)
+    assert half.get("TIME_REFERENCE") == .Some("172816000")
+    t.count_at(96_000, 44_100)
+    assert t.get("TIME_REFERENCE") == .Some("158774700")
+    // What has no room is left out, and no rate is no reason to trap.
+    t.set("TIME_REFERENCE", "18446744073709551615")
+    t.count_at(0, 1)
+    assert t.get("TIME_REFERENCE") is .Some(_)
+    t.count_at(1, 48_000)
+    assert t.get("TIME_REFERENCE") is .None
+}
+
 test "broken tags do no harm" {
     let t = fx_tags()
     let (flac, wav, mp3) = (fx_flac(), fx_wave(), fx_mp3())
-    let seeds = [tagged(flac, t).whole(flac), tagged(wav, t).whole(wav), tagged(mp3, t).whole(mp3), fx_mp4()]
+    let seeds = [tagged(flac, t).whole(flac), tagged(wav, t).whole(wav), tagged(mp3, t).whole(mp3), fx_mp4(), tagged(wav, fx_broadcast()).whole(wav)]
     for seed in seeds { for i in 0..std.num.min(seed.len(), 900) { let _ = tags_of(seed[0..i]) } }
     verify.property(seed: 8, trials: 1500) { mut r =>
-        let data = seeds[r.uint_span(0, 3)].clone()
+        let data = seeds[r.uint_span(0, 4)].clone()
         for _ in 0..r.uint_span(1, 20) { data[r.uint_span(0, std.num.min(data.len(), 700) - 1)] = if r.uint_span(0, 1) == 0 { 0xff } else { r.uint_span(0, 255).to_u8() } }
         let read = tags_of(data)
         // Whatever comes out can be written, and comes back.
         let again = tags_of(tagged(flac, read).whole(flac))
+        let sound = tags_of(tagged(wav, read).whole(wav))
+        for one in ["DESCRIPTION", "TIME_REFERENCE"] { if read.get(one) is .Some(_) && sound.get(one) is .None { return false } }
         read.texts.len() <= 1000 && again.texts.len() == read.texts.len()
     }
 }
