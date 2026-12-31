@@ -2,10 +2,10 @@
 namespace moroi_cli
 
 /// Stands in the notes next to a result.
-pub const VERSION: str = "0.16.0"
+pub const VERSION: str = "0.17.0"
 
 @derive(cli.Command)
-@cli.Command(name: "moroi", version: "0.16.0")
+@cli.Command(name: "moroi", version: "0.17.0")
 pub enum Command {
     /// Report what is wrong with a recording
     Analyze {
