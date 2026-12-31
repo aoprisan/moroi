@@ -53,6 +53,11 @@ def ok(text):
     print("ok ", text, flush=True)
 
 
+def long(page, player):
+    """The seconds of a player, once it knows them. A function, because the page lets no script come as text."""
+    return page.wait_for_function("id => document.getElementById(id)?.duration", arg=player).json_value()
+
+
 def restores(page, data, fixtures):
     page.locator("summary").click()
     # MP3 needs ffmpeg, which this server may not use.
@@ -165,7 +170,7 @@ def tries_again(page, data, job):
     expect(page.locator("#summary")).to_contain_text("turned it up by")
     expect(page.locator("#summary")).to_contain_text("made it 2.00% slower")
     expect(page.locator("#respeeded")).to_be_visible()
-    lengths = [page.wait_for_function(f"document.getElementById('audio-{name}').duration").json_value() for name in ("input", "output", "removed")]
+    lengths = [long(page, f"audio-{name}") for name in ("input", "output", "removed")]
     assert max(lengths) - min(lengths) < 0.001 and abs(lengths[0] - 20 / 0.98) < 0.01, lengths
     # The players compare at one level, and the download is louder.
     expect(page.locator("#louder")).to_contain_text("dB louder")
@@ -304,7 +309,7 @@ def tries_a_part(page, data, fixtures):
     page.select_option("#part", "auto")
     page.get_by_role("button", name="Restore", exact=True).click()
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
-    length = lambda: page.wait_for_function("document.getElementById('audio-output').duration").json_value()
+    length = lambda: long(page, "audio-output")
     assert abs(length() - 30) < 0.01
     # The marker is where it is quietest to begin with. A click on the outline moves it, and so do the arrow keys.
     outline = page.locator("figure svg").bounding_box()
