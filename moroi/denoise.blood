@@ -69,7 +69,7 @@ pub fn noise_profile(quiet: [f32], rate: SampleRate) -> Option<NoiseProfile> {
 pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     let n = denoise_size(rate)
     if x.len() < n { return .None }
-    let floor = quiet_bins(x, n)
+    let floor = quiet_bins(x, 1, 0, n)
     if floor.len() == 0 { return .None }
     let power: Vec<f64> = Vec.with_capacity(n / 2 + 1)
     for b in 0..n / 2 { power.push(near_median(floor, b, std.num.min(b / 4, NOISE_SPREAD), 0)) }
@@ -84,6 +84,13 @@ pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
 
 /// Turns the noise in `noise` down by up to `most` dB.
 pub fn denoise(x: [f32], noise: NoiseProfile, most: Reduction) -> Vec<f32> {
+    let y = x.to_vec()
+    denoise_here(mut y, noise, most)
+    y
+}
+
+/// `denoise` that puts the result where the channel was.
+priv fn denoise_here(mut x: [f32], noise: NoiseProfile, most: Reduction) {
     let n = noise.size
     let hop = n / 4
     let bins = n / 2 + 1
@@ -91,9 +98,8 @@ pub fn denoise(x: [f32], noise: NoiseProfile, most: Reduction) -> Vec<f32> {
     let floor = std.f64.pow(10.0, -db / 20.0)
     let win = audio.hann_window(n)
     // The first frame starts `n` before the signal and the last ends after it, so that every
-    // sample is covered by four frames.
-    let total = x.len() + 2 * n
-    let sum: Vec<f32> = Vec.filled(total + n, 0.0)
+    // sample is covered by four frames. `sum[i]` adds up what the frames give for sample `at + i - n`.
+    let sum: Vec<f32> = Vec.filled(n, 0.0)
     let re: Vec<f32> = Vec.filled(n, 0.0)
     let im: Vec<f32> = Vec.filled(n, 0.0)
     let last: Vec<f64> = Vec.filled(bins, 0.0)
@@ -126,10 +132,16 @@ pub fn denoise(x: [f32], noise: NoiseProfile, most: Reduction) -> Vec<f32> {
         }
         audio.ifft_radix2_inplace(mut re, mut im, n)
         // Squared Hann windows a quarter apart add up to 1.5.
-        for i in 0..n { sum[at + i] = sum[at + i] + re[i] * win[i] / 1.5 }
+        for i in 0..n { sum[i] = sum[i] + re[i] * win[i] / 1.5 }
+        // No later frame reaches the first quarter, and none reads these samples again.
+        for i in 0..hop {
+            let k = at + i
+            if k >= n && k - n < x.len() { x[k - n] = sum[i] }
+        }
+        std.slice.copy_within(mut sum, 0, hop, n - hop)
+        for i in n - hop..n { sum[i] = 0.0 }
         at += hop
     }
-    sum.slice(n, n + x.len())
 }
 
 priv fn bin_power(re: [f32], im: [f32], b: u64) -> f64 {

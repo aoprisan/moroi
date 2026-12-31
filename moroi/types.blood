@@ -70,6 +70,9 @@ priv fn take_side(x: [f32], side: u64) -> Vec<f32> {
     out
 }
 
+/// How many samples the channel has that is every `step`-th sample of `x`, from `first` on.
+priv fn side_len(x: [f32], step: u64, first: u64) -> u64 { (x.len() + step - 1 - std.num.min(first, x.len() + step - 1)) / step }
+
 /// The `k`-th smallest element, by quickselect. Reorders `v`; `k` must be in range.
 priv fn select_kth(mut v: [f64], k: u64) -> f64 {
     let lo: u64 = 0

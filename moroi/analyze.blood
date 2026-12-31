@@ -52,42 +52,106 @@ pub struct Analysis {
 }
 
 /// Grades an interleaved stereo buffer.
-pub fn analyze(buf: audio.Buffer) -> Analysis fails { Error } {
-    let rate = check_samples(buf.samples, buf.sample_rate)?
-    if buf.samples.len() % 2 != 0 { fail .OddLength }
-    let l = take_side(buf.samples, 0)
-    let r = take_side(buf.samples, 1)
-    let left = detect_clicks(l, rate, CRACKLE_SIGMAS)
-    let right = detect_clicks(r, rate, CRACKLE_SIGMAS)
-    let noise = (db_power(noise_floor_db(l, rate)) + db_power(noise_floor_db(r, rate))) / 2.0
-    let hum = louder_hum(detect_hum(l, rate), detect_hum(r, rate))
-    let (dc_l, rms_l) = level_of(l)
-    let (dc_r, rms_r) = level_of(r)
-    let report = Report {
-        noise_floor_db: power_db(noise)
-        dc_offset: if dc_l.abs() >= dc_r.abs() { dc_l } else { dc_r }
-        clipped_samples: count_clipped(buf.samples)
-        channel_balance_db: power_db(rms_l) - power_db(rms_r)
-        hiss_db: louder_hiss(find_hiss(l, rate), find_hiss(r, rate))
-        ..grade(merge_clicks(left, right), hum, audio.measure_lufs(buf.samples, rate), l.len(), rate)
-    }
-    Analysis { report, left: move left, right: move right }
-}
+pub fn analyze(buf: audio.Buffer) -> Analysis fails { Error } { analyze_samples(buf.samples, true, buf.sample_rate)? }
 
 /// Grades a mono signal.
-pub fn analyze_mono(x: [f32], sample_rate: u32) -> Analysis fails { Error } {
+pub fn analyze_mono(x: [f32], sample_rate: u32) -> Analysis fails { Error } { analyze_samples(x, false, sample_rate)? }
+
+/// Grades a recording: one sample per frame, or interleaved pairs if `stereo`. No copy of it is made.
+pub fn analyze_samples(x: [f32], stereo: bool, sample_rate: u32) -> Analysis fails { Error } {
+    let work = Grading.plan(x, stereo, sample_rate)?
+    let parts: Vec<Graded> = Vec.with_capacity(work.jobs())
+    for i in 0..work.jobs() { parts.push(work.job(x, i)) }
+    work.report(parts)
+}
+
+/// The grading of a recording as jobs that don't depend on each other, so that a program with several processors can
+/// run them side by side. `analyze_samples` runs them in turn.
+@derive(Copy, Eq, Show)
+pub struct Grading {
+    priv rate: SampleRate
+    priv sides: u64
+    priv frames: u64
+    /// Stretches that each channel is searched in.
+    priv parts: u64
+}
+
+/// What one job of a `Grading` found.
+pub struct Graded {
+    priv clicks: Vec<Click> = []
+    priv hum: Option<Hum> = .None
+    priv hiss: Option<Hiss> = .None
+    /// The noise floor in dB, the mean and the mean square, or the loudness and the true peak: whichever the job measures.
+    priv values: [f64; 2] = [0.0, 0.0]
+    priv clipped: u64 = 0
+}
+
+/// One job each for the noise, the hum, the hiss and the level of a channel.
+priv const GRADING_REST: u64 = 4
+
+/// Checks the recording that `x` holds and plans its grading. Every job must then get the same `x`.
+pub fn Grading.plan(x: [f32], stereo: bool, sample_rate: u32) -> Grading fails { Error } {
     let rate = check_samples(x, sample_rate)?
-    let left = detect_clicks(x, rate, CRACKLE_SIGMAS)
-    // BS.1770 sums channel energies, so a silent right side makes this a one-channel programme.
-    let (dc, _) = level_of(x)
-    let report = Report {
-        noise_floor_db: noise_floor_db(x, rate)
-        dc_offset: dc
-        clipped_samples: count_clipped(x)
-        hiss_db: louder_hiss(find_hiss(x, rate), .None)
-        ..grade(left, detect_hum(x, rate), audio.measure_lufs(with_silence(x), rate), x.len(), rate)
+    if stereo && x.len() % 2 != 0 { fail .OddLength }
+    let sides: u64 = if stereo { 2 } else { 1 }
+    Grading { rate, sides, frames: x.len() / sides, parts: search_parts(x.len() / sides, rate) }
+}
+
+/// How many jobs there are.
+pub fn Grading.jobs(g: Grading) -> u64 { g.sides * (g.parts + GRADING_REST) + 1 }
+
+/// Runs job `i`, which is less than `jobs()`.
+pub fn Grading.job(g: Grading, x: [f32], i: u64) -> Graded {
+    let searches = g.sides * g.parts
+    if i < searches {
+        let k: f64 = CRACKLE_SIGMAS
+        let found = search_part(x, g.sides, i / g.parts, g.rate, i % g.parts, [k])
+        return Graded { clicks: found[0].clone() }
     }
-    Analysis { report, left: move left, right: [] }
+    let side = (i - searches) / GRADING_REST
+    if side >= g.sides {
+        // BS.1770 sums channel energies, so a silent right side makes a mono signal a one-channel programme.
+        let loud = if g.sides == 2 { audio.measure_lufs(x, g.rate) } else { audio.measure_lufs(with_silence(x), g.rate) }
+        return Graded { values: [loud.integrated_lufs.to_f64(), loud.true_peak_dbtp.to_f64()], clipped: count_clipped(x) }
+    }
+    match (i - searches) % GRADING_REST {
+        0 => Graded { values: [noise_floor_of(x, g.sides, side, g.rate), 0.0] }
+        1 => Graded { hum: hum_of(x, g.sides, side, g.rate) }
+        2 => Graded { hiss: hiss_of(x, g.sides, side, g.rate) }
+        _ => {
+            let (mean, square) = level_side(x, g.sides, side)
+            Graded { values: [mean, square] }
+        }
+    }
+}
+
+/// Puts together what the jobs found: `parts[i]` is from job `i`.
+pub fn Grading.report(g: Grading, move parts: Vec<Graded>) -> Analysis {
+    let found: Vec<Vec<Click>> = []
+    for side in 0..g.sides {
+        let all: Vec<Click> = []
+        for p in 0..g.parts { all.append_copy(parts[side * g.parts + p].clicks) }
+        found.push(move all)
+    }
+    let rest = g.sides * g.parts
+    let last = rest + g.sides * GRADING_REST
+    let right = rest + (g.sides - 1) * GRADING_REST
+    let (dc_l, rms_l) = (parts[rest + 3].values[0], parts[rest + 3].values[1])
+    let (dc_r, rms_r) = (parts[right + 3].values[0], parts[right + 3].values[1])
+    let hum = if g.sides == 2 { louder_hum(parts[rest + 1].hum.clone(), parts[right + 1].hum.clone()) } else { parts[rest + 1].hum.clone() }
+    let hiss = if g.sides == 2 { louder_hiss(parts[rest + 2].hiss, parts[right + 2].hiss) } else { louder_hiss(parts[rest + 2].hiss, .None) }
+    let clicks = if g.sides == 2 { merge_clicks(found[0], found[1]) } else { found[0].clone() }
+    let report = Report {
+        // The noise of two channels is the mean of their powers.
+        noise_floor_db: if g.sides == 2 { power_db((db_power(parts[rest].values[0]) + db_power(parts[right].values[0])) / 2.0) } else { parts[rest].values[0] }
+        dc_offset: if dc_l.abs() >= dc_r.abs() { dc_l } else { dc_r }
+        clipped_samples: parts[last].clipped
+        channel_balance_db: if g.sides == 2 { power_db(rms_l) - power_db(rms_r) } else { 0.0 }
+        hiss_db: hiss
+        ..grade(clicks, hum, parts[last].values[0], parts[last].values[1], g.frames, g.rate)
+    }
+    let right_clicks: Vec<Click> = if g.sides == 2 { found.pop() ?? [] } else { [] }
+    Analysis { report, left: found.pop() ?? [], right: move right_clicks }
 }
 
 priv fn louder_hiss(a: Option<Hiss>, b: Option<Hiss>) -> Option<f64> {
@@ -96,7 +160,7 @@ priv fn louder_hiss(a: Option<Hiss>, b: Option<Hiss>) -> Option<f64> {
 }
 
 /// The fields that do not depend on the channel layout.
-priv fn grade(clicks: [Click], hum: Option<Hum>, loud: audio.LufsStats, frames: u64, rate: SampleRate) -> Report {
+priv fn grade(clicks: [Click], hum: Option<Hum>, lufs: f64, true_peak_db: f64, frames: u64, rate: SampleRate) -> Report {
     let r: u32 = rate
     let k: f64 = CLICK_SIGMAS
     let strong: u64 = 0
@@ -117,8 +181,8 @@ priv fn grade(clicks: [Click], hum: Option<Hum>, loud: audio.LufsStats, frames: 
         noise_floor_db: SILENCE_DB
         hum_hz
         hum_level_db
-        lufs: loud.integrated_lufs.to_f64()
-        true_peak_db: loud.true_peak_dbtp.to_f64()
+        lufs
+        true_peak_db
         dc_offset: 0.0
         clipped_samples: 0
         channel_balance_db: 0.0
@@ -155,16 +219,20 @@ priv fn louder_hum(move a: Option<Hum>, move b: Option<Hum>) -> Option<Hum> {
 }
 
 /// Mean, and mean square about it.
-priv fn level_of(x: [f32]) -> (f64, f64) {
+priv fn level_of(x: [f32]) -> (f64, f64) { level_side(x, 1, 0) }
+
+/// `level_of` for the channel that is every `step`-th sample of `x`, from `first` on.
+priv fn level_side(x: [f32], step: u64, first: u64) -> (f64, f64) {
+    let n = side_len(x, step, first)
     let sum: f64 = 0.0
-    for v in x { sum += v.to_f64() }
-    let mean = sum / x.len().to_f64()
+    for i in 0..n { sum += x[i * step + first].to_f64() }
+    let mean = sum / n.to_f64()
     let acc: f64 = 0.0
-    for v in x {
-        let d = v.to_f64() - mean
+    for i in 0..n {
+        let d = x[i * step + first].to_f64() - mean
         acc += d * d
     }
-    (mean, acc / x.len().to_f64())
+    (mean, acc / n.to_f64())
 }
 
 priv fn db_power(db: f64) -> f64 { std.f64.pow(10.0, db / 10.0) }

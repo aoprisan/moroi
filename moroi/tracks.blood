@@ -51,6 +51,13 @@ pub fn find_tracks(buf: audio.Buffer, count: Option<TrackCount>) -> Vec<Piece> f
     pieces_of(buf.samples, 2, rate, count)
 }
 
+/// Like `find_tracks`, for a recording that is interleaved if `stereo` and one channel otherwise.
+pub fn find_tracks_in(x: [f32], stereo: bool, sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
+    let rate = check_samples(x, sample_rate)?
+    if stereo && x.len() % 2 != 0 { fail .OddLength }
+    pieces_of(x, if stereo { 2 } else { 1 }, rate, count)
+}
+
 /// Like `find_tracks`, for one channel.
 pub fn find_tracks_mono(x: [f32], sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
     let rate = check_samples(x, sample_rate)?

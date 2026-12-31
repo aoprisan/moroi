@@ -386,3 +386,209 @@ test "the side-by-side sums are the plain sums" {
         true
     }
 }
+
+test "one channel of an interleaved recording measures like a copy of it" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    let (l, r) = (ref_worn(5 * 44_100 + 321, 3), ref_worn(5 * 44_100 + 321, 4))
+    // Hum for the hum search, which reads the channel in pieces.
+    for i in 0..l.len() { l[i] = l[i] + 0.01 * std.f32.sin(std.f32.TAU * 50.0 * i.to_f32() / 44_100.0) }
+    let x = interleave(l, r)
+    let sides: Vec<Vec<f32>> = [move l, move r]
+    for c in 0..2u64 {
+        let side = sides[c]
+        assert noise_floor_of(x, 2, c, rate) == noise_floor_db(side, rate)
+        assert hum_of(x, 2, c, rate) == detect_hum(side, rate)
+        assert hiss_of(x, 2, c, rate) == find_hiss(side, rate)
+        assert level_side(x, 2, c) == level_of(side)
+        assert std.slice.eq(decimate(x, 2, c, rate), decimate(side, 1, 0, rate))
+    }
+    assert detect_hum(sides[0], rate) is .Some(_)
+}
+
+/// `repair_clicks` share by share, as `Chain` does it.
+priv fn ref_mended(x: [f32], rate: SampleRate, clicks: [Click]) -> (Vec<f32>, u64) {
+    let y = x.to_vec()
+    let shares = mend_shares(clicks, layout_of(x.len(), rate))
+    for (from, to) in shares {
+        put_mended(mend(x, rate, clicks[from..to]), mut y)
+    }
+    (move y, shares.len())
+}
+
+test "clicks repaired share by share are repaired as all at once" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    // Sparse clicks, which fall into many shares, and dense crackle, which is one.
+    for (seconds, k) in [(40u64, 8.0f64), (14, 3.5)] {
+        let x = ref_worn(seconds * 44_100 + 99, 9)
+        let clicks = detect_clicks(x, rate, Threshold.check(k) ?? { assert false; return })
+        let (y, shares) = ref_mended(x, rate, clicks)
+        let _ = dbg("${clicks.len()} clicks in $shares shares")
+        assert clicks.len() > 20 && std.slice.eq(y, repair_clicks(x, rate, clicks))
+    }
+}
+
+test "clicks at any distance are shared out without a change to the repair" {
+    let rate = SampleRate.check(8_000) ?? { assert false; return }
+    let hop = layout_of(0, rate).hop
+    verify.property(seed: 77, trials: 30) { mut t =>
+        let x = ref_worn(120 * hop * 12 + t.uint_span(0, 500), t.uint_span(1, 1000))
+        // Made-up clicks, many of them about as far apart as decides whether they share a model.
+        let clicks: Vec<Click> = []
+        let at = t.uint_span(0, 3 * hop)
+        while at + 40 < x.len() {
+            let len = t.uint_span(1, 30)
+            clicks.push(Click { start: at, len, strength: 9.0 })
+            at += len + (if t.pick(3) == 0 { t.uint_span(1, 40 * hop) } else { t.uint_span(3 * hop, 5 * hop) })
+        }
+        let (y, _) = ref_mended(x, rate, clicks)
+        std.slice.eq(y, repair_clicks(x, rate, clicks))
+    }
+}
+
+test "the filters that work in place give what the plain ones gave" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    let worn = ref_worn(200_000, 12)
+    for n in [1u64, 2, 700, 44_100 / 5 + 1, 3 * 65_536 + 17, 200_000] {
+        let x = worn[0..n].to_vec()
+        for i in 0..n { x[i] = x[i] + 0.05 + 0.02 * std.f32.sin(std.f32.TAU * 50.0 * i.to_f32() / 44_100.0) }
+        assert std.slice.eq(remove_rumble(x, rate, RUMBLE_HZ), ref_remove_rumble(x, rate, RUMBLE_HZ))
+        if estimate_noise(x, rate) is .Some(noise) {
+            assert std.slice.eq(denoise(x, noise, Reduction(12.0)), ref_denoise(x, noise, Reduction(12.0)))
+        }
+    }
+}
+
+/// `remove_rumble` as it was, with all of the channel in double precision.
+priv fn ref_remove_rumble(x: [f32], rate: SampleRate, corner: RumbleHz) -> Vec<f32> {
+    let flat = remove_dc(x)
+    if flat.len() < 2 { return flat }
+    let r: u32 = rate
+    let n = flat.len()
+    let ext = std.num.min(n - 1, r.to_u64() / 5)
+    let y: Vec<f64> = Vec.with_capacity(n + 2 * ext)
+    let first = 2.0 * flat[0].to_f64()
+    let last = 2.0 * flat[n - 1].to_f64()
+    for i in 0..ext { y.push(first - flat[ext - i].to_f64()) }
+    for v in flat { y.push(v.to_f64()) }
+    for i in 0..ext { y.push(last - flat[n - 2 - i].to_f64()) }
+    for _ in 0..2 {
+        let hp = audio.sfx.biquad_highpass(r.to_f64(), corner, std.f64.sqrt(0.5))
+        for v in mut y { v = hp.step(v) }
+        y.reverse()
+    }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in ext..ext + n { out.push(y[i].to_f32()) }
+    out
+}
+
+/// `denoise` as it was, with a sum as long as the channel.
+priv fn ref_denoise(x: [f32], noise: NoiseProfile, most: Reduction) -> Vec<f32> {
+    let n = noise.size
+    let hop = n / 4
+    let bins = n / 2 + 1
+    let db: f64 = most
+    let floor = std.f64.pow(10.0, -db / 20.0)
+    let win = audio.hann_window(n)
+    let total = x.len() + 2 * n
+    let sum: Vec<f32> = Vec.filled(total + n, 0.0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let last: Vec<f64> = Vec.filled(bins, 0.0)
+    let at: u64 = 0
+    while at < x.len() + n {
+        for i in 0..n {
+            let k = at + i
+            re[i] = if k >= n && k - n < x.len() { x[k - n] * win[i] } else { 0.0 }
+            im[i] = 0.0
+        }
+        audio.fft_radix2_inplace(mut re, mut im, n)
+        for b in 0..bins {
+            let p = bin_power(re, im, b)
+            let g = 1.0
+            if noise.power[b] > 0.0 {
+                let post = p / noise.power[b]
+                let prior = DECISION_WEIGHT * last[b] / noise.power[b] + (1.0 - DECISION_WEIGHT) * std.f64.max(post - 1.0, 0.0)
+                let first = prior / (1.0 + prior)
+                last[b] = first * first * p
+                let refined = first * first * post
+                g = std.f64.max(refined / (1.0 + refined), floor)
+            }
+            let gf = g.to_f32()
+            re[b] = re[b] * gf
+            im[b] = im[b] * gf
+            if b > 0 && b < n / 2 {
+                re[n - b] = re[n - b] * gf
+                im[n - b] = im[n - b] * gf
+            }
+        }
+        audio.ifft_radix2_inplace(mut re, mut im, n)
+        for i in 0..n { sum[at + i] = sum[at + i] + re[i] * win[i] / 1.5 }
+        at += hop
+    }
+    sum.slice(n, n + x.len())
+}
+
+test "hum removed in the place of the channel is the hum removed with all of it in double precision" {
+    let rate = SampleRate.check(44_100) ?? { assert false; return }
+    let worn = ref_worn(300_000, 21)
+    for n in [1u64, 2, 5_000, 88_200, 88_201, 300_000] {
+        let x = worn[0..n].to_vec()
+        for i in 0..n { x[i] = x[i] + 0.02 * std.f32.sin(std.f32.TAU * 50.07 * i.to_f32() / 44_100.0) + 0.01 * std.f32.sin(std.f32.TAU * 150.21 * i.to_f32() / 44_100.0) }
+        let hum = Hum { mains: HZ50, freq: 50.07, harmonics: [1, 3, 5, 400, 500], level_db: -40.0 }
+        assert std.slice.eq(dehum(x, rate, hum, NOTCH_Q), ref_dehum(x, rate, hum, NOTCH_Q))
+    }
+}
+
+test "any bits of a double survive in the place of a sample" {
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let bits = t.draw<u64>()
+        let v = std.f64.from_bits(bits)
+        let kept: Vec<f32> = [std.f32.from_bits((bits >> 32).to_u32())]
+        whole(kept[0], bits.to_u32()).to_bits() == bits && (v != v || whole(kept[0], bits.to_u32()) == v)
+    }
+}
+
+/// `dehum` as it was.
+priv fn ref_dehum(x: [f32], rate: SampleRate, hum: Hum, q: NotchQ) -> Vec<f32> {
+    let r: u32 = rate
+    let sr = r.to_f64()
+    let qf: f64 = q
+    let ext = 2 * r.to_u64()
+    let y: Vec<f64> = Vec.filled(ext, 0.0)
+    for v in x { y.push(v.to_f64()) }
+    for _ in 0..ext { y.push(0.0) }
+    let fit = std.num.min(x.len(), ext)
+    for h in hum.harmonics {
+        let f = hum.freq * h.to_f64()
+        ref_extend_sine(mut y, f / sr, ext, fit, 0, ext)
+        ref_extend_sine(mut y, f / sr, ext + x.len() - fit, fit, ext + x.len(), ext)
+    }
+    for h in hum.harmonics {
+        let f = hum.freq * h.to_f64()
+        if f >= 0.45 * sr { continue }
+        for _ in 0..2 {
+            let bp = audio.sfx.biquad_bandpass(sr, f, qf * h.to_f64())
+            for v in mut y { v = v - bp.step(v) }
+            y.reverse()
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity(x.len())
+    for i in ext..ext + x.len() { out.push(y[i].to_f32()) }
+    out
+}
+
+priv fn ref_extend_sine(mut y: Vec<f64>, turns: f64, at: u64, n: u64, to: u64, count: u64) {
+    let c: f64 = 0.0
+    let s: f64 = 0.0
+    for i in 0..n {
+        let w = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * (i.to_f64() + 0.5) / n.to_f64())
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * (at + i).to_f64()))
+        c += w * y[at + i] * cs
+        s += w * y[at + i] * sn
+    }
+    let scale = 4.0 / n.to_f64()
+    for i in to..to + count {
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * i.to_f64()))
+        y[i] = y[i] + scale * (c * cs + s * sn)
+    }
+}

@@ -16,71 +16,146 @@ pub const RUMBLE_HZ: RumbleHz = RumbleHz(20.0)
 /// Notches out every harmonic listed in `hum`. All notches are equally wide in hertz (1 Hz at
 /// 50 Hz with the default Q), so high harmonics take no more music with them than the fundamental.
 pub fn dehum(x: [f32], rate: SampleRate, hum: Hum, q: NotchQ) -> Vec<f32> {
+    let y = x.to_vec()
+    dehum_here(mut y, rate, hum, q)
+    y
+}
+
+/// `dehum` that puts the result where the channel was.
+///
+/// The notches run one after the other, forwards and backwards, and between them the channel has to stay in double
+/// precision, or their rounding would add up. That is twice the memory of the channel. Half of it is the channel's own:
+/// while the notches run, each sample's place holds the upper half of its double, and `low` holds the lower half.
+priv fn dehum_here(mut x: [f32], rate: SampleRate, hum: Hum, q: NotchQ) {
     let r: u32 = rate
     let sr = r.to_f64()
     let qf: f64 = q
+    let n = x.len()
     // A 1 Hz notch takes most of a second to settle. Continuing the hum past both ends lets it
     // settle before the recording starts.
     let ext = 2 * r.to_u64()
-    let y: Vec<f64> = Vec.filled(ext, 0.0)
-    for v in x { y.push(v.to_f64()) }
-    for _ in 0..ext { y.push(0.0) }
-    let fit = std.num.min(x.len(), ext)
+    let head: Vec<f64> = Vec.filled(ext, 0.0)
+    let tail: Vec<f64> = Vec.filled(ext, 0.0)
+    let fit = std.num.min(n, ext)
     for h in hum.harmonics {
         let f = hum.freq * h.to_f64()
-        extend_sine(mut y, f / sr, ext, fit, 0, ext)
-        extend_sine(mut y, f / sr, ext + x.len() - fit, fit, ext + x.len(), ext)
+        extend_sine(x, f / sr, 0, fit, ext, mut head, 0)
+        extend_sine(x, f / sr, n - fit, fit, ext, mut tail, ext + n)
+    }
+    let low: Vec<u32> = Vec.with_capacity(n)
+    for v in mut x {
+        let bits = v.to_f64().to_bits()
+        low.push(bits.to_u32())
+        v = std.f32.from_bits((bits >> 32).to_u32())
     }
     for h in hum.harmonics {
         let f = hum.freq * h.to_f64()
         if f >= 0.45 * sr { continue }
-        for _ in 0..2 {
-            let bp = audio.sfx.biquad_bandpass(sr, f, qf * h.to_f64())
-            for v in mut y { v = v - bp.step(v) }
-            y.reverse()
+        let ahead = audio.sfx.biquad_bandpass(sr, f, qf * h.to_f64())
+        for v in mut head { v = v - ahead.step(v) }
+        for i in 0..n {
+            let v = whole(x[i], low[i])
+            let bits = (v - ahead.step(v)).to_bits()
+            x[i] = std.f32.from_bits((bits >> 32).to_u32())
+            low[i] = bits.to_u32()
         }
+        for v in mut tail { v = v - ahead.step(v) }
+        let back = audio.sfx.biquad_bandpass(sr, f, qf * h.to_f64())
+        for past in 0..ext { tail[ext - 1 - past] = tail[ext - 1 - past] - back.step(tail[ext - 1 - past]) }
+        for past in 0..n {
+            let i = n - 1 - past
+            let v = whole(x[i], low[i])
+            let bits = (v - back.step(v)).to_bits()
+            x[i] = std.f32.from_bits((bits >> 32).to_u32())
+            low[i] = bits.to_u32()
+        }
+        for past in 0..ext { head[ext - 1 - past] = head[ext - 1 - past] - back.step(head[ext - 1 - past]) }
     }
-    middle(y, ext, x.len())
+    for i in 0..n { x[i] = whole(x[i], low[i]).to_f32() }
 }
 
-/// Measures the sine at `turns` cycles per sample in `y[at, at + n)` and adds its continuation to
-/// `y[to, to + count)`.
-priv fn extend_sine(mut y: Vec<f64>, turns: f64, at: u64, n: u64, to: u64, count: u64) {
+/// The double whose upper half is the bits of `upper` and whose lower half is `lower`.
+priv fn whole(upper: f32, lower: u32) -> f64 { std.f64.from_bits((upper.to_bits().to_u64() << 32) | lower.to_u64()) }
+
+/// Measures the sine at `turns` cycles per sample in the `n` samples of `x` from `at`, and adds its continuation to
+/// `out`. `x` starts `before` samples into the time that the sine is counted in, and `out` starts at `to`.
+priv fn extend_sine(x: [f32], turns: f64, at: u64, n: u64, before: u64, mut out: Vec<f64>, to: u64) {
     let c: f64 = 0.0
     let s: f64 = 0.0
     for i in 0..n {
         let w = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * (i.to_f64() + 0.5) / n.to_f64())
-        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * (at + i).to_f64()))
-        c += w * y[at + i] * cs
-        s += w * y[at + i] * sn
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * (before + at + i).to_f64()))
+        c += w * x[at + i].to_f64() * cs
+        s += w * x[at + i].to_f64() * sn
     }
     let scale = 4.0 / n.to_f64()
-    for i in to..to + count {
-        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * i.to_f64()))
-        y[i] = y[i] + scale * (c * cs + s * sn)
+    for j in 0..out.len() {
+        let (sn, cs) = std.f64.sin_cos(std.f64.TAU * std.f64.fract(turns * (to + j).to_f64()))
+        out[j] = out[j] + scale * (c * cs + s * sn)
     }
 }
 
 /// Removes the mean and everything well below `corner`: 24 dB per octave, and -6 dB at the corner.
 pub fn remove_rumble(x: [f32], rate: SampleRate, corner: RumbleHz) -> Vec<f32> {
-    let flat = remove_dc(x)
-    if flat.len() < 2 { return flat }
+    let y = x.to_vec()
+    remove_rumble_here(mut y, rate, corner)
+    y
+}
+
+/// The filter runs over this many samples at a time on its way back.
+priv const RUMBLE_PIECE: u64 = 65_536
+
+/// `remove_rumble` that puts the result where the channel was. The filter runs forwards over the channel and then
+/// backwards over what that gave. Nothing holds all of what the first pass gave: the way back takes it piece by piece,
+/// each worked out again from where the filter stood when it got there.
+priv fn remove_rumble_here(mut x: [f32], rate: SampleRate, corner: RumbleHz) {
+    let n = x.len()
+    if n == 0 { return }
+    let (mean, _) = level_of(x)
+    for v in mut x { v = (v.to_f64() - mean).to_f32() }
+    if n < 2 { return }
     let r: u32 = rate
-    let n = flat.len()
     // Point reflection about each end continues both level and slope while the filter settles.
     let ext = std.num.min(n - 1, r.to_u64() / 5)
-    let y: Vec<f64> = Vec.with_capacity(n + 2 * ext)
-    let first = 2.0 * flat[0].to_f64()
-    let last = 2.0 * flat[n - 1].to_f64()
-    for i in 0..ext { y.push(first - flat[ext - i].to_f64()) }
-    for v in flat { y.push(v.to_f64()) }
-    for i in 0..ext { y.push(last - flat[n - 2 - i].to_f64()) }
-    for _ in 0..2 {
-        let hp = audio.sfx.biquad_highpass(r.to_f64(), corner, std.f64.sqrt(0.5))
-        for v in mut y { v = hp.step(v) }
-        y.reverse()
+    let total = n + 2 * ext
+    // The reflections read these after the way back has gone over them.
+    let head: Vec<f64> = Vec.with_capacity(ext + 1)
+    for i in 0..=ext { head.push(x[i].to_f64()) }
+    let tail: Vec<f64> = Vec.with_capacity(ext + 1)
+    for i in 0..=ext { tail.push(x[n - 1 - i].to_f64()) }
+
+    let ahead = audio.sfx.biquad_highpass(r.to_f64(), corner, std.f64.sqrt(0.5))
+    let stood: Vec<(f64, f64)> = Vec.with_capacity(total / RUMBLE_PIECE + 1)
+    for i in 0..total {
+        if i % RUMBLE_PIECE == 0 { stood.push((ahead.z1, ahead.z2)) }
+        let _ = ahead.step(rumble_input(x, head, tail, ext, i))
     }
-    middle(y, ext, n)
+    let back = audio.sfx.biquad_highpass(r.to_f64(), corner, std.f64.sqrt(0.5))
+    let piece: Vec<f64> = Vec.with_capacity(RUMBLE_PIECE)
+    for behind in 0..stood.len() {
+        let at = stood.len() - 1 - behind
+        let from = at * RUMBLE_PIECE
+        let to = std.num.min(from + RUMBLE_PIECE, total)
+        let (z1, z2) = stood[at]
+        ahead.z1 = z1
+        ahead.z2 = z2
+        piece.clear()
+        for i in from..to { piece.push(ahead.step(rumble_input(x, head, tail, ext, i))) }
+        for past in 0..to - from {
+            let i = to - 1 - past
+            let v = back.step(piece[i - from])
+            if i >= ext && i < ext + n { x[i - ext] = v.to_f32() }
+        }
+    }
+}
+
+/// Sample `i` of the channel `x` with `ext` reflected samples before and after it. `head` holds its first samples and
+/// `tail` its last, backwards.
+priv fn rumble_input(x: [f32], head: [f64], tail: [f64], ext: u64, i: u64) -> f64 {
+    let n = x.len()
+    if i < ext { return 2.0 * head[0] - head[ext - i] }
+    if i >= ext + n { return 2.0 * tail[0] - tail[i - ext - n + 1] }
+    x[i - ext].to_f64()
 }
 
 /// Subtracts the mean.
@@ -89,11 +164,5 @@ pub fn remove_dc(x: [f32]) -> Vec<f32> {
     let (mean, _) = level_of(x)
     let out: Vec<f32> = Vec.with_capacity(x.len())
     for v in x { out.push((v.to_f64() - mean).to_f32()) }
-    out
-}
-
-priv fn middle(y: [f64], from: u64, n: u64) -> Vec<f32> {
-    let out: Vec<f32> = Vec.with_capacity(n)
-    for i in from..from + n { out.push(y[i].to_f32()) }
     out
 }
