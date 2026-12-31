@@ -58,16 +58,8 @@ def fake(folder, name, body):
 
 def running(text):
     """Programs whose command line holds `text`."""
-    found = []
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdigit():
-            try:
-                line = (entry / "cmdline").read_bytes()
-            except OSError:
-                continue
-            if text.encode() in line and int(entry.name) != os.getpid():
-                found.append(line)
-    return found
+    lines = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,args="], capture_output=True, text=True, errors="replace", check=True).stdout.splitlines()
+    return [line for line in lines if text in line and int(line.split()[0]) != os.getpid()]
 
 
 def reads_other_kinds(folder, source):
@@ -164,7 +156,7 @@ def stops_a_hanging_one(folder):
     got = moroi("analyze", folder / "a.opus", path=fake(folder, "hanging", "exec sleep 86399"))
     assert got.returncode == 1 and "took too long" in got.stderr and 55 < time.time() - began < 75, got
     time.sleep(0.3)
-    assert not running("sleep\x0086399")
+    assert not running("sleep 86399")
 
 
 def call(method, address, body=None, kind="application/json"):
