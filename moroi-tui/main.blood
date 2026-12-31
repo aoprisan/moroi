@@ -15,8 +15,6 @@ priv struct Options {
 priv struct Work {
     @cli.Command(positional: true)
     data: str,
-    @cli.Command(positional: true)
-    id: str,
     @cli.Command(help: "Most bytes of PCM", default: "2147483648")
     max_pcm: u64,
     @cli.Command(help: "Let ffmpeg read files of other kinds, and write MP3")
@@ -43,8 +41,9 @@ priv fn session(dir: str, recording: str) -> i32 needs { std.sys.Fs, std.sys.Env
     let s = State.new(recording)
     send_all(mut s, asks)
     let around = look_around()
+    let env = moroi_jobs.worker_env()
     scope {
-        let worker = fork { moroi_jobs.work_through(limits, DAY_NS, true) }
+        let worker = fork { moroi_jobs.work_through(limits, DAY_NS, env, true) }
         let desk = fork { run_desk(limits, around, asks, inbox, waker) }
         let status = tui.run(
             mut rt, mut s, config, wake, inbox,
@@ -97,7 +96,7 @@ pub fn main() -> u8 {
             // A file could be called `work`, but only the program itself says more after it.
             if args.len() > 2 && args[0] == "work" {
                 let w = cli.parse<Work>(args[1..args.len()].to_vec())?
-                moroi_jobs.work(w.data, w.id, w.max_pcm, if w.ffmpeg { .Ffmpeg } else { .Nobody })?
+                moroi_jobs.work(w.data, moroi_jobs.asked_job()?, w.max_pcm, if w.ffmpeg { .Ffmpeg } else { .Nobody })?
                 0
             } else { open(cli.parse<Options>(args)?) }
         } catch {

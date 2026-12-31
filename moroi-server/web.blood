@@ -84,7 +84,7 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
             // Asking for JSON makes browsers check with the server before another site may post.
             let kind = req.header("content-type") ?? ""
             if !std.text.ascii_lower_str(kind).starts_with("application/json") { fail moroi_jobs.refuse(415, "content_type", "send the order as application/json") }
-            let order = std.json.decode_bytes<moroi_jobs.Order>(req.body_bytes()) catch { _ => fail moroi_jobs.refuse(400, "bad_order", "the order is not valid JSON or lacks a field") }
+            let order = std.json.decode_bytes<moroi_jobs.Order>(req.body_bytes()) catch { e => fail bad_order(e) }
             http.Response.json(201, moroi_jobs.status(l.dir, moroi_jobs.create(l, order)?)?)
         }
         INPUT => http.Response.json(200, Received { received: moroi_jobs.append(l, id, offset_of(req)?, req.body_bytes())? })
@@ -138,6 +138,13 @@ priv fn answer(l: moroi_jobs.Limits, req: http.Request) -> http.Response needs {
         }
         _ => http.Response.status(404)
     }
+}
+
+/// Says which field it is, so that a script's author finds it.
+priv fn bad_order(e: std.json.Bad) -> moroi_jobs.Refused {
+    let .Some(name) = e.field else { return moroi_jobs.refuse(400, "bad_order", "the order is not valid JSON") }
+    let shown = name[0..std.text.floor_char_boundary(name, std.num.min(name.len(), 60))].clone()
+    moroi_jobs.refuse(400, "bad_order", "the order's field \"$shown\" is missing, unknown or of the wrong kind")
 }
 
 priv fn audio_type(format: str) -> str { if format == "wav" { "audio/wav" } else if format == "mp3" { "audio/mpeg" } else { "audio/flac" } }

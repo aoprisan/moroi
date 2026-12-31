@@ -2,7 +2,8 @@
 /// and the worker, a separate process, needs no other channel to report on.
 ///
 /// `DATA/ID/` holds `job.json` (what was asked), `state.json` (how far it is), `input`, and later
-/// `output`, `removed`, `track-1` and so on, `report.json`, and `notes.json` with the settings for `moroi restore --like`. `pid` exists while a worker process is on it.
+/// `output`, `removed`, `track-1` and so on, `report.json`, and `notes.json` with the settings for `moroi restore --like`. While a worker process is on it, that process holds
+/// the lock `worker`, and `pid` has its number. `tries` counts the times that a crash interrupted it.
 namespace moroi_jobs
 
 pub struct Limits {
@@ -21,7 +22,9 @@ pub struct Limits {
 }
 
 /// What the client asks for.
+/// Unknown fields are refused: a setting that is misspelt would otherwise be left out without a word.
 @derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct Order {
     /// The file's name, only used to name the result.
     pub name: str
@@ -86,6 +89,12 @@ pub fn storage_fault(e: std.sys.IoError) -> Refused {
 pub fn report(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
     if !(e.kind is .NotFound) { std.sys.Stdio.eprintln("moroi: $what: ${e.kind.message()}") }
 }
+
+/// Bytes of JSON in an order. Only its texts can be long, and none has a reason to.
+priv const LONGEST_ORDER: u64 = 4_000
+
+/// A job that was interrupted by this many crashes is given up. If it caused them, it would do so after every restart.
+priv const MOST_TRIES: u64 = 3
 
 pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 1_000_000).to_u64() }
 
@@ -163,6 +172,7 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     let _ = settings_for(o)?
     if o.format == "mp3" && !l.ffmpeg { fail refuse(422, "format", "this server doesn't write MP3, only FLAC and WAV") }
     if o.name.len() > 255 { fail refuse(422, "name", "the file name is too long") }
+    if std.json.encode(o).len() > LONGEST_ORDER { fail refuse(422, "too_long", "a setting is too long") }
     if o.size == 0 { fail refuse(422, "empty", "the file is empty") }
     if o.size > l.max_upload {
         fail refuse(413, "too_large", "the file is larger than ${l.max_upload / 1_000_000} MB, the most it can be")
@@ -171,6 +181,8 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     if ids.len() >= l.max_jobs { fail refuse(503, "busy", "there are too many jobs; try again later") }
     let used: u64 = 0
     for id in ids {
+        // Nothing more comes of a job that failed.
+        if read_state(l.dir, id) is .Some(s) && s.phase is .Failed { used += size_in_all(l.dir, id); continue }
         if read_order(l.dir, id) is .Some(other) { used += std.num.max(room_for(other) * std.num.min(other.size, l.max_upload), size_in_all(l.dir, id)) }
     }
     if used + room_for(o) * o.size > l.max_stored { fail refuse(503, "full", "there is no room for more recordings; try again later") }
@@ -181,7 +193,7 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
         std.sys.Fs.write(path_of(l.dir, id, "input"), [])?
         std.sys.Fs.write(path_of(l.dir, id, "job.json"), std.bytes.of_str(std.json.encode(o)))?
         write_state(l.dir, id, State { phase: .Uploading, note: "Uploading", percent: 0, since_ms: now_ms() })?
-    } catch { e => fail storage_fault(e) }
+    } catch { e => fail undo(l, id, e) }
     id
 }
 
@@ -213,7 +225,7 @@ pub fn adopt(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sys.
     let id = create(l, o)?
     try {
         std.sys.Fs.rename(path, path_of(l.dir, id, "input"))?
-        write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+        enqueue(l.dir, id)?
     } catch { e => fail undo(l, id, e) }
     id
 }
@@ -223,7 +235,7 @@ pub fn copy_in(l: Limits, o: Order, path: str) -> str needs { std.sys.Fs, std.sy
     let id = create(l, o)?
     try {
         let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(path)?, path_of(l.dir, id, "input"))?
-        write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+        enqueue(l.dir, id)?
     } catch { e => fail undo(l, id, e) }
     id
 }
@@ -240,7 +252,7 @@ pub fn again(l: Limits, id: str, o: Order) -> str needs { std.sys.Fs, std.sys.Cl
         std.sys.Fs.remove(to)?
         // Nothing writes to a recording once it has arrived, so both can share it. Not every disk can do that.
         std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to)) catch { _ => { let _ = std.sys.Fs.copy_file(from, to)? } }
-        write_state(l.dir, new, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+        enqueue(l.dir, new)?
     } catch { e => fail undo(l, new, e) }
     new
 }
@@ -263,9 +275,28 @@ pub fn append(l: Limits, id: str, offset: u64, part: [u8]) -> u64 needs { std.sy
     write_part(path_of(l.dir, id, "input"), have, part) catch { e => fail storage_fault(e) }
     let now = have + part.len()
     if now == order.size {
-        write_state(l.dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() }) catch { e => fail storage_fault(e) }
+        enqueue(l.dir, id) catch { e => {
+            // Otherwise all of it would be there, with nothing left to send that could put it in the queue.
+            cut_back(path_of(l.dir, id, "input"), have) catch { more => fail storage_fault(more) }
+            fail storage_fault(e)
+        } }
     }
     now
+}
+
+/// Puts a job whose recording is there in the queue. The recording has to be on the disk itself first: after a power cut the job
+/// would otherwise wait with a part of it, and the rest would come out as silence or an error.
+priv fn enqueue(dir: str, id: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path_of(dir, id, "input"), .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+    write_state(dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: now_ms() })?
+}
+
+priv fn cut_back(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, len)?
 }
 
 priv fn write_part(path: str, offset: u64, part: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -286,10 +317,36 @@ pub fn remove(dir: str, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
     std.sys.Fs.remove_tree("$dir/$id") catch { e => fail storage_fault(e) }
 }
 
-pub fn stop_worker(dir: str, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+/// Asks the worker that is on a job to end. Without one nothing happens.
+pub fn stop_worker(dir: str, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } { signal_worker(dir, id, 15) }
+
+priv fn signal_worker(dir: str, id: str, signal: i32) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    // A worker that was killed leaves its number behind, which may belong to any other program by now.
+    if !has_worker(dir, id) { return }
     let text = std.sys.Fs.read_text(path_of(dir, id, "pid")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
     let pid = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => return }
-    if pid > 1 { std.sys.Process.kill(pid, 15) catch { e => std.sys.Stdio.eprintln("moroi: stopping process $pid: $e") } }
+    if pid > 1 { std.sys.Process.kill(pid, signal) catch { e => std.sys.Stdio.eprintln("moroi: stopping process $pid: $e") } }
+}
+
+/// Whether a worker process is on the job. Its lock goes when it ends, however that happens.
+pub fn has_worker(dir: str, id: str) -> bool needs { std.sys.Fs } {
+    let lock = std.sys.Fs.try_lock_path(path_of(dir, id, "worker")) catch { std.sys.IoError { .. } => return false }
+    match move lock {
+        .Some(free) => {
+            std.sys.Fs.Lock.release(move free)
+            false
+        }
+        .None => true
+    }
+}
+
+/// Ends a worker that outlived the program which started it, and waits for that.
+priv fn end_leftover(dir: str, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    for i in 0..60u64 {
+        if !has_worker(dir, id) { return }
+        if i == 0 { signal_worker(dir, id, 15) } else if i == 30 { signal_worker(dir, id, 9) }
+        std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled { .. } => return }
+    }
 }
 
 /// What a client sees of a job.
@@ -326,7 +383,7 @@ pub fn status(dir: str, id: str) -> Status needs { std.sys.Fs, std.sys.Clock } f
     let busy_s = if state.phase is .Working && now > state.since_ms { (now - state.since_ms) / 1000 } else { 0 }
     let output_size = if state.phase is .Done { size_of(dir, id, "output") } else { 0 }
     let removed = state.phase is .Done && size_of(dir, id, "removed") > 0
-    Status { id: id.clone(), name: order.name.clone(), size: order.size, received: size_of(dir, id, "input"), phase: state.phase, note: state.note.clone(), percent: state.percent, ahead, output_size, removed, busy_s }
+    Status { id: id.clone(), name: order.name.clone(), size: order.size, received: if state.phase is .Uploading { size_of(dir, id, "input") } else { order.size }, phase: state.phase, note: state.note.clone(), percent: state.percent, ahead, output_size, removed, busy_s }
 }
 
 /// First come, first served; the id only settles ties.
@@ -347,15 +404,46 @@ pub fn next_queued(dir: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-/// Puts jobs back in the queue that were being worked on when the server stopped.
-pub fn requeue_interrupted(dir: str) needs { std.sys.Stdio, std.sys.Fs } {
+/// Puts jobs back in the queue that were being worked on when the program was killed or crashed. One that was interrupted
+/// so again and again is given up.
+pub fn requeue_interrupted(dir: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let ids = list(dir) catch { Refused { .. } => return }
     for id in ids {
-        if read_state(dir, id) is .Some(s) && s.phase is .Working {
-            std.sys.Fs.remove(path_of(dir, id, "pid")) catch { e => report("removing a process id", e) }
-            write_state(dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms: s.since_ms }) catch { e => report("saving the state of a job", e) }
+        let .Some(s) = read_state(dir, id) else { continue }
+        if !(s.phase is .Working || s.phase is .Queued) { continue }
+        end_leftover(dir, id)
+        // It may have come to an end by itself just now.
+        if !(read_state(dir, id) is .Some(now) && now.phase is .Working) { continue }
+        std.sys.Fs.remove(path_of(dir, id, "pid")) catch { e => report("removing a process id", e) }
+        let tries = tries_of(dir, id) + 1
+        if tries >= MOST_TRIES {
+            give_up(dir, id, "The restoration was interrupted $tries times and is not tried again. The recording may need more memory than there is.") catch { e => report("saving the state of a job", e) }
+            continue
         }
+        std.sys.Fs.write(path_of(dir, id, "tries"), std.bytes.of_str("$tries")) catch { e => report("counting the tries of a job", e) }
+        put_back(dir, id, s.since_ms)
     }
+}
+
+priv fn tries_of(dir: str, id: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path_of(dir, id, "tries")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    std.num.parse_u64(text) ?? 0
+}
+
+/// Back into the queue, at the place it had.
+priv fn put_back(dir: str, id: str, since_ms: u64) needs { std.sys.Stdio, std.sys.Fs } {
+    write_state(dir, id, State { phase: .Queued, note: "Waiting in the queue", percent: 0, since_ms }) catch { e => report("saving the state of a job", e) }
+}
+
+/// Marks a job as failed, for the reason `note`. What there is of its results goes, and so does its recording, which nothing
+/// can be done with any more. That comes first: a full disk may be why it failed, and then `note` needs the room.
+pub fn give_up(dir: str, id: str, note: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$dir/$id")? {
+        // The lock must stay while a worker may hold it.
+        if e.name == "job.json" || e.name == "state.json" || e.name == ".worker.lock" || !(e.kind is .File) { continue }
+        std.sys.Fs.remove(path_of(dir, id, e.name)) catch { std.sys.IoError { .. } => continue }
+    }
+    write_state(dir, id, State { phase: .Failed, note: note.clone(), percent: 0, since_ms: now_ms() })?
 }
 
 /// Deletes finished jobs past their time and uploads that stalled, and returns how many went.
