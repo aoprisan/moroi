@@ -83,7 +83,7 @@ test "a disk that fills up during the work fails the job with a reason, and gets
 }
 
 test "while a full disk takes no word about a dead worker, the queue waits, and then goes on" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live, DyingWorker, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.SimClock, std.sys.Random.Fixed, DyingWorker, std.sys.Stdio.Null, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all(FX_DIR)?
         let l = fx_limits()
         let id = create(l, fx_order(1))?
@@ -172,7 +172,7 @@ test "a job that crashes interrupt goes on twice, and is then given up" {
 }
 
 test "a job that is stopped with the program goes back into the queue, and that is no try" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, std.sys.Random.Live, DyingWorker, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.SimClock, std.sys.Random.Fixed, DyingWorker, std.sys.Stdio.Null, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all(FX_DIR)?
         let l = fx_limits()
         let id = create(l, fx_order(1))?
