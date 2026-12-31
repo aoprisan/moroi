@@ -82,7 +82,7 @@ What was done:
 - **Sums side by side.** The autocorrelation and the predictions of the search add four products at a time, in the order they were added before.
 - **The first search is shared** between the first grade and the repair where the repair starts on the very same samples, which is not so after rebuilt peaks or an undone curve. One run each showed no clear gain: the 22-minute side took 109 s with and without it, and 2 minutes of it 10.1 s against 10.4 s. Why a search with two thresholds costs nearly what two searches cost was not looked into. The grade after the repair can't share: it looks at other samples.
 - **Copies of whole recordings are gone** from grading and from a plain restoration, which now works where the recording is. Rumble, hum and hiss are removed in place and in blocks.
-- **The server takes 800 MB by default**, up from 500. A worker job on the 760 MB side took 107 s and 2.9 GB for WAV, and 111 s and 3.2 GB for FLAC. Before, a job on 500 MB took 313 s and 4.6 GB, so the new limit asks for less memory than the old one did.
+- **The server takes 800 MB by default**, up from 500. A worker job on the 760 MB side took 107 s and 2.9 GB for WAV, and 111 s and 3.2 GB for FLAC. Before, a job on 500 MB took 313 s and 4.6 GB, so for sound of 24 bits the new limit asks for less memory than the old one did. 799 MB of 16-bit sound takes more, since it grows more when decoded: 5.2 GB for FLAC, and 6.9 GB with `full` volume.
 
 What is left:
 
