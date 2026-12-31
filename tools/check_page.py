@@ -36,7 +36,7 @@ def start(data):
         if server.poll() is not None:
             break
         try:
-            get("/_dreyri/health")
+            get("/api/info")
             return server
         except OSError:
             time.sleep(0.1)

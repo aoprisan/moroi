@@ -76,7 +76,8 @@ class Server:
     def answers(self):
         assert self.run.poll() is None, "the server ended"
         try:
-            return call("GET", "/_dreyri/health")[0] == 200
+            # Its health is fine some milliseconds before this is; until then there is a 503.
+            return call("GET", "/api/info")[0] == 200
         except (urllib.error.URLError, ConnectionError):
             return False
 

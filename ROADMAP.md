@@ -56,7 +56,7 @@ One milestone at a time, each ending with test results and numbers before and af
 
 ### M5: Full sides, fast and within memory
 
-Done after 0.15.0, on the same machine. The outputs did not change: 95 files from the short fixtures (reports as text and JSON, restorations with every preset and option, tracks, 96 kHz, mono) and the restorations below are the same byte for byte as before.
+Done in 0.16.0, on the same machine. The outputs did not change: 95 files from the short fixtures (reports as text and JSON, restorations with every preset and option, tracks, 96 kHz, mono) and the restorations below are the same byte for byte as before.
 
 | Recording, with `moroi restore` | Time before | after | Peak memory before | after |
 |---|---|---|---|---|
@@ -93,7 +93,7 @@ What is left:
 
 ### M6: Evidence from real noise
 
-Done after 0.15.0, except for the listening test.
+Done in 0.16.0, except for the listening test.
 
 - **One command counts found, missed and false clicks**: `tools/check_clicks.py`. The README has the rates on real noise from 78s. CI runs it on synthetic music and noise, and fails if they get worse, because the real noise states no licence and so can't be handed on [2].
 - **Synthetic noise had flattered the detector.** With it, `vinyl` found 71 to 86 percent of the clicks. With real noise from 78s it was 44 to 59 percent.
@@ -111,7 +111,7 @@ What is left:
 
 ### M7: Archive work
 
-Done after 0.15.0. `tools/check_folder.py` has a FLAC, an MP3, an M4A, a WAV and a broken file restored by one command, and ffmpeg finds the tags, the covers and the track numbers in the results. CI runs it.
+Done in 0.16.0. `tools/check_folder.py` has a FLAC, an MP3, an M4A, a WAV and a broken file restored by one command, and ffmpeg finds the tags, the covers and the track numbers in the results. CI runs it.
 
 - Tags and cover art are kept, and tracks are numbered, through all sides of a record in a folder.
 - `moroi restore FOLDER FOLDER` writes one report and goes on after a broken file. Run again, it goes on where it stopped.
@@ -127,7 +127,7 @@ What is left:
 
 ### M8: More machines
 
-Done after 0.15.0. The next release will be the first with three archives.
+Done in 0.16.0, the first release with three archives.
 
 - **Linux arm64 and macOS arm64** build, test and pack their own programs in CI, next to Linux x86-64. `tools/check_archive.sh` then unpacks each archive on its system, and restores and grades a fixture with it. A release gets its files only if all three pass.
 - **CI runs the wasm module** on both kinds of Linux. For two fixtures the reports are exactly those of the command. With each preset the samples differ by 1.9e-7 at most, which is the rounding to 24 bits.
@@ -149,7 +149,7 @@ What is left:
 
 ### M9: 1.0
 
-Done after 0.15.0, except for the wait: the interfaces still have to go one release without a breaking change.
+Done in 0.16.0, except for the wait: the interfaces still have to go one release without a breaking change.
 
 - **What stays stable** is in [STABLE.md](STABLE.md). No option, field or name had to change for it. `tools/check_stable.py` compares them with a list in CI, so nothing goes unnoticed.
 - **`moroi-jobs` has tests of its own**: a disk that is full during the upload, the work and the report of a failure, a power cut that loses unsaved data in 40 different ways, a worker that dies, a stop, and one crash after the other.
@@ -166,7 +166,7 @@ Done after 0.15.0, except for the wait: the interfaces still have to go one rele
 
 What is left:
 
-- The next release starts the count for 1.0.
+- 0.16.0 starts the count: if the release after it breaks nothing in STABLE.md, 1.0 can follow.
 - The review was done by the author of the code. Neither it nor Blood's HTTP package has had an independent audit, so the advice to run the server behind a proxy stays.
 - The process that restores a recording can still do whatever the server's account can. The README has a systemd unit that takes most of that away.
 
