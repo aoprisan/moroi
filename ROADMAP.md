@@ -47,7 +47,7 @@ The browser, terminal, codec and ffmpeg checks were not repeated for this assess
 3. **All evidence is synthetic.** Fixtures and most tests use generated music and damage. Nothing shows how often real grooves, voices or drums are misjudged. The code itself says that about a third of the drum hits it once took for clicks still are.
 4. **Upsampled recordings confuse click detection.** When `damaged.wav` is resampled to 96 kHz, 60 clicks per minute are still reported after the repair, against 0 at 44.1 kHz. With faint noise added above the old band it is 48 to 78, and only 87 to 103 of 120 clicks are repaired. Damage made at 96 kHz is repaired completely, so this concerns files with an empty top band, not the sample rate. M6 has found the cause and removed most of the trouble.
 5. **Archive work has gaps.** Tags in the original are lost. The command takes one file at a time. The noise sample can only be chosen in the command, not on the page or in the terminal program. M7 has closed these.
-6. **It reaches few machines.** Releases are for Linux x86-64 only. CI builds the wasm module but never runs it.
+6. **It reaches few machines.** Releases are for Linux x86-64 only. CI builds the wasm module but never runs it. M8 has changed both.
 7. **`moroi-jobs` has no tests of its own.** Its 967 lines are covered only through the server and terminal tests.
 
 ## What comes next
@@ -127,11 +127,25 @@ What is left:
 
 ### M8: More machines
 
-- Release for Linux arm64 and macOS arm64, built on machines of those kinds. Blood supports both targets, but linking them on Linux x86-64 failed here for lack of their system libraries.
-- Run the wasm module in CI: grade and restore a fixture, and compare with the native result.
-- Then decide whether a page that restores in the browser is worth it. Recordings would never leave the computer, but memory, and one thread, make M5 a condition.
+Done after 0.15.0. The next release will be the first with three archives.
 
-**Done when** each archive has passed the fixture check on its own system.
+- **Linux arm64 and macOS arm64** build, test and pack their own programs in CI, next to Linux x86-64. `tools/check_archive.sh` then unpacks each archive on its system, and restores and grades a fixture with it. A release gets its files only if all three pass.
+- **CI runs the wasm module** on both kinds of Linux. For two fixtures the reports are exactly those of the command. With each preset the samples differ by 1.9e-7 at most, which is the rounding to 24 bits.
+- **A page that restores in the browser: not now.** It would work, and recordings would never leave the computer. One run each of `vinyl` in Node, on one thread of a 4-core machine, without reading or writing a file:
+
+  | Stereo recording | Time | Memory of the module |
+  |---|---|---|
+  | 4 min, 44.1 kHz | 13 s | 0.3 GiB |
+  | 22 min, 44.1 kHz | 62 s | 1.5 GiB |
+  | 22 min, 96 kHz | 178 s | 3.3 GiB |
+
+  A wasm32 module can have 4 GiB at most, so the side that archives make barely fits, without hiss reduction, a change of speed or anything else that needs more. The page would also need its own reading, saving and settings beside those of the server. `moroi-tui` already keeps recordings on the computer. It is worth another look if people ask for it who can't install a program.
+
+What is left:
+
+- The programs for macOS are not signed by a registered developer, so macOS stops them at first if a browser downloaded them.
+- Intel Macs and Windows: Blood has no compiler for Intel Macs, and Windows was not tried.
+- On the Mac, the decoders are not compared on files from fdk-aac, because Homebrew has dropped its encoder.
 
 ### M9: 1.0
 
