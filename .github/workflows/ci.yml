@@ -21,7 +21,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: runner.os == 'macOS'
-        run: brew install ffmpeg mpg123 faad2
+        run: |
+          brew install cmake ffmpeg mpg123
+          # Homebrew's faad2 is another decoder by now. This is the one that Ubuntu has.
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://codeload.github.com/knik0/faad2/tar.gz/refs/tags/2.11.1 -o faad2.tar.gz
+          echo "72dbc0494de9ee38d240f670eccf2b10ef715fd0508c305532ca3def3225bb06  faad2.tar.gz" | shasum -a 256 -c
+          tar -xzf faad2.tar.gz
+          cmake -S faad2-2.11.1 -B faad2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build faad2
+          echo "$RUNNER_TEMP/faad2" >> "$GITHUB_PATH"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg mpg123 faad fdkaac
       # After Homebrew, which may bring another Python.
@@ -49,17 +58,25 @@ jobs:
       - run: node tools/check_wasm.mjs build/fixture
         if: runner.os == 'Linux'
       - run: blood build decode.main -o build/decode
+      # The checks don't need each other, so all of them run and tell what is wrong. Nothing is packed if one fails.
       - run: python3 tools/check_codecs.py build/fixture
+        if: ${{ !cancelled() }}
       - name: Restore a recording with the command
         run: |
           build/moroi restore build/fixture/worn.wav build/worn.flac --preset shellac
           build/moroi analyze build/worn.flac
       - run: blood build detect.main -o build/detect
+        if: ${{ !cancelled() }}
       - run: python3 tools/check_clicks.py --baseline tools/clicks_made.json # No more clicks missed or imagined than before.
+        if: ${{ !cancelled() }}
       - run: python3 tools/check_ffmpeg.py build/fixture
+        if: ${{ !cancelled() }}
       - run: python3 tools/check_folder.py build/fixture
+        if: ${{ !cancelled() }}
       - run: python3 tools/check_page.py build/fixture
+        if: ${{ !cancelled() }}
       - run: python3 tools/check_tui.py build/fixture
+        if: ${{ !cancelled() }}
       - run: sh tools/pack.sh
       - run: sh tools/check_archive.sh build/fixture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
