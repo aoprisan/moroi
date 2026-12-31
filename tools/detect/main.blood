@@ -17,7 +17,7 @@ pub fn main() -> u8 {
             let rate = moroi.SampleRate.check(a.sample_rate) ?? { std.sys.Stdio.eprintln("${names[f]}: sample rate"); return 2 }
             for c in moroi.detect_clicks(x, rate, k) { out.push("${f - 1} ${c.start} ${c.len} ${c.strength}\n") }
         }
-        std.sys.Stdio.write_out(out) catch { _ => return 2 }
+        std.sys.Stdio.write_out(out) catch { e => { std.sys.Stdio.eprintln("cannot write: ${e.kind.message()}"); return 2 } }
         0
     }
 }
