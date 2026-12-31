@@ -42,7 +42,7 @@ priv fn fx_code(r: http.TestRes) -> str {
 priv fn fx_post(o: moroi_jobs.Order) -> http.TestReq { http.TestReq.post("/api/jobs").json(o) }
 
 test "a recording goes through upload, restoration and download" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
@@ -163,6 +163,24 @@ test "the server holds only so many jobs and bytes" {
     }
 }
 
+test "a server with its default limits takes a 22-minute side at 96 kHz and 24 bits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = match cli.parse<Command>(["serve", tmp.path()])? {
+            .Serve { max_upload, max_stored, max_jobs, keep, ffmpeg, .. } => limits_for(tmp.path(), max_upload, max_stored, max_jobs, keep, ffmpeg)?
+            .Work { .. } => return assert false
+        }
+        // 22 minutes of two channels of three bytes, 96,000 times a second, and the header of the file.
+        let side: u64 = 22 * 60 * 96_000 * 2 * 3 + 102
+        let _ = moroi_jobs.create(l, fx_order(side))?
+        let _ = moroi_jobs.create(l, fx_order(side))?
+        assert (try moroi_jobs.create(l, fx_order(l.max_upload + 1))) is .Err(e) && e.code == "too_large"
+        // And its workers read as much as it takes.
+        assert cli.parse<Command>(["work", tmp.path(), "0123456789abcdef0123456789abcdef"])? is .Work { max_pcm, .. } && max_pcm == l.max_upload
+    }
+}
+
 test "jobs run in order, survive a restart, and go when their time is up" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null } {
         let tmp = std.r#test.TempDir.new()?
@@ -197,7 +215,7 @@ test "jobs run in order, survive a restart, and go when their time is up" {
 }
 
 test "files that are not audio fail with a reason" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
@@ -246,7 +264,7 @@ priv fn fx_form(path: str, size: u64, more: Vec<(str, str)>) -> dreyri.Input {
 }
 
 test "the page takes a recording, follows it and shows the result" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
@@ -364,7 +382,7 @@ test "the strengths on the page reach the repair" {
 }
 
 test "a finished recording can be restored again with other settings" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = fx_limits(tmp.path())
@@ -417,7 +435,7 @@ test "a finished recording can be restored again with other settings" {
 }
 
 test "a job at another speed keeps its versions in step" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let wav = fx_wav()
@@ -467,7 +485,7 @@ test "a ZIP file is not made bigger than its numbers allow" {
 }
 
 test "the tracks of a side can be downloaded" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, std.sys.Stdio.Null, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         // Two tracks of 6 s with 1 s of quiet around them, at a low rate.

@@ -10,7 +10,7 @@ pub enum Command {
         data: str,
         @cli.Command(help: "Port on 127.0.0.1", default: "8080")
         port: u16,
-        @cli.Command(help: "Largest recording in MB, counted uncompressed", default: "500", value_name: "MB")
+        @cli.Command(help: "Largest recording in MB, counted uncompressed", default: "800", value_name: "MB")
         max_upload: u64,
         @cli.Command(help: "Disk space for all jobs together in MB", default: "20000", value_name: "MB")
         max_stored: u64,
@@ -31,7 +31,7 @@ pub enum Command {
         data: str,
         @cli.Command(positional: true, help: "The job")
         id: str,
-        @cli.Command(help: "Most bytes of uncompressed audio", default: "500000000", value_name: "BYTES")
+        @cli.Command(help: "Most bytes of uncompressed audio", default: "800000000", value_name: "BYTES")
         max_pcm: u64,
         @cli.Command(help: "Let ffmpeg read files of other kinds, and write MP3")
         ffmpeg: bool,
@@ -47,6 +47,19 @@ priv fn scaled(name: str, value: u64, scale: u64, most: u64) -> u64 fails { Stop
     value * scale
 }
 
+/// The limits of a server whose data is in `dir`, from its options.
+priv fn limits_for(dir: str, max_upload: u64, max_stored: u64, max_jobs: u64, keep: u64, ffmpeg: bool) -> moroi_jobs.Limits fails { Stop } {
+    moroi_jobs.Limits {
+        dir: dir.clone()
+        max_upload: scaled("max-upload", max_upload, 1_000_000, 2_000)?
+        max_stored: scaled("max-stored", max_stored, 1_000_000, 1_000_000_000)?
+        max_jobs: scaled("max-jobs", max_jobs, 1, 10_000)?
+        keep_ms: scaled("keep", keep, 3_600_000, 100_000)?
+        stall_ms: 3_600_000
+        ffmpeg
+    }
+}
+
 priv fn why(e: std.sys.IoError) -> str { if e.path.len() > 0 { "${e.path}: ${e.kind.message()}" } else { e.kind.message().clone() } }
 
 priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Stop } {
@@ -56,15 +69,7 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
             std.sys.Fs.make_dir_all(data) catch { e => fail Stop { msg: why(e) } }
             // The worker processes must find it whatever their folder is.
             let dir = std.sys.Fs.resolve(data) catch { e => fail Stop { msg: why(e) } }
-            let limits = moroi_jobs.Limits {
-                dir
-                max_upload: scaled("max-upload", max_upload, 1_000_000, 2_000)?
-                max_stored: scaled("max-stored", max_stored, 1_000_000, 1_000_000_000)?
-                max_jobs: scaled("max-jobs", max_jobs, 1, 10_000)?
-                keep_ms: scaled("keep", keep, 3_600_000, 100_000)?
-                stall_ms: 3_600_000
-                ffmpeg
-            }
+            let limits = limits_for(dir, max_upload, max_stored, max_jobs, keep, ffmpeg)?
             let budget_ns = scaled("time-limit", time_limit, 60_000_000_000, 10_000)?
             serve(limits, port, budget_ns, address_header)?
         }
