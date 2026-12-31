@@ -27,6 +27,8 @@ $ build/moroi curves                             # playback curves for --curve
 
 `tools/make_voices.py OUTDIR` writes synthetic singing and brass, clean and with crackle. Both have a natural impulse in every period, which click detection must leave alone.
 
+The command, the server and the terminal program share their work among the processors; the library itself runs one job after the other, and they call its jobs side by side. The result is the same on any number. One run of `moroi restore --preset vinyl` on a 22-minute side at 96 kHz and 24 bit, WAV to WAV, took 109 seconds and 1.9 GB of memory on four cores. That is about three and a half times the sound as it is worked on, 46 MB a minute at 96 kHz in stereo: reading and writing a file take that much, and the repairs less. A change of speed, a merge to mono, more volume and dense crackle throughout a side need more.
+
 ## In the terminal
 
 ```console
@@ -79,7 +81,7 @@ The page is a [dreyri](https://github.com/aoprisan/dreyri) app: it runs on the s
 - Each job has an address of its own, `/jobs/…`. The page goes there after the upload, so a reload or a bookmark finds it again.
 - Uploads on their way take room on top of `--max-stored`: up to a quarter of it.
 - The page plays an MP3 or M4A from its decoded sound, which is kept with the job, so that it is in step with the result. Such a file counts eight times as much against `--max-stored` as other recordings, because its results are so much bigger.
-- The size limit also applies to the uncompressed audio in a compressed file.
+- The size limit, 800 MB unless `--max-upload` says otherwise, also applies to the uncompressed audio in a compressed file. It lets through a 22-minute side at 96 kHz and 24 bit, which is 760 MB. A job on that side needed 2.9 GB of memory here for a WAV file and 3.2 GB for a FLAC file, about four times the recording, and took under two minutes on four cores. So give the server four and a half times its limit in memory, or lower the limit.
 - A job is only protected by its random 128-bit address, and anyone may upload. Add a password in the proxy if the server is reachable from the internet.
 
 The server speaks plain HTTP and listens on 127.0.0.1 only. Blood's TLS and its HTTP package are young and unaudited, so put a proxy in front that handles HTTPS. For Caddy:
@@ -227,6 +229,8 @@ blood build moroi_tui.main -o build/moroi-tui
 blood build decode.main -o build/decode
 blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.wasm
 ```
+
+`blood bench moroi` times grading, the search for clicks, denoising and whole restorations at 44.1 and 96 kHz. Save a run with `--save FILE` before a change and pass `--compare FILE` after it. `moroi/reference_tests.blood` holds the plain versions of what was made faster, and the tests that the fast ones give the very same samples.
 
 `tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. CI runs all of this on Linux for every push.
 
