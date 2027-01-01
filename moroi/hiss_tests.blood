@@ -98,3 +98,30 @@ test "digital silence around a recording does not keep its hiss" {
     // And the floor of all of it is that of the music's part, not of the silence.
     assert (noise_floor_db(got.samples, FS_OK) - b).abs() < 1.5
 }
+
+test "the faint hiss before the needle is down is not that of the recording" {
+    // A pause within the music, or only the groove that leads in and out.
+    for (pause, groove_db) in [(true, -46.0f64), (false, -56.0)] {
+        let clean: Vec<f32> = Vec.filled(96_000, 0.0)
+        clean.append_copy(fx_dense(480_000, pause, 6))
+        for _ in 0..96_000u64 { clean.push(0.0) }
+        let x = clean.clone()
+        fx_add(mut x, fx_white(x.len(), std.f64.sqrt(db_power(groove_db)), 60))
+        // The thump of the needle.
+        for i in 0..2_000u64 { x[i] = x[i] + 0.5 * std.f64.exp(-i.to_f64() / 300.0).to_f32() }
+        let plain = estimate_noise(x, FS_OK) ?? { assert false; return }
+        // A second and a half without it, first 20 dB fainter, then 30.
+        let whole = fx_white(72_000, std.f64.sqrt(db_power(groove_db - 20.0)), 61)
+        whole.append_copy(x)
+        whole.append_move(fx_white(72_000, std.f64.sqrt(db_power(groove_db - 30.0)), 62))
+        let noise = estimate_noise(whole, FS_OK) ?? { assert false; return }
+        let h = find_hiss(whole, FS_OK) ?? { assert false; return }
+        assert (h.level_db - (groove_db + power_db(9.0 / 24.0))).abs() < 1.5 && !noise.guessed
+        // As much hiss goes as without the faint ends.
+        let (a, b) = (denoise(x, plain, Reduction(12.0)), denoise(whole, noise, Reduction(12.0)))
+        let lead = b[72_000 + 30_000..72_000 + 80_000].to_vec()
+        let same = a[30_000..80_000].to_vec()
+        let drop = noise_floor_db(x[30_000..80_000], FS_OK) - noise_floor_db(lead, FS_OK)
+        assert drop > 9.0 && (noise_floor_db(lead, FS_OK) - noise_floor_db(same, FS_OK)).abs() < 1.0
+    }
+}

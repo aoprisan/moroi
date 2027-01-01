@@ -209,7 +209,8 @@ In this order:
 8. **Rumble and DC** go through a zero-phase high-pass at 20 Hz.
 9. `--denoise DB` turns steady hiss down by up to that much, with a Wiener gain. It learns
    the hiss from a moment where the music pauses, a third of a second is enough, and from the quietest tenth of
-   each frequency. If the music never pauses, `moroi` says that it guesses. A guess runs high and can take more
+   each frequency. What is fainter before the needle is down or the tape runs doesn't count; without a pause, the
+   groove next to the music does. If the music never pauses, `moroi` says that it guesses. A guess runs high and can take more
    from cymbals and guitars than from the hiss, so listen to what was removed. `--noise-sample FROM-TO` points
    at a stretch without music by hand, and so does the marker on the outline of the page and of `moroi-tui`.
 10. `--reference HZ` evens out wow and flutter by following a tone that was steady when the recording was
@@ -303,8 +304,8 @@ MUSHRA (ITU-R BS.1534), the usual method, needs a clean original, which an old r
 |---|---|
 | `clicks_per_minute` | Impulses at least 8 robust deviations above what an autoregressive model predicts from both sides. One that hits both channels counts once. Some drum hits count too. |
 | `crackle_density` | Weaker impulses (4.5 to 8 deviations) per second. |
-| `noise_floor_db` | Steady broadband noise from 200 Hz up, in dBFS RMS. An upper bound when the music never pauses. |
-| `hiss_db` | Hiss between 3 and 12 kHz, where the music pauses and shows it. None if it never does, below -80 dBFS, or below a sample rate of 16 kHz. |
+| `noise_floor_db` | Steady broadband noise from 200 Hz up, in dBFS RMS. An upper bound when the music never pauses. Digital silence and the fainter noise before the needle is down don’t count. |
+| `hiss_db` | Hiss between 3 and 12 kHz, where the music pauses and shows it, or else in the groove next to it. None if it never does, below -80 dBFS, or below a sample rate of 16 kHz. |
 | `hum_hz`, `hum_level_db` | Mains hum at 50 or 60 Hz, and the RMS level of its harmonics. Needs 2 seconds of audio. |
 | `lufs`, `true_peak_db` | BS.1770-4 integrated loudness and 4x oversampled peak. Mono counts as one channel. |
 | `dc_offset` | Mean sample value of the worse channel. |
