@@ -155,7 +155,7 @@ pub fn update(mut s: State, msg: Msg) -> tui.Action {
         }
         .Chosen(path) => {
             // That was a place in another recording.
-            if path != s.path { s.choices.noise = "" }
+            if path != s.path { s.choices.noise = ""; s.choices.titles = "" }
             s.path = path.clone()
             s.again = ""
             s.problem = ""
@@ -329,6 +329,9 @@ priv fn key_form(mut s: State, code: u32, mods: u8) -> tui.Action {
     .Redraw
 }
 
+/// For `tracks`: as many as there are titles in the text file next to the recording, whose path is in `titles` until the file is read.
+pub const TITLED: str = "titles"
+
 /// The choices of a line and what to call them.
 pub fn choices_at(s: State, line: u64) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
@@ -338,7 +341,7 @@ pub fn choices_at(s: State, line: u64) -> Vec<(str, str)> {
         n if n == HISS => all = moroi_jobs.hiss_levels()
         n if n == VOLUME => all = moroi_jobs.volumes()
         n if n == CHANNELS => all = moroi_jobs.channel_ways()
-        n if n == TRACKS => all = moroi_jobs.splits()
+        n if n == TRACKS => { all = moroi_jobs.splits(); all.push((TITLED, "With the titles in its .txt file")) }
         n if n == PART => all = moroi_jobs.parts()
         n if n == FORMAT => all = moroi_jobs.formats()
         _ => for c in moroi_jobs.curve_names() { all.push((c.name.clone(), c.label.clone())) }
@@ -371,7 +374,7 @@ priv fn set_at(mut s: State, line: u64, value: str) {
         n if n == HISS => s.choices.denoise = value.clone()
         n if n == VOLUME => s.choices.volume = value.clone()
         n if n == CHANNELS => s.choices.channels = value.clone()
-        n if n == TRACKS => s.choices.tracks = value.clone()
+        n if n == TRACKS => { s.choices.tracks = value.clone(); s.choices.titles = "" }
         n if n == PART => s.choices.part = value.clone()
         n if n == FORMAT => s.choices.format = value.clone()
         _ => s.choices.curve = value.clone()
@@ -391,6 +394,7 @@ priv fn go(mut s: State) {
     s.choices.reference = s.tone.text().trim().clone()
     s.choices.speed = s.speed.text().trim().clone()
     let c = s.choices.clone()
+    if c.tracks == TITLED { c.titles = if s.again == "" { s.path.clone() } else { source_of(s, s.again) } }
     if s.again != "" { s.asks.push(Ask.Again { id: s.again.clone(), choices: c }) }
     else if s.path != "" { s.asks.push(Ask.Take { path: s.path.clone(), choices: c }) }
     else { s.problem = "Choose a recording first."; s.line = RECORDING; return }

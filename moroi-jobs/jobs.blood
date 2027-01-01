@@ -92,8 +92,11 @@ pub fn report(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
     if !(e.kind is .NotFound) { std.sys.Stdio.eprintln("moroi: $what: ${e.kind.message()}") }
 }
 
-/// Bytes of JSON in an order. Only its texts can be long, and none has a reason to.
-priv const LONGEST_ORDER: u64 = 12_000
+/// Bytes of JSON in an order without its titles. Only its texts can be long, and none has a reason to.
+priv const LONGEST_ORDER: u64 = 4_000
+
+/// Bytes of all titles together.
+priv const LONGEST_TITLES: u64 = 8_000
 
 /// A job that was interrupted by this many crashes is given up. If it caused them, it would do so after every restart.
 priv const MOST_TRIES: u64 = 3
@@ -179,7 +182,7 @@ pub fn create(l: Limits, o: Order) -> str needs { std.sys.Fs, std.sys.Clock, std
     let _ = settings_for(o)?
     if o.format == "mp3" && !l.ffmpeg { fail refuse(422, "format", "this server doesn't write MP3, only FLAC and WAV") }
     if o.name.len() > 255 { fail refuse(422, "name", "the file name is too long") }
-    if std.json.encode(o).len() > LONGEST_ORDER { fail refuse(422, "too_long", "a setting is too long") }
+    if std.json.encode(Order { titles: [], ..o.clone() }).len() > LONGEST_ORDER || std.text.join(o.titles, "\n").len() > LONGEST_TITLES { fail refuse(422, "too_long", "a setting is too long") }
     if o.size == 0 { fail refuse(422, "empty", "the file is empty") }
     if o.size > l.max_upload {
         fail refuse(413, "too_large", "the file is larger than ${l.max_upload / 1_000_000} MB, the most it can be")

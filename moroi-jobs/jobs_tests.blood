@@ -244,6 +244,8 @@ test "a failed job makes room for others" {
     }
 }
 
+priv fn fx_titled(long: u64) -> Order { Order { tracks: .Some(2), titles: ["a", std.text.repeat("b", long)], ..fx_order(1) } }
+
 test "an order with an unknown or an endless setting is refused" {
     let plain = std.json.encode(fx_order(1))
     assert std.json.decode<Order>(plain)? == fx_order(1)
@@ -256,7 +258,10 @@ test "an order with an unknown or an endless setting is refused" {
         // It is only read when there is hiss to turn down, but it would be kept.
         let long = Order { noise_sample: .Some(std.text.repeat("9", 5_000)), ..fx_order(1) }
         assert (try create(fx_limits(), long)) is .Err(e) && e.code == "too_long"
+        // Titles may take more, but not without an end.
+        assert (try create(fx_limits(), fx_titled(9_000))) is .Err(e) && e.code == "too_long"
         assert list(FX_DIR)?.len() == 0
+        let _ = create(fx_limits(), fx_titled(6_000))?
     }
 }
 

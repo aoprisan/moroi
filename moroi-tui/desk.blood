@@ -78,19 +78,30 @@ priv fn tell(inbox: std.sync.Channel<Msg>, waker: terminal.Waker, move m: Msg) n
     let _ = waker.wake()
 }
 
+/// `c` with the titles read from the file next to the recording, if it asks for them.
+priv fn with_titles(c: moroi_jobs.Choices) -> moroi_jobs.Choices needs { std.sys.Fs } fails { moroi_jobs.Refused } {
+    let out = c.clone()
+    if c.tracks != TITLED { return out }
+    if c.titles == "" { fail moroi_jobs.refuse(422, "titles", "nobody knows any more where this recording was, so choose it again to find its titles") }
+    let titles = moroi_cli.titles_for(c.titles, .Some("auto")) catch { moroi_cli.Fault { msg } => fail moroi_jobs.refuse(422, "titles", msg) }
+    out.tracks = ""
+    out.titles = std.text.join(titles, "\n")
+    out
+}
+
 priv fn attend(mut d: Desk, ask: Ask) -> Option<Msg> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { moroi_jobs.Refused } {
     match ask {
         .Open(path) => .Some(open_path(at_home(d.home, path))?)
         .Take { path, choices } => {
             let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail unread(path, e) }
             if !(s.kind is .File) { fail moroi_jobs.refuse(422, "file", "that is not a file") }
-            let order = moroi_jobs.order_of(choices, std.path.file_name(path) ?? "recording", s.len)?
+            let order = moroi_jobs.order_of(with_titles(choices)?, std.path.file_name(path) ?? "recording", s.len)?
             can_save(d, order)?
             .Some(Msg.Taken { id: moroi_jobs.copy_in(d.limits, order, path)?, from: path.clone() })
         }
         .Again { id, choices } => {
             let (old, _) = moroi_jobs.find(d.limits.dir, id)?
-            let order = moroi_jobs.order_of(choices, old.name, old.size)?
+            let order = moroi_jobs.order_of(with_titles(choices)?, old.name, old.size)?
             can_save(d, order)?
             .Some(Msg.Taken { id: moroi_jobs.again(d.limits, id, order)?, from: "" })
         }

@@ -108,7 +108,7 @@ priv const MOST_TITLES: u64 = 100_000
 
 /// The titles for the recording at `path`: one on each line of the file `from`, or of the `.txt` file next to the recording if
 /// that is `auto`. Empty lines don't count.
-fn titles_for(path: str, from: Option<str>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+pub fn titles_for(path: str, from: Option<str>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let asked = from ?? { return [] }
     let file = if asked == "auto" { titles_path(path) } else { asked.clone() }
     let data = std.sys.Fs.read_regular_bounded(file, MOST_TITLES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$file: ${kind.message()}" } }
