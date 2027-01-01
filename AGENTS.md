@@ -11,7 +11,7 @@
 
 ## Build and Run
 
-Run commands from the repository root. CI uses Blood 0.0.28. After changing dependencies, run `blood pkg lock` and review `package.lock`.
+Run commands from the repository root. CI uses Blood 0.0.30. After changing dependencies, run `blood pkg lock` and review `package.lock`.
 
 Build the CLI, generate sample recordings, and analyze a damaged WAV file with these commands.
 
