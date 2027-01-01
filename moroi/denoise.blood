@@ -71,10 +71,12 @@ pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     if x.len() < n { return .None }
     let Bounds { music, groove } = bounds_of(x, 1, 0, rate)
     let moment = find_hiss(x, rate)
-    let power = smooth_floor(stretch_of(x, 1, music, n), n) ?? { return .None }
-    // A pause within the music shows its noise. Without one, the groove before and after it does, though that may be the faint hiss
-    // before the needle is down.
-    if !(moment is .Some(h) && h.from >= music.from && h.to <= music.to) {
+    // A pause within the music shows its noise. Without one, all counts where the needle was never up. Else the music does, and the
+    // groove before and after it.
+    let paused = moment is .Some(h) && h.from >= music.from && h.to <= music.to
+    let down = groove.from == 0 && groove.to == x.len()
+    let power = smooth_floor(stretch_of(x, 1, if down && !paused { groove } else { music }, n), n) ?? { return .None }
+    if !down && !paused {
         for beside in [Piece { from: groove.from, to: music.from }, Piece { from: music.to, to: groove.to }] {
             if beside.to - beside.from < GROOVE_FRAMES * n { continue }
             let .Some(bare) = smooth_floor(x[beside.from..beside.to], n) else { continue }

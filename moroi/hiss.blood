@@ -41,8 +41,8 @@ priv const HISS_FAINT_DB: f64 = -80.0
 /// Half a moment: the power per bin summed over its spectra, and the weakest and strongest of them.
 priv struct HalfMoment { power: Vec<f64>, weakest: f64, strongest: f64 }
 
-/// The hiss of `x` at the quietest moment within the music that holds nothing else, or else at the nearest to it. `.None` when there is no such moment, or no hiss
-/// that anyone could hear.
+/// The hiss of `x` at the quietest moment within the music that holds nothing else, or else at the nearest to it. `.None` when
+/// there is no such moment, or no hiss that anyone could hear.
 pub fn find_hiss(x: [f32], rate: SampleRate) -> Option<Hiss> { hiss_of(x, 1, 0, rate) }
 
 /// `find_hiss` for the channel that is every `step`-th sample of `x`, from `first` on.
