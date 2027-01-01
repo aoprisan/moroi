@@ -479,8 +479,8 @@ priv fn summary(mut v: tui.View<Msg>, s: State, o: moroi_jobs.Outcome) {
             v.on_click(Msg.Press { code })
         }
     }
-    if s.order is .Some(asked_for) && asked_for.tracks is .Some(wanted) && o.tracks is .Some(all) {
-        let few = moroi_jobs.few_tracks(all.len(), wanted)
+    if s.order is .Some(asked_for) && asked_for.tracks is .Some(_) && o.tracks is .Some(all) {
+        let few = moroi_jobs.few_tracks(all.len(), asked_for)
         if few != "" { v.text(few, wrap: true, width: .Fill, foreground: v.theme().warn.foreground) }
     }
     let louder = moroi_jobs.louder_text(o)

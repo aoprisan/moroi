@@ -54,7 +54,7 @@ pub fn is_title(text: str) -> bool {
 
 /// Why tracks have no titles although there were some, for the end of the sentence on what was done.
 pub fn untitled_text(tracks: u64, titles: Vec<str>) -> str {
-    if titles.len() == 0 || tracks == titles.len() || starts_in(titles).is_some() { return "" }
+    if titles.len() == 0 || tracks == titles.len() || are_timed(titles) { return "" }
     ", but left the titles out, because there are ${titles.len()} titles and $tracks tracks"
 }
 
@@ -65,6 +65,9 @@ struct Start { from_s: f64, to_s: Option<f64>, title: str }
 /// Where the tracks begin, if each line starts with a time and they are in order: `3:21 Blue in Green`, or a label from Audacity. One
 /// line alone is a title, such as "4:33 for Piano", unless it is such a label.
 fn starts_in(titles: Vec<str>) -> Option<Vec<Start>> { if out_of_order(titles) { .None } else { times_in(titles) } }
+
+/// Whether the titles come with the times at which the tracks begin.
+pub fn are_timed(titles: Vec<str>) -> bool { starts_in(titles).is_some() }
 
 /// Whether all lines have times, but not one after the other.
 priv fn out_of_order(titles: Vec<str>) -> bool {

@@ -518,8 +518,7 @@ priv fn half_bar(level: u32) -> u64 { std.num.clamp(level.to_u64(), 2, 100) / 2 
 
 priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<moroi_jobs.Cut>, zip: u64, order: Option<moroi_jobs.Order>) {
     v.leaf("h2", [], "Tracks")
-    let wanted: u64 = if order is .Some(o) && o.tracks is .Some(n) { n } else { 0 }
-    let few = moroi_jobs.few_tracks(all.len(), wanted)
+    let few = if order is .Some(o) { moroi_jobs.few_tracks(all.len(), o) } else { "" }
     if few != "" { v.leaf("p", [("id", "few"), ("class", "soft")], few) }
     if all.len() == 0 { return }
     let titles: Vec<str> = if order is .Some(o) && o.titles.len() == all.len() { moroi_cli.plain_titles(o.titles) } else { [] }

@@ -50,7 +50,8 @@ pub fn choices_from(o: Order) -> Choices {
         dropouts: o.dropouts
         denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
-        tracks: if o.tracks is .Some(n) { "$n" } else { "" }
+        // Titles say how many there are, also once some are added.
+        tracks: if o.titles.len() > 0 { "0" } else if o.tracks is .Some(n) { "$n" } else { "" }
         titles: std.text.join(o.titles, "\n")
         volume: if o.volume is .Some(how) { how.clone() } else { "" }
         speed: if o.speed is .Some(by) { by.clone() } else { "" }
@@ -165,7 +166,10 @@ pub fn splits() -> Vec<(str, str)> {
 }
 
 /// What to say when a recording didn't split as asked, or `""`.
-pub fn few_tracks(found: u64, wanted: u64) -> str {
+pub fn few_tracks(found: u64, o: Order) -> str {
+    // They are where the times say, and a part of a recording needn't have all.
+    if moroi_cli.are_timed(o.titles) { return "" }
+    let wanted = o.tracks ?? 0
     if found == 0 { return "There are no silences to split it at.${if wanted == 0 { " “Try other settings” takes the number of tracks, which finds shorter ones." } else { "" }}" }
     if found < wanted { "There are silences for only $found of $wanted tracks." } else { "" }
 }

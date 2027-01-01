@@ -249,7 +249,7 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     say("$summary\n")?
     say(change_text(first, seen.report))?
     if recipe.part is .Some(_) { say("This is only a part. For all of it, run the same without --part.\n")? }
-    if count is .Some(_) { say(if tracks.len() > 1 { "saved ${tracks.len()} tracks, from ${track_path(output, 1)}\n" } else { "found no silences to split it at\n" })? }
+    if count is .Some(_) { say(if tracks.len() > 1 { "saved ${tracks.len()} tracks, from ${track_path(output, 1)}\n" } else if are_timed(recipe.titles) { "saved no tracks, because there is only one in this part\n" } else { "found no silences to split it at\n" })? }
     say(advice(output, seen.report, settings, if count is .Some(_) { 0 } else { seen.tracks }, seen.mono))?
 }
 
