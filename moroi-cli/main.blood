@@ -89,7 +89,7 @@ fn read_tagged(path: str) -> Source needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     }
     let heard = decode_or_ask(path, data, MAX_BYTES, .Ffmpeg) catch { Fault { msg } => fail Fault { msg: "$path: $msg" } }
     if heard.by_ffmpeg { std.sys.Stdio.eprintln("$path: read with ffmpeg") }
-    Source { track: move heard.track, tags: moroi_codecs.tags_of(data), sha256: std.enc.hex_str(std.crypto.sha256(data)) }
+    Source { track: move heard.track, tags: read_tags(path, data, .Ffmpeg), sha256: std.enc.hex_str(std.crypto.sha256(data)) }
 }
 
 /// Grades `t`; `path` only names it in errors.

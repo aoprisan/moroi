@@ -272,7 +272,7 @@ priv fn read_input(dir: str, id: str, order: Order, mut settings: moroi.Settings
         let sound = moroi_cli.encode(moroi_cli.at_speed_of(settings, track), .Flac) catch { e => fail unusable(e) }
         std.sys.Fs.write(path_of(dir, id, "heard"), sound) catch { e => fail storage_fault(e) }
     }
-    Heard { track: move track, by_ffmpeg, tags: moroi_codecs.tags_of(data), sha256: std.enc.hex_str(std.crypto.sha256(data)), from_s }
+    Heard { track: move track, by_ffmpeg, tags: moroi_cli.read_tags(path_of(dir, id, "input"), data, help), sha256: std.enc.hex_str(std.crypto.sha256(data)), from_s }
 }
 
 /// What is known of a result once it is saved.

@@ -125,10 +125,10 @@ fn restore_folder(from: str, to: str, recipe: Recipe, titles: Option<str>, forma
     if failed > 0 { fail Fault { msg: "$failed of ${names.len()} recordings could not be restored" } }
 }
 
-priv fn record_in(path: str) -> str needs { std.sys.Fs } {
+priv fn record_in(path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // If it can't be read, the restoration says so.
     let data = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch { std.sys.IoError { .. } => return "" }
-    record_of(moroi_codecs.tags_of(data))
+    record_of(read_tags(path, data, .Ffmpeg))
 }
 
 priv fn broken(problem: str) -> FolderFile { FolderFile { input: "", output: "", outcome: "failed", problem: problem.clone() } }
