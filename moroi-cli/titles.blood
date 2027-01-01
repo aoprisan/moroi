@@ -38,13 +38,16 @@ fn titles_in(data: [u8]) -> Vec<str> fails { Fault } {
     let out: Vec<str> = []
     for line in text.lines() {
         let title = line.trim()
-        // Audacity writes the pitches that a label is about on a line of their own, which begins like this.
-        if title.len() == 0 || title.starts_with("\\\t") { continue }
+        if !says_something(title) { continue }
         if !is_title(title) { fail Fault { msg: "is not plain text" } }
         out.push(title.clone())
     }
     out
 }
+
+/// Whether a line, without the blanks around it, is about a track. Audacity writes the pitches of a label on a line of their own,
+/// which begins with a backslash.
+pub fn says_something(line: str) -> bool { line.len() > 0 && !line.starts_with("\\\t") }
 
 /// Whether this is a line of text that is not empty.
 pub fn is_title(text: str) -> bool {

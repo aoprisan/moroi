@@ -281,6 +281,7 @@ test "titles say how many tracks there are, and are lines of text" {
     let o = fx_typed("So What\r\n\n  Blue in Green ", "")?
     assert o.titles == ["So What", "Blue in Green"] && o.tracks == .Some(2) && recipe_of(o).titles == o.titles
     assert choices_from(o).titles == "So What\nBlue in Green" && choices_from(o).tracks == "0" && fx_typed("a\nb", "0")?.tracks == .Some(2) && fx_typed("", "0")?.tracks == .Some(0)
+    assert fx_typed("1.0\t2.0\ta\n\\\t100.0\t200.0\n3.0\t4.0\tb\n", "")?.titles == ["1.0\t2.0\ta", "3.0\t4.0\tb"]
     assert (try fx_typed("a\nb", "3")).is_err()
     // What a script could send.
     for bad in [Order { tracks: .None, ..o.clone() }, Order { titles: ["a", "b\nc"], ..o.clone() }, Order { titles: ["a", " "], ..o.clone() }, Order { tracks: .Some(0), titles: Vec.filled(41, "a"), ..o.clone() }] {

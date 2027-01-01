@@ -63,7 +63,7 @@ pub fn choices_from(o: Order) -> Choices {
 
 pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
     let titles: Vec<str> = []
-    for line in c.titles.lines() { if line.trim().len() > 0 { titles.push(line.trim().clone()) } }
+    for line in c.titles.lines() { if moroi_cli.says_something(line.trim()) { titles.push(line.trim().clone()) } }
     // They say how many tracks there are.
     let tracks = if titles.len() > 0 && (c.tracks == "" || c.tracks == "0") { "${titles.len()}" } else { c.tracks.clone() }
     let order = Order {
