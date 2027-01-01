@@ -107,7 +107,7 @@ What is left:
 
 - `shellac` still harms drums when there is little noise: 3.4 dB further from the clean music than without repair. A stricter rule helped, but cost 0.1 to 0.2 dB on recorded piano and strings, which is not worth it on the evidence of synthetic drums. It needs recorded ones.
 - Recorded voices, and noise from vinyl.
-- **No listening test was run.** It needs people. MUSHRA (ITU-R BS.1534) is the usual method. Until then nothing here says that a result *sounds* better.
+- **No listening test was run.** It needs people and recordings. The tool for it is there since the version after 1.0.0: `tools/listening.py` makes a blind test from recordings and evaluates the answers. It compares pairs, because MUSHRA (ITU-R BS.1534) needs a clean original. Until someone has run it, nothing here says that a result *sounds* better.
 
 ### M7: Archive work
 

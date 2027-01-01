@@ -275,6 +275,25 @@ Measured with `tools/check_clicks.py` on noise from 78 rpm records mixed into cl
 
 The noise is the [Gramophone Record Noise Dataset](https://research.spa.aalto.fi/publications/papers/icassp22-denoising/) by Moliner and Välimäki. It states no licence, so it is not in this repository. The recorded music is from [MusicNet](https://zenodo.org/records/5120004) (CC BY 4.0), without transfers from old records, which have clicks of their own.
 
+## Does it sound better?
+
+Measurements don't say so; people have to. `tools/listening.py` makes a blind listening test from your own recordings. It needs `build/moroi`, ffmpeg and numpy.
+
+```console
+$ python3 tools/listening.py make build/test side1.flac@61 side2.flac@240 side3.wav --preset shellac
+$ python3 tools/listening.py report build/test answers-*.json
+```
+
+The first command writes `build/test/test.html`, one page with all the sound in it that works without a server, and `build/test/key.json`, which says what is what. Send the page to the listeners and keep the key to yourself. They hear the original, the repaired version and one with less hiss as well (`--denoise 9`) in pairs, in an order of their own, and say how much better or worse B sounds than A. At the end each saves a small file without a name and sends it back. The second command says what the answers add up to.
+
+- Take at least 8 recordings and 8 listeners, and only recordings that you may hand on. Choose the places (`@61` is the second where the 12 seconds begin) before you hear any result. In a simulation with made-up but plausible listeners, 8 by 8 showed a difference of one step (“slightly better”) nine times out of ten, and half a step one time in three. 12 by 12 showed half a step more than every second time.
+- The music in all versions is equally loud, because louder alone would sound better.
+- The test asks one question: whether the first version sounds better than the original. Decide on the number of listeners beforehand, and don't add some until the answer pleases.
+- The interval counts both listeners and recordings as samples. Counting each answer by itself finds differences that aren't there.
+- `--version NAME=OPTIONS` compares other settings, and can be given several times.
+
+MUSHRA (ITU-R BS.1534), the usual method, needs a clean original, which an old record does not have. So the test uses pairs and the scale of seven steps from ITU-R BS.1284. It was not checked against the full text of either.
+
 ## What the report means
 
 | Field | Meaning |
@@ -305,7 +324,7 @@ blood build moroi --target wasm32-unknown-unknown --emit cdylib -o build/moroi.w
 
 `blood bench moroi` times grading, the search for clicks, denoising and whole restorations at 44.1 and 96 kHz. Save a run with `--save FILE` before a change and pass `--compare FILE` after it. `moroi/reference_tests.blood` holds the plain versions of what was made faster, and the tests that the fast ones give the very same samples.
 
-`tools/check_folder.py build/fixture` restores a folder of tagged sides and has ffmpeg read the results. `tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. `tools/check_clicks.py --baseline tools/clicks_made.json` counts the clicks that are found, missed and imagined for each preset and kind of music, and fails if there are more of the last two than before. By default both the music and the noise are synthetic, so its rates say what a change did, not how well real records fare; `--noise DIR` and `--music DIR` take recordings. `node tools/check_wasm.mjs build/fixture` runs the wasm module in Node: its reports must be those of the command, and its samples the same but for the rounding to 24 bits. `tools/check_archive.sh build/fixture` unpacks what `tools/pack.sh` packed and tries it. CI runs all of this for every push, on Linux x86-64, Linux arm64 and macOS arm64. Homebrew has no `fdkaac` any more, so the Mac leaves out the files that it would make.
+`tools/check_folder.py build/fixture` restores a folder of tagged sides and has ffmpeg read the results. `tools/check_page.py build/fixture` tries the server's page in a browser, and `tools/check_tui.py build/fixture` the terminal version in a terminal. `tools/check_codecs.py build/fixture` compares the decoders with FFmpeg, mpg123 and faad, on files made by common encoders and on random ones with features that encoders hardly use, and feeds them broken files. `tools/check_ffmpeg.py build/fixture` checks what is left to ffmpeg, and that it is stopped when it should be. `tools/check_clicks.py --baseline tools/clicks_made.json` counts the clicks that are found, missed and imagined for each preset and kind of music, and fails if there are more of the last two than before. By default both the music and the noise are synthetic, so its rates say what a change did, not how well real records fare; `--noise DIR` and `--music DIR` take recordings. `node tools/check_wasm.mjs build/fixture` runs the wasm module in Node: its reports must be those of the command, and its samples the same but for the rounding to 24 bits. `tools/check_listening.py build/fixture` takes the listening test in a browser. `tools/check_archive.sh build/fixture` unpacks what `tools/pack.sh` packed and tries it. CI runs all of this for every push, on Linux x86-64, Linux arm64 and macOS arm64. Homebrew has no `fdkaac` any more, so the Mac leaves out the files that it would make.
 
 To release, set the new version in every `package.blood`, in the three programs and in `VERSION` in `moroi-cli/main.blood`, run `blood pkg lock`, and merge that. `tools/version.sh` tells whether one was missed. Then publish a release on GitHub whose tag is `v` and that version. Then `.github/workflows/release.yml` tests the tag, builds the programs on a machine of each of the three kinds, and attaches an archive for each with their checksums. If a check fails on any of them, the release stays without files, and the failed run says why.
 
