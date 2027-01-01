@@ -71,12 +71,14 @@ pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     if x.len() < n { return .None }
     let Bounds { music, groove } = bounds_of(x, 1, 0, rate)
     let moment = find_hiss(x, rate)
-    // A pause within the music shows its noise. Without one, all counts where the needle was never up. Else the music does, and the
-    // groove before and after it.
-    let paused = moment is .Some(h) && h.from >= music.from && h.to <= music.to
-    let down = groove.from == 0 && groove.to == x.len()
-    let power = smooth_floor(stretch_of(x, 1, if down && !paused { groove } else { music }, n), n) ?? { return .None }
-    if !down && !paused {
+    let power = smooth_floor(stretch_of(x, 1, music, n), n) ?? { return .None }
+    if groove.from == 0 && groove.to == x.len() {
+        // The needle was never up, as far as can be told, so all counts. But music that begins as soon as the needle is down leaves no
+        // groove to tell by. Then a pause within the music does, where the noise is much louder than the faintest of all.
+        let paused = moment is .Some(h) && h.from >= music.from && h.to <= music.to
+        if smooth_floor(x, n) is .Some(all) && (!paused || treble_of(all) >= treble_of(power) * db_power(-GROOVE_BELOW_DB)) { power = all.clone() }
+    } else if !(moment is .Some(h) && h.from >= music.from && h.to <= music.to) {
+        // Without a pause, the groove before and after the music shows its noise.
         for beside in [Piece { from: groove.from, to: music.from }, Piece { from: music.to, to: groove.to }] {
             if beside.to - beside.from < GROOVE_FRAMES * n { continue }
             let .Some(bare) = smooth_floor(x[beside.from..beside.to], n) else { continue }
@@ -102,6 +104,13 @@ priv fn smooth_floor(x: [f32], n: u64) -> Option<Vec<f64>> {
     for b in 0..n / 2 { power.push(near_median(floor, b, std.num.min(b / 4, NOISE_SPREAD), 0)) }
     power.push(power[n / 2 - 1])
     .Some(move power)
+}
+
+/// The upper seven eighths of the bins together, where there is more hiss than bass notes.
+priv fn treble_of(power: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for p in power[power.len() / 8..] { sum += p }
+    sum
 }
 
 /// Turns the noise in `noise` down by up to `most` dB.
