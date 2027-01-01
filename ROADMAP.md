@@ -130,7 +130,7 @@ What is left:
 
 Done in 0.16.0, the first release with three archives.
 
-- **Linux arm64 and macOS arm64** build, test and pack their own programs in CI, next to Linux x86-64. `tools/check_archive.sh` then unpacks each archive on its system, and restores and grades a fixture with it. A release gets its files only if all three pass.
+- **Linux arm64 and macOS arm64** build, test and pack their own programs in CI, next to Linux x86-64. `tools/check_archive.sh` then unpacks each archive on its system, and restores and grades a fixture with it. A release gets its files only if all three pass. Since 1.2.0, Linux doesn't wait for macOS, because GitHub doesn't always have a Mac free.
 - **CI runs the wasm module** on both kinds of Linux. For two fixtures the reports are exactly those of the command. With each preset the samples differ by 1.9e-7 at most, which is the rounding to 24 bits.
 - **A page that restores in the browser: not now.** It would work, and recordings would never leave the computer. One run each of `vinyl` in Node, on one thread of a 4-core machine, without reading or writing a file:
 

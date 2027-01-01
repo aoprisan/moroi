@@ -1,0 +1,46 @@
+# Attaches the programs that a run of `release` or `ci` has built and checked to the release of the same commit.
+# `release` uses it. By hand, it attaches what a run built that couldn't finish. GitHub keeps that for 7 days.
+name: attach
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+      run: { type: string, required: true }
+      system: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      tag: { type: string, required: true, description: "The tag of the release, such as v1.2.0" }
+      run: { type: string, required: true, description: "The number in the address of the run that built the programs" }
+      system: { type: choice, required: true, options: [linux, macos], description: "Which programs" }
+permissions:
+  contents: read
+jobs:
+  attach:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      RUN: ${{ inputs.run }}
+      SYSTEM: ${{ inputs.system }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The run has built this release
+        run: |
+          built=$(gh api "repos/$REPO/actions/runs/$RUN" --jq 'select(.event == "release" or .event == "push") | .head_sha')
+          tagged=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          [ -n "$built" ] && [ "$built" = "$tagged" ] || { echo "::error::Run $RUN has not built $TAG."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-${{ inputs.system }}-*
+          path: build/parts
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - run: sh tools/gather.sh "$SYSTEM" "${TAG#v}"
+      - run: sh tools/attach.sh "$REPO" "$TAG" build/release

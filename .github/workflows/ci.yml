@@ -3,6 +3,8 @@ on:
   push:
   pull_request:
   workflow_call: # From release.yml, which attaches what is packed here.
+    inputs:
+      machines: { type: string, required: true }
 permissions:
   contents: read
 jobs:
@@ -11,10 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { system: linux-x86-64, machine: ubuntu-24.04 }
-          - { system: linux-arm64, machine: ubuntu-24.04-arm }
-          - { system: macos-arm64, machine: macos-15 }
+        include: >-
+          ${{ fromJSON(inputs.machines || '[
+          { "system": "linux-x86-64", "machine": "ubuntu-24.04" },
+          { "system": "linux-arm64", "machine": "ubuntu-24.04-arm" },
+          { "system": "macos-arm64", "machine": "macos-15" }]') }}
     name: gate (${{ matrix.system }})
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 40
