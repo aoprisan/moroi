@@ -364,7 +364,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 }
             }
             v.leaf("p", [("class", "soft")], "Gentle click repair keeps more of the music. Strong removes more damage. Reduce hiss before raising the volume. Rebuilding clipped peaks makes the result quieter.")
-            v.leaf("p", [("class", "soft")], "Splitting a recording gives you the whole side and each track separately. Choose the track count if the silences are short, or write down the titles: then there are as many tracks as titles, and each gets its own.")
+            v.leaf("p", [("class", "soft")], "Splitting a recording gives you the whole side and each track separately. Choose the track count if the silences are short, or write down the titles: then there are as many tracks as titles, and each gets its own. For a live record or a medley, write before each title when it begins, such as 3:21.")
             v.leaf("p", [("class", "soft")], "Trying 30 seconds first shows soon whether the settings are right. One button then restores all of it. Where there is only hiss is easier to choose on the outline of a result.")
             v.leaf("p", [("class", "soft")], "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has.")
             v.leaf("p", [("class", "soft"), ("id", "about-speed")], "Speed and pitch change together, for a tape or record that was played too fast or too slow. −1.5 is 1.5 percent slower, 33:45 is for a 45 that was recorded at 33, and 446:440 is for an A that sounds at 446 Hz.")
@@ -522,7 +522,7 @@ priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<mor
     let few = moroi_jobs.few_tracks(all.len(), wanted)
     if few != "" { v.leaf("p", [("id", "few"), ("class", "soft")], few) }
     if all.len() == 0 { return }
-    let titles: Vec<str> = if order is .Some(o) && o.titles.len() == all.len() { o.titles.clone() } else { [] }
+    let titles: Vec<str> = if order is .Some(o) && o.titles.len() == all.len() { moroi_cli.plain_titles(o.titles) } else { [] }
     v.el("table", [("id", "tracks")]) { mut v =>
         v.el("thead", []) { mut v => v.el("tr", []) { mut v => for name in ["Track", "Start", "Length", "Download"] { v.leaf("th", [("scope", "col")], name) } } }
         v.el("tbody", []) { mut v =>

@@ -94,61 +94,6 @@ fn Recipe.count(r: Recipe) -> Option<Option<u64>> fails { Fault } {
     .Some(count_with(.Some(n), r.titles)?)
 }
 
-/// How many tracks to look for: as many as were asked for, or as there are titles.
-pub fn count_with(asked: Option<u64>, titles: Vec<str>) -> Option<u64> fails { Fault } {
-    let given = titles.len()
-    if given == 0 { return asked }
-    if given > 40 { fail Fault { msg: "there are $given titles, and a recording can have 40 tracks at most" } }
-    if asked is .Some(n) && n != given { fail Fault { msg: "there are $given titles for $n tracks" } }
-    .Some(given)
-}
-
-/// More than any titles take.
-priv const MOST_TITLES: u64 = 100_000
-
-/// The titles for the recording at `path`: one on each line of the file `from`, or of the `.txt` file next to the recording if
-/// that is `auto`. Empty lines don't count.
-pub fn titles_for(path: str, from: Option<str>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
-    let asked = from ?? { return [] }
-    let file = if asked == "auto" { titles_path(path) } else { asked.clone() }
-    let data = std.sys.Fs.read_regular_bounded(file, MOST_TITLES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$file: ${kind.message()}" } }
-    let found = titles_in(data) catch { Fault { msg } => fail Fault { msg: "$file: $msg" } }
-    if found.len() == 0 { fail Fault { msg: "$file: there are no titles in it" } }
-    found
-}
-
-/// `Side A.txt` for `Side A.flac`.
-fn titles_path(recording: str) -> str {
-    let name = file_name(recording)
-    "${recording[0..recording.len() - name.len()]}${stem_of(name)}.txt"
-}
-
-fn titles_in(data: [u8]) -> Vec<str> fails { Fault } {
-    // Windows puts a mark at the start of some text files.
-    let from: u64 = if data.len() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf { 3 } else { 0 }
-    let text = std.text.from_utf8_slice(data[from..data.len()]) catch { _ => fail Fault { msg: "is not text in UTF-8" } }
-    let out: Vec<str> = []
-    for line in text.lines() {
-        let title = line.trim()
-        if title.len() == 0 { continue }
-        if !is_title(title) { fail Fault { msg: "is not plain text" } }
-        out.push(title.clone())
-    }
-    out
-}
-
-/// Whether this is a line of text that is not empty.
-pub fn is_title(text: str) -> bool {
-    for b in std.bytes.of_str(text) { if b < 32 && b != 9 { return false } }
-    text.trim().len() > 0
-}
-
-/// Why tracks have no titles although there were some, for the end of the sentence on what was done.
-pub fn untitled_text(tracks: u64, titles: u64) -> str {
-    if titles == 0 || tracks == titles { return "" }
-    ", but left the titles out, because there are $titles titles and $tracks tracks"
-}
-
 /// The options that say the same as `r`.
 fn Recipe.options(r: Recipe) -> Vec<str> {
     let out: Vec<str> = ["--preset=${r.preset}", "--clicks=${r.clicks}", "--first-track=${r.first_track}"]

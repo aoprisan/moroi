@@ -48,7 +48,7 @@ pub enum Command {
         tracks: Option<str>,
         @cli.Command(help: "The number of the first track, if the record begins on another side. 0 leaves the numbers out. A folder counts by itself", default: "1", value_name: "NUMBER")
         first_track: u64,
-        @cli.Command(help: "The titles of the tracks: a text file with one on each line, or auto for the .txt file next to the recording that has its name. As many tracks are saved", value_name: "FILE|auto")
+        @cli.Command(help: "The titles of the tracks: a text file with one on each line, each after the time it begins (3:21) if there are no silences between them, or auto for the .txt file next to the recording that has its name. As many tracks are saved", value_name: "FILE|auto")
         titles: Option<str>,
         @cli.Command(help: "Restore only this part, to try the settings: seconds such as 60-90, or auto for 30 seconds from the middle", value_name: "FROM-TO|auto")
         part: Option<str>,
@@ -69,7 +69,7 @@ pub enum Command {
         tracks: Option<u64>,
         @cli.Command(help: "The number of the first track, if the record begins on another side. 0 leaves the numbers out", default: "1", value_name: "NUMBER")
         first_track: u64,
-        @cli.Command(help: "Their titles: a text file with one on each line, or auto for the .txt file next to the recording that has its name", value_name: "FILE|auto")
+        @cli.Command(help: "Their titles: a text file with one on each line, each after the time it begins (3:21) if there are no silences between them, or auto for the .txt file next to the recording that has its name", value_name: "FILE|auto")
         titles: Option<str>,
         @cli.Command(help: "flac or wav with 24 bit, or mp3 with 320 kbit/s, which needs ffmpeg", default: "flac", value_name: "NAME")
         format: str,
@@ -215,6 +215,7 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     if count is .Some(_) { must_be_free([track_path(output, 1)])? }
     let Source { track, tags, sha256 } = read_tagged(input)?
     let rate = track.sample_rate
+    check_starts(input, track, recipe.titles)?
     let (before, from_s) = take_part(input, move track, recipe.part, mut settings)?
     tags = result_tags(tags, rate, before.stereo, container, place_of(before, from_s, recipe.part))
     let length = before.frames()
@@ -223,10 +224,10 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     tags.stretch(length, repaired.frames())
     let (after, rise) = raise_track_from(input, move repaired, how)?
     let seen = look_at(output, after)?
-    let found: Vec<moroi.Piece> = if count is .Some(n) { tracks_in(output, after, n)? } else { [] }
+    let stretch = after.frames().to_f64() / std.num.max(length, 1).to_f64()
+    let Cutting { pieces: found, titles } = if count is .Some(n) { tracks_with(output, after, n, recipe.titles, from_s, stretch)? } else { Cutting { pieces: [], titles: [] } }
     let tracks = track_places(found, after.sample_rate)
-    let titles: Vec<str> = if found.len() == recipe.titles.len() { recipe.titles.clone() } else { [] }
-    if titles.len() == 1 { tags.set("TITLE", titles[0]) }
+    if titles.len() == 1 && titles[0] != "" { tags.set("TITLE", titles[0]) }
     if count is .Some(_) && found.len() == 1 && recipe.first_track > 0 && tags.get("TRACKNUMBER") is .None { tags.set("TRACKNUMBER", "${recipe.first_track}") }
     if found.len() > 1 {
         let paths: Vec<str> = []
@@ -238,7 +239,7 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
         }
     }
     write_tagged(output, encode_from(move after, container, scratch_for(output))?, for_file(tags, rate, container))?
-    let summary = "${repairs_text(did, settings)}${rise_text(rise)}${untitled_text(found.len(), recipe.titles.len())}"
+    let summary = "${repairs_text(did, settings)}${rise_text(rise)}${untitled_text(found.len(), recipe.titles)}"
     let notes = Notes {
         moroi: VERSION.clone(), input: file_name(input), sha256, settings: recipe.clone(), before: .Some(first.clone())
         after: .Some(seen.report.clone()), summary: summary.clone(), tracks: tracks.clone()
@@ -252,7 +253,8 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     say(advice(output, seen.report, settings, if count is .Some(_) { 0 } else { seen.tracks }, seen.mono))?
 }
 
-priv fn nth(titles: Vec<str>, i: u64) -> Option<str> { if i < titles.len() { .Some(titles[i].clone()) } else { .None } }
+/// The title of track `i`, counted from 0, if it has one.
+pub fn nth(titles: Vec<str>, i: u64) -> Option<str> { if i < titles.len() && titles[i] != "" { .Some(titles[i].clone()) } else { .None } }
 
 /// Fails if there is a file at one of these paths. Ask before the first is written, so that it's all or nothing.
 priv fn must_be_free(paths: Vec<str>) needs { std.sys.Fs } fails { Fault } {
@@ -269,7 +271,8 @@ priv fn split(input: str, folder: str, asked: Option<u64>, first: u64, titles: V
     let Source { track, tags, .. } = read_tagged(input)?
     let side = move track
     let _ = fit_scale(mut side.samples)
-    let found = tracks_in(input, side, count)?
+    check_starts(input, side, titles)?
+    let Cutting { pieces: found, titles: names } = tracks_with(input, side, count, titles, 0.0, 1.0)?
     if found.len() == 0 { fail Fault { msg: "$input: holds only silence" } }
     let stem = stem_of(file_name(input))
     let paths: Vec<str> = []
@@ -279,13 +282,12 @@ priv fn split(input: str, folder: str, asked: Option<u64>, first: u64, titles: V
     must_be_free(paths)?
     let rate = side.sample_rate.to_f64()
     tags = result_tags(tags, side.sample_rate, side.stereo, container, .None)
-    let names: Vec<str> = if found.len() == titles.len() { titles.clone() } else { [] }
     for i in 0..found.len() {
         let p = found[i]
         write_tagged(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?, for_file(track_tags(tags, i + 1, first, nth(names, i), p), side.sample_rate, container))?
         say("${paths[i]}: from ${duration(p.from.to_f64() / rate)}, ${duration((p.to - p.from).to_f64() / rate)} long\n")?
     }
-    if names.len() < titles.len() { say("the tracks have no titles, because there are ${titles.len()} titles and ${found.len()} tracks\n")? }
+    if untitled_text(found.len(), titles) != "" { say("the tracks have no titles, because there are ${titles.len()} titles and ${found.len()} tracks\n")? }
     if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }
 }
 

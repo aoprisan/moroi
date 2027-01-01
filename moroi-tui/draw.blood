@@ -137,7 +137,7 @@ priv fn about(s: State) -> str {
         n if n == VOLUME => "Hiss gets louder with the music, so turn it down first. −14 LUFS is what streaming services play at, and holds back the highest peaks."
         n if n == DECLIP => "Rebuild peaks that were recorded too loud. The result gets quieter."
         n if n == DROPOUTS => "Only for tape, in stereo. Fills short moments where one channel sinks."
-        n if n == TRACKS => "For a whole side of a record. You get the whole side too. The number from the sleeve helps when the silences are short. Titles are in a text file with the name of the recording, one on each line."
+        n if n == TRACKS => "For a whole side of a record. You get the whole side too. The number from the sleeve helps when the silences are short. Titles are in a text file with the name of the recording, one on each line. With times before them, such as 3:21, the tracks begin there."
         n if n == PART => "Half a minute from the middle is done soon, and shows whether the settings are right. Then one key restores all of it."
         n if n == FORMAT => "FLAC and WAV keep everything, and FLAC files are smaller. MP3 is far smaller and plays anywhere, but loses a little. It needs ffmpeg."
         n if n == CURVE => "Only for transfers made without one, such as with a flat preamplifier."
@@ -520,7 +520,7 @@ priv fn track_list(mut v: tui.View<Msg>, s: State) {
     if all.len() == 0 { quiet(mut v, "There are none."); return }
     let room = panel_room(s)
     let first = window(s.top, all.len(), room)
-    let titles: Vec<str> = if s.order is .Some(o) && o.titles.len() == all.len() { o.titles.clone() } else { [] }
+    let titles: Vec<str> = if s.order is .Some(o) && o.titles.len() == all.len() { moroi_cli.plain_titles(o.titles) } else { [] }
     v.text("  Track   Start  Length      Size   Enter plays it", foreground: th.quiet.foreground)
     for i in first..std.num.min(all.len(), first + room) {
         let on = i == s.top

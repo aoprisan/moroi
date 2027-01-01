@@ -306,8 +306,19 @@ def splits(page, data, fixtures):
     assert "TITLE=<b>Second</b> & last".encode() in (data / page.url.split("/")[-1] / "track-2").read_bytes()[:5000]
     page.get_by_role("link", name="Try other settings").click()
     expect(titles).to_have_value("Où est-tu?\n<b>Second</b> & last")
+    # With times, the tracks begin there.
+    titles.fill("0:02 One\n0:05.5 Two\n0:08 Three")
+    before = page.url
+    page.get_by_role("button", name="Restore again").click()
+    page.wait_for_url(lambda url: url != before and not url.endswith("again"))
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(rows).to_have_count(3)
+    expect(rows.nth(1).get_by_role("rowheader")).to_have_text("2  Two")
+    report = json.loads((data / page.url.split("/")[-1] / "report.json").read_text())
+    assert [t["from_s"] for t in report["tracks"]] == [2, 5.5, 8], report["tracks"]
+    page.get_by_role("link", name="Try other settings").click()
     page.go_back()
-    ok("tracks get the titles that are typed in, and a wrong number of them is refused")
+    ok("tracks get the titles that are typed in, begin at their times, and a wrong number of them is refused")
     ok("hiss and tracks are pointed out, a button deals with each, and tracks download one by one or as a ZIP file")
 
 

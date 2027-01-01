@@ -82,7 +82,7 @@ priv fn answer_of(program: str, path: str, move then: Vec<str>) -> Vec<u8> needs
     let all = std.bytes.Bytes.new()
     let whole = false
     loop {
-        let n = std.sys.IoChild.read_stdout_within(mut child, mut all, PATIENCE_S * 1_000_000_000) catch { _ => break }
+        let n = std.sys.IoChild.read_stdout_within(mut child, mut all, PATIENCE_S * 1_000_000_000) catch { std.sys.IoError { .. } => break }
         if n == 0 { whole = true; break }
         if all.view_of().len() > MOST_ANSWER { break }
     }

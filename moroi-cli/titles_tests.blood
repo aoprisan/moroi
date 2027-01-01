@@ -1,0 +1,36 @@
+namespace moroi_cli
+
+test "times before the titles say where tracks begin" {
+    let all = starts_in(["0:00 So What", "9:22.5\tFreddie  Freeloader", "1:03:21 4:33"]) ?? []
+    assert all.len() == 3 && all[0] == Start { from_s: 0.0, to_s: .None, title: "So What" } && all[1] == Start { from_s: 562.5, to_s: .None, title: "Freddie  Freeloader" }
+    assert all[2] == Start { from_s: 3801.0, to_s: .None, title: "4:33" }
+    assert plain_titles(["0:00 a", "1:00 b"]) == ["a", "b"]
+    // Labels from Audacity: a region, and a point without a name.
+    let labels = starts_in(["0.500000\t201.250000\tSo What", "210.000000\t210.000000"]) ?? []
+    assert labels == [Start { from_s: 0.5, to_s: .Some(201.25), title: "So What" }, Start { from_s: 210.0, to_s: .None, title: "" }]
+    assert titles_in(b"1.0\t2.0\ta\n\\\t100.0\t200.0\n")? == ["1.0\t2.0\ta"]
+}
+
+test "titles that only look like times stay titles" {
+    for list in [["4:33 for Piano", "Blue in Green"], ["1:2 a", "3:4 b"], ["1:75 a", "2:00 b"], ["nan\t1.0\ta", "2.0\t3.0\tb"], ["1e3\t2000.0\ta", "2.0\t3.0\tb"], [":10 a", ":20 b"], ["5.0\t2.0\ta", "6.0\t7.0\tb"]] {
+        let titles: Vec<str> = list.to_vec()
+        assert starts_in(titles) is .None && plain_titles(titles) == titles && count_with(.None, titles)? == .Some(2)
+    }
+    assert starts_in(["4:33 for Piano"]) is .None && starts_in([]) is .None
+    // Lengths, not starts.
+    assert (try count_with(.None, ["4:05 a", "3:21 b"])) is .Err(e) && e.msg.contains("must grow")
+}
+
+test "tracks are cut at their times, in a part and at another speed too" {
+    // Ten seconds without a gap.
+    let t = Track { sample_rate: 8_000, stereo: true, samples: Vec.filled(160_000, 0.1) }
+    let titles: Vec<str> = ["0:02 a", "0:04 b", "0:07 c"]
+    check_starts("x", t, titles)?
+    let all = tracks_with("x", t, .Some(3), titles, 0.0, 1.0)?
+    assert all.pieces == [moroi.Piece { from: 16_000, to: 32_000 }, moroi.Piece { from: 32_000, to: 56_000 }, moroi.Piece { from: 56_000, to: 80_000 }] && all.titles == ["a", "b", "c"]
+    // It was 20 seconds long, from the fifth of 30 on: twice as fast now. The first two tracks were over by then.
+    let later = tracks_with("x", t, .Some(3), titles, 5.0, 0.5)?
+    assert later.pieces == [moroi.Piece { from: 0, to: 8_000 }, moroi.Piece { from: 8_000, to: 80_000 }] && later.titles == ["b", "c"]
+    assert untitled_text(2, titles) == "" && untitled_text(2, ["a", "b", "c"]) != ""
+    assert (try check_starts("x", t, ["0:02 a", "0:10 b"])) is .Err(e) && e.msg == "x: is 0:10 long, and a track begins at 0:10"
+}
