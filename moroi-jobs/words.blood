@@ -208,6 +208,22 @@ pub fn choices_with(o: Order, extra: Extra) -> Choices {
     c
 }
 
+/// The choices behind `o`, with the places of the tracks that it gave, `all`, written down to be corrected. They are in the time
+/// of the recording, not of a result that plays faster.
+pub fn choices_with_places(o: Order, all: Vec<Cut>) -> Choices {
+    let c = choices_from(o)
+    let by: f64 = (moroi_cli.speed_of(o.speed) catch { moroi_cli.Fault { .. } => .None }) ?? 1.0
+    let titles: Vec<str> = if o.titles.len() == all.len() { moroi_cli.plain_titles(o.titles) } else { [] }
+    let lines: Vec<str> = []
+    for i in 0..all.len() {
+        let from = all[i].from_s * by
+        lines.push(moroi_cli.place_line(from, from + all[i].seconds * by, moroi_cli.nth(titles, i) ?? ""))
+    }
+    c.titles = std.text.join(lines, "\n")
+    if lines.len() > 0 { c.tracks = "0" }
+    c
+}
+
 /// 6 and not 6.0, as in the form.
 pub fn plain(x: f64) -> str { if x == std.f64.floor(x) && x.abs() < 1.0e9 { "${x.to_i64()}" } else { "$x" } }
 

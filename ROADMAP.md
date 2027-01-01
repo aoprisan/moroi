@@ -122,6 +122,7 @@ Done in 0.16.0. `tools/check_folder.py` has a FLAC, an MP3, an M4A, a WAV and a 
 What is left:
 
 - Tags and covers of files that only ffmpeg reads are kept since the version after 1.0.0; only the first picture, though. The `bext` chunk of broadcast WAV files is kept since 0.17.0. `tools/check_folder.py` has ffmpeg write one, and read it from the results. Since 1.0.0, marks (`cue`), `iXML` and `axml` are kept as well, in WAV and FLAC. Chunks of other kinds are lost, such as `smpl` and the Audio Definition Model.
+- Live records and medleys have no silences to split at. Since the version after 1.0.0, times can be written before the titles, or taken from Audacity, and what was found can be corrected. Nothing finds such places by itself.
 - Titles of tracks are typed in, on the page or into a text file. Looking them up in a database of records would need the network.
 
 ### M8: More machines

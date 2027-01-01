@@ -63,7 +63,7 @@ pub fn untitled_text(tracks: u64, titles: Vec<str>) -> str {
 struct Start { from_s: f64, to_s: Option<f64>, title: str }
 
 /// Where the tracks begin, if each line starts with a time and they are in order: `3:21 Blue in Green`, or a label from Audacity. One
-/// line alone is a title, such as "4:33 for Piano", unless it is such a label.
+/// line alone is a title, such as "4:33 for Piano", unless it is such a label or says when the track ends.
 fn starts_in(titles: Vec<str>) -> Option<Vec<Start>> { if out_of_order(titles) { .None } else { times_in(titles) } }
 
 /// Whether the titles come with the times at which the tracks begin.
@@ -81,8 +81,9 @@ priv fn times_in(titles: Vec<str>) -> Option<Vec<Start>> {
     let labels = true
     for line in titles {
         let one = label_in(line) ?? {
-            labels = false
-            time_and_title(line) ?? { return .None }
+            let typed = time_and_title(line) ?? { return .None }
+            if typed.to_s is .None { labels = false }
+            typed
         }
         out.push(move one)
     }
@@ -101,11 +102,24 @@ priv fn label_in(line: str) -> Option<Start> {
     .Some(Start { from_s, to_s: if to_s > from_s { .Some(to_s) } else { .None }, title })
 }
 
-/// `3:21 Blue in Green` or `1:03:21.5 Flamenco Sketches`.
+/// `3:21 Blue in Green`, `1:03:21.5 Flamenco Sketches`, or `0:02.1-3:20.4 So What` with the end too.
 priv fn time_and_title(line: str) -> Option<Start> {
-    let flat = line.replace("\t", " ")
-    let at = flat.find(" ") ?? { return .None }
+    let flat = line.replace("\t", " ").trim().clone()
+    let at = flat.find(" ") ?? flat.len()
     let time = flat[0..at].clone()
+    let mid = time.find("-") ?? time.len()
+    let from_s = clock_in(time[0..mid]) ?? { return .None }
+    let to_s: Option<f64> = .None
+    if mid < time.len() {
+        let end = clock_in(time[mid + 1..time.len()]) ?? { return .None }
+        if end <= from_s { return .None }
+        to_s = .Some(end)
+    }
+    .Some(Start { from_s, to_s, title: flat[at..flat.len()].trim().clone() })
+}
+
+/// Seconds for `3:21.5` or `1:03:21.5`.
+priv fn clock_in(time: str) -> Option<f64> {
     let parts = time.split(":")
     if parts.len() < 2 || parts.len() > 3 { return .None }
     let all: f64 = 0.0
@@ -117,8 +131,17 @@ priv fn time_and_title(line: str) -> Option<Start> {
         if i > 0 && (v >= 60.0 || part.len() < 2) { return .None }
         all = all * 60.0 + v
     }
-    .Some(Start { from_s: all, to_s: .None, title: flat[at..flat.len()].trim().clone() })
+    .Some(all)
 }
+
+/// The line for a track: `0:02.1-3:20.4 So What`. It is a tenth of a second longer at most.
+pub fn place_line(from_s: f64, to_s: f64, title: str) -> str {
+    let first = std.f64.floor(std.f64.max(from_s, 0.0) * 10.0 + 1.0e-6).to_u64()
+    let last = std.num.max(std.f64.ceil(to_s * 10.0 - 1.0e-6).to_u64(), first + 1)
+    "${clock(first)}-${clock(last)} $title".trim().clone()
+}
+
+priv fn clock(tenths: u64) -> str { "${tenths / 600}:${two_digits(tenths / 10 % 60)}.${tenths % 10}" }
 
 /// Digits, maybe with a fraction. Nothing that a number could be besides, such as `1e9` or `nan`.
 priv fn seconds_in(text: str) -> Option<f64> {

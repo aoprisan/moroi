@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LIST = ROOT / "tools/stable.txt"
-COMMANDS = [["moroi"], ["moroi", "analyze"], ["moroi", "restore"], ["moroi", "split"], ["moroi", "curves"], ["moroi-server", "serve"], ["moroi-tui"]]
+COMMANDS = [["moroi"], ["moroi", "analyze"], ["moroi", "restore"], ["moroi", "split"], ["moroi", "tracks"], ["moroi", "curves"], ["moroi-server", "serve"], ["moroi-tui"]]
 # What programs read as JSON.
 JSON = """
 moroi.Report moroi.Merge

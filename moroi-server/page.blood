@@ -15,6 +15,8 @@ pub struct Page {
     id: str
     /// Choosing other settings for that job's recording.
     again: bool
+    /// Whether it starts with the places of the tracks that were found.
+    places: bool = false
     job: Option<moroi_jobs.Status>
     order: Option<moroi_jobs.Order>
     outcome: Option<moroi_jobs.Outcome>
@@ -79,10 +81,13 @@ impl dreyri.Live<Msg> for Page {
 
     fn visit(mut m: Page, url: dreyri.Url, mut fx: dreyri.Effects<Msg>) -> bool {
         let again = url.at("/jobs/{id}/again")
+        let places = url.at("/jobs/{id}/places")
+        if places is .Some(_) { again = places.clone() }
         let id = if again is .Some(p) { p.get("id") } else if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
         if url.path != "/" && !moroi_jobs.is_id(id) { return false }
         open_job(mut m, id)
         m.again = again is .Some(_)
+        m.places = places is .Some(_)
         if id != "" { look(mut m, mut fx) }
         true
     }
@@ -142,7 +147,10 @@ impl dreyri.Live<Msg> for Page {
                 m.asking = false
                 if job.id == m.id {
                     // Only once, so that nothing changes under the person's hands.
-                    if m.again && m.order is .None { m.choices = moroi_jobs.choices_from(order) }
+                    if m.again && m.order is .None {
+                        let found: Vec<moroi_jobs.Cut> = if m.places && outcome is .Some(o) && o.tracks is .Some(all) { all.clone() } else { [] }
+                        m.choices = if found.len() > 0 { moroi_jobs.choices_with_places(order, found) } else { moroi_jobs.choices_from(order) }
+                    }
                     m.order = .Some(order.clone())
                     m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = ""
                 }
@@ -309,7 +317,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     pick(mut v, "tracks", c.tracks, ways)
                 }
                 option(mut v, "titles", "Track titles, one per line") { mut v =>
-                    v.leaf("textarea", [("id", "titles"), ("name", "titles"), ("rows", "2"), ("maxlength", "6000"), ("placeholder", "Side A 01, Side A 02, …")], c.titles)
+                    v.leaf("textarea", [("id", "titles"), ("name", "titles"), ("rows", "${std.num.clamp(c.titles.lines().len() + 1, 2, 14)}"), ("maxlength", "6000"), ("placeholder", "Side A 01, Side A 02, …")], c.titles)
                 }
                 option(mut v, "part", "How much") { mut v =>
                     let ways = moroi_jobs.parts()
@@ -527,7 +535,7 @@ priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<mor
         v.el("tbody", []) { mut v =>
             for i in 0..all.len() {
                 v.el("tr", []) { mut v =>
-                    v.leaf("th", [("scope", "row")], if titles.len() > 0 { "${i + 1}  ${titles[i]}" } else { "${i + 1}" })
+                    v.leaf("th", [("scope", "row")], if titles.len() > 0 && titles[i] != "" { "${i + 1}  ${titles[i]}" } else { "${i + 1}" })
                     v.leaf("td", [], moroi_cli.duration(all[i].from_s))
                     v.leaf("td", [], moroi_cli.duration(all[i].seconds))
                     v.el("td", []) { mut v => v.leaf("a", [("href", "/api/jobs/${job.id}/tracks/${i + 1}"), ("download", ""), ("aria-label", "Download track ${i + 1}, ${moroi_jobs.megabytes(all[i].size)}")], moroi_jobs.megabytes(all[i].size)) }
@@ -535,10 +543,10 @@ priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<mor
             }
         }
     }
-    if zip > 0 {
-        v.el("div", [("class", "actions")]) { mut v =>
-            v.leaf("a", [("id", "all"), ("class", "button"), ("href", "/api/jobs/${job.id}/tracks"), ("download", "")], "Download all (${moroi_jobs.megabytes(zip)}, ZIP)")
-        }
+    v.el("div", [("class", "actions")]) { mut v =>
+        if zip > 0 { v.leaf("a", [("id", "all"), ("class", "button"), ("href", "/api/jobs/${job.id}/tracks"), ("download", "")], "Download all (${moroi_jobs.megabytes(zip)}, ZIP)") }
+        // A part of a recording doesn't have the places of all tracks.
+        if order is .Some(o) && o.part is .None && job.phase is .Done { v.link([("class", "button plain")], "/jobs/${job.id}/places", "Correct where they begin") }
     }
 }
 

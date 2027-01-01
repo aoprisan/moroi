@@ -125,6 +125,13 @@ test "tracks get the titles of a list, or keep their numbers if it does not fit"
         assert fx_title(dir.join("timed 02.flac")?) == "Middle"
         run(cli.parse<Command>(["split", file.clone(), dir.join("cut")?, "--titles", list.clone()])?)?
         assert fx_title(dir.join("cut/Side A 03.flac")?) == "Late"
+        // What is found can be listed, for correction.
+        let before = std.sys.Stdio.Capture.stdout_text()?.len()
+        run(cli.parse<Command>(["tracks", file.clone(), "--tracks", "2"])?)?
+        let listed = std.sys.Stdio.Capture.stdout_text()?
+        let places = starts_in(titles_in(std.bytes.of_str(listed[before..listed.len()]))?) ?? []
+        // The music is from 2 to 9 and from 11 to 18 seconds, with room around it.
+        assert places.len() == 2 && places[0].from_s > 1.5 && places[0].from_s < 2.0 && places[1].from_s > 10.5 && places[1].from_s < 11.0
         std.sys.Fs.write(list, b"0:01 Early\n0:20 Never")?
         assert (try run(cli.parse<Command>(["split", file.clone(), dir.join("bad")?, "--titles", list.clone()])?)) is .Err(e) && "$e".contains("0:20 long")
         // The list belongs to this recording, and the notes are for others too.

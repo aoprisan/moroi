@@ -237,7 +237,7 @@ test "a recording is restored, shown, saved and split without touching the origi
         s.screen = .Job
         // The other settings start from these.
         let _ = key(mut s, 111, 0)
-        assert s.screen is .Form && s.again == id && s.choices.tracks == "2" && s.line == PRESET
+        assert s.screen is .Form && s.again == id && s.choices.tracks == TITLED && s.choices.titles == "" && s.line == PRESET
         let _ = update(mut s, again)
         assert s.jobs.len() == 2 && s.jobs[1].from == path && s.again == ""
         let _ = update(mut s, gone)

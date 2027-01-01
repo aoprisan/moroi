@@ -74,6 +74,13 @@ pub enum Command {
         @cli.Command(help: "flac or wav with 24 bit, or mp3 with 320 kbit/s, which needs ffmpeg", default: "flac", value_name: "NAME")
         format: str,
     }
+    /// List where the tracks of a record side are, to correct the list by hand and split there
+    Tracks {
+        @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file")
+        input: str,
+        @cli.Command(help: "How many tracks there are, 1 to 40. Otherwise every clear silence separates two", value_name: "NUMBER")
+        tracks: Option<u64>,
+    }
     /// List the playback curves
     Curves
 }
@@ -198,6 +205,7 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             }
         }
         .Split { input, folder, tracks, first_track, titles, format } => split(input, folder, tracks, first_track, titles_for(input, titles)?, format)?
+        .Tracks { input, tracks } => list_tracks(input, tracks)?
         .Curves => say(curves_text())?
     }
 }
@@ -289,6 +297,15 @@ priv fn split(input: str, folder: str, asked: Option<u64>, first: u64, titles: V
     }
     if untitled_text(found.len(), titles) != "" { say("the tracks have no titles, because there are ${titles.len()} titles and ${found.len()} tracks\n")? }
     if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }
+}
+
+/// One line for each track, as `--titles` takes them, so that only the titles are missing.
+priv fn list_tracks(input: str, count: Option<u64>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let side = read_track(input)?
+    let found = tracks_in(input, side, count)?
+    if found.len() == 0 { fail Fault { msg: "$input: holds only silence" } }
+    for p in track_places(found, side.sample_rate) { say("${place_line(p.from_s, p.from_s + p.seconds, "")}\n")? }
+    if count is .Some(n) && found.len() < n { std.sys.Stdio.eprintln("found silences for only ${found.len()} of $n tracks") }
 }
 
 /// Where the tracks of `t` are. `path` only names it in errors.
