@@ -77,3 +77,24 @@ test "a report tells hiss that can be heard" {
     // One channel is enough.
     assert analyze(weave(x, loud))?.report.is_hissy()
 }
+
+test "digital silence around a recording does not keep its hiss" {
+    // Music that never pauses, so that only the quietest moments can tell the hiss.
+    let x = fx_music(TEN_S, 4)
+    fx_add(mut x, fx_white(TEN_S, 0.003, 8))
+    fx_add_hum(mut x, 50.0, 0.01)
+    let padded: Vec<f32> = Vec.filled(TEN_S / 3, 0.0)
+    padded.append_copy(x)
+    for _ in 0..TEN_S / 3 { padded.push(0.0) }
+    // The filters for hum and rumble come first, and ring on into the silence.
+    let how = Settings { denoise: .Some(Reduction(12.0)), ..Settings.tape() }
+    let plain = restore_mono(x, FS_OK, how)?
+    let got = restore_mono(padded, FS_OK, how)?
+    assert got.denoised && got.hum_hz == .Some(50)
+    let same = got.samples[TEN_S / 3..TEN_S / 3 + TEN_S].to_vec()
+    let (a, b) = (noise_floor_db(plain.samples, FS_OK), noise_floor_db(same, FS_OK))
+    // Of 12 dB asked for, 8.7 show in this measure, which also takes in some of the music. Padded, it was nothing once.
+    assert a < noise_floor_db(x, FS_OK) - 8.0 && (a - b).abs() < 1.0
+    // And the floor of all of it is that of the music's part, not of the silence.
+    assert (noise_floor_db(got.samples, FS_OK) - b).abs() < 1.5
+}

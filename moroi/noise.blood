@@ -12,6 +12,9 @@ priv const NOISE_MAX_FRAMES: u64 = 2000
 /// Rumble and hum live below this; they are not the broadband floor.
 priv const NOISE_LOW_HZ: f64 = 200.0
 priv const NOISE_SPREAD: u64 = 16
+/// Mean square of a frame, without its bass, that holds digital silence. The filters for rumble and hum ring on into it, so it is not
+/// exactly 0 any more, but this is a tenth of what the rounding to 16 bits alone leaves, and far less than any groove or tape.
+priv const NOTHING: f64 = 1.0e-11
 
 /// RMS level of the steady broadband noise from 200 Hz up, in dBFS. Digital silence is skipped, so
 /// a padded file is not mistaken for a clean one. Input too short for one frame answers the RMS
@@ -40,6 +43,7 @@ priv fn quiet_bins(x: [f32], step: u64, first: u64, n: u64) -> Vec<f64> {
     let count = std.num.min(avail, NOISE_MAX_FRAMES)
     let win = audio.hann_window(n)
     let bins = n / 2
+    let scale = n.to_f64() * window_power(n)
     let grid: Vec<f32> = Vec.with_capacity(count * bins)
     let frames: u64 = 0
     let re: Vec<f32> = Vec.filled(n, 0.0)
@@ -52,6 +56,9 @@ priv fn quiet_bins(x: [f32], step: u64, first: u64, n: u64) -> Vec<f64> {
             im[i] = 0.0
         }
         audio.fft_radix2_inplace(mut re, mut im, n)
+        let treble: f64 = 0.0
+        for b in n / 32..bins { treble += bin_power(re, im, b) }
+        if 2.0 * treble < NOTHING * scale { continue }
         for b in 0..bins { grid.push(re[b] * re[b] + im[b] * im[b]) }
         frames += 1
     }
