@@ -75,7 +75,7 @@ test "a part begins where it was asked for, and takes the noise sample along" {
 test "the options say what the settings say" {
     let r = Recipe {
         preset: "tape", clicks: "off", curve: .Some("riaa"), undo_riaa: true, declip: true, dropouts: false, denoise: .Some(7.25), noise_sample: .Some("0.2-1")
-        reference: .Some(3000.0), volume: .Some("-14"), speed: .Some("-1.5"), channels: .Some("left"), tracks: .Some("auto"), first_track: 0, part: .Some("auto")
+        reference: .Some(3000.0), volume: .Some("-14"), speed: .Some("-1.5"), channels: .Some("left"), tracks: .Some("auto"), first_track: 0, part: .Some("auto"), trim: true
     }
     let args: Vec<str> = ["restore", "in", "out"]
     args.append_move(r.options())
@@ -83,7 +83,7 @@ test "the options say what the settings say" {
     assert c is .Restore { preset, clicks, undo_riaa, declip, keep_dropouts, denoise, reference, volume, speed, channels, tracks, first_track, .. }
         && preset == "tape" && clicks == "off" && undo_riaa && declip && keep_dropouts && denoise == .Some(7.25) && reference == .Some(3000.0) && volume == .Some("-14")
         && speed == .Some("-1.5") && channels == .Some("left") && tracks == .Some("auto") && first_track == 0
-    assert c is .Restore { curve, noise_sample, part, .. } && curve == .Some("riaa") && noise_sample == .Some("0.2-1") && part == .Some("auto")
+    assert c is .Restore { curve, noise_sample, part, trim, .. } && trim && curve == .Some("riaa") && noise_sample == .Some("0.2-1") && part == .Some("auto")
 }
 
 test "results in a folder never share a name" {

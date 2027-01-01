@@ -4,6 +4,7 @@
 FIXTURES is the folder that make_fixture.py wrote. Needs ffmpeg and numpy.
 """
 import json
+import re
 import struct
 import subprocess
 import sys
@@ -306,7 +307,27 @@ def main():
             moroi("restore", home / "marked.flac", home / name, *options)
             assert marks(home / name) == want and xml(home / name) == whole.replace(">1000<", f">{time}<"), (name, marks(home / name), xml(home / name))
             probe(home / name)
-        ok("marks and the XML of recorders are kept in WAV and FLAC, and the marks move along with parts, tracks and the speed")
+        # Three seconds without the needle come first.
+        lead = 3 * 44100
+        with wave.open(str(home / "marked.wav")) as w:
+            how, sound = w.getparams(), w.readframes(w.getnframes())
+        plain = home / "late"
+        plain.mkdir()
+        with wave.open(str(plain / "late.wav"), "wb") as w:
+            w.setparams(how)
+            w.writeframes(bytes(lead * how.nchannels * how.sampwidth) + sound + bytes(lead * how.nchannels * how.sampwidth))
+        moroi("restore", plain, home / "trimmed", "--trim", "--format", "wav")
+        told = json.loads((home / "trimmed" / "late.wav.moroi.json").read_text())
+        with wave.open(str(home / "trimmed" / "late.wav")) as w:
+            length = w.getnframes()
+        assert told["settings"]["trim"] and "before the music and" in told["summary"] and how.nframes - 3 * 44100 < length <= how.nframes + 2 * 44100, (told["summary"], length, how.nframes)
+        moroi("restore", home / "marked.flac", home / "trim.wav", "--trim")
+        with wave.open(str(home / "trim.wav")) as w:
+            length = w.getnframes()
+        gone = int(re.search(r">(\d+)<", re.search(r"TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO.*", xml(home / "trim.wav")).group()).group(1)) - 1000
+        want = {n: (at - gone, size) for n, (at, size) in marks(home / "marked.wav").items() if at >= gone}
+        assert 0 < gone < 3 * 44100 and marks(home / "trim.wav").keys() == want.keys() and all(marks(home / "trim.wav")[n][0] == want[n][0] for n in want), (gone, marks(home / "trim.wav"), want)
+        ok("marks and the XML of recorders are kept in WAV and FLAC, and the marks move along with parts, tracks, a trim and the speed")
 
         for p in sides.iterdir():
             assert p.read_bytes() == before[p.name], p

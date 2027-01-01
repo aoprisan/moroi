@@ -22,6 +22,8 @@ pub struct Outcome {
     pub zip: u64 = 0
     /// Whether both channels of the result still hold the same music, each with noise of its own.
     pub mono: bool = false
+    /// Where in the recording a trimmed result begins, in seconds. 0 for any other.
+    pub from_s: f64 = 0.0
 }
 
 /// One track of the result, saved as `track-1` and so on.
@@ -237,7 +239,25 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     done_with.tags.stretch(length, repaired.frames())
     done_with.stretch = repaired.frames().to_f64() / std.num.max(length, 1).to_f64()
     show(dir, id, "Writing the result", 85, began)
-    let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone() }
+    let trimmed: Option<str> = .None
+    if order.trim {
+        // Only now, because the groove before the music shows the noise best.
+        let music = moroi_cli.music_in("the result", repaired) catch { e => fail unusable(e) }
+        if music is .Some(p) {
+            trimmed = .Some(moroi_cli.trim_text(p, repaired.frames(), repaired.sample_rate))
+            let taken = moroi_cli.removed_track(before, repaired, settings, repairs) catch { e => fail unusable(e) }
+            if taken is .Some(gone) { save_sound(dir, id, "removed", moroi_cli.cut(gone, p))? }
+            save_sound(dir, id, "heard", moroi_cli.cut(moroi_cli.at_speed_of(settings, before), p))?
+            let by = done_with.stretch
+            let from = std.num.min(std.f64.round(p.from.to_f64() / by).to_u64(), length)
+            let to = std.num.min(std.f64.round(p.to.to_f64() / by).to_u64(), length)
+            before = moroi_cli.cut(before, moroi.Piece { from, to })
+            repaired = moroi_cli.cut(repaired, p)
+            done_with.tags.take_piece(p.from, p.to)
+            done_with.from_s += from.to_f64() / before.sample_rate.to_f64()
+        }
+    }
+    let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone(), trimmed }
     if container is .Mp3 || !(how is .Same) {
         // For the players: louder seems better, so what is compared is equally loud. And an MP3 would be out of step.
         let (after, rise) = moroi_cli.raise_track(order.name, repaired, how) catch { e => fail unusable(e) }
@@ -255,7 +275,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
 }
 
 /// What a job knows once the restoration is over.
-priv struct Done { first: moroi.Report, repairs: moroi_cli.Repairs, by_ffmpeg: bool, began: u64, origin: Origin, order: Order }
+priv struct Done { first: moroi.Report, repairs: moroi_cli.Repairs, by_ffmpeg: bool, began: u64, origin: Origin, order: Order, trimmed: Option<str> }
 
 /// What the file of a recording says, its fingerprint, where in it the restored part begins, and how many times as long as that part
 /// the result is.
@@ -301,13 +321,14 @@ priv fn publish(dir: str, id: str, order: Order, container: moroi_cli.Container,
 /// Saves what was removed, which is worked out in the place of `before`, and the report of the job.
 priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli.Track, repaired: moroi_cli.Track, rise: Option<moroi_cli.Rise>, move told: Told, done: Done) needs { std.sys.Fs } fails { Refused } {
     let shape = shape_of(before, repaired, done.origin.from_s)
-    let taken = moroi_cli.removed_track_from(move before, repaired, settings, done.repairs) catch { e => fail unusable(e) }
-    if taken is .Some(gone) {
-        let sound = moroi_cli.encode_owned(move gone, .Flac) catch { e => fail unusable(e) }
-        std.sys.Fs.write(path_of(dir, id, "removed"), sound) catch { e => fail storage_fault(e) }
+    // Of a trimmed result it was saved before the trim.
+    if done.trimmed is .None {
+        let taken = moroi_cli.removed_track_from(move before, repaired, settings, done.repairs) catch { e => fail unusable(e) }
+        if taken is .Some(gone) { save_sound(dir, id, "removed", move gone)? }
     }
     let summary = moroi_cli.repairs_text(done.repairs, settings)
     summary.push(moroi_cli.rise_text(rise))
+    if done.trimmed is .Some(text) { summary.push(text) }
     // A recording in one piece has no list of tracks.
     if told.tracks is .Some(all) { summary.push(moroi_cli.untitled_text(std.num.max(all.len(), 1), done.order.titles)) }
     if done.by_ffmpeg { summary.push("; read with ffmpeg") }
@@ -318,8 +339,13 @@ priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli
         before: .Some(done.first.clone()), after: .Some(told.after.clone()), summary: summary.clone(), tracks: places
     }
     std.sys.Fs.write(path_of(dir, id, "notes.json"), notes.bytes()) catch { e => fail storage_fault(e) }
-    let outcome = Outcome { before: done.first.clone(), after: told.after.clone(), repairs: done.repairs.clone(), summary, shape: .Some(move shape), tracks: move told.tracks, rise, pieces: told.pieces, zip: told.zip, mono: told.mono }
+    let outcome = Outcome { before: done.first.clone(), after: told.after.clone(), repairs: done.repairs.clone(), summary, shape: .Some(move shape), tracks: move told.tracks, rise, pieces: told.pieces, zip: told.zip, mono: told.mono, from_s: if done.order.trim { done.origin.from_s } else { 0.0 } }
     std.sys.Fs.write(path_of(dir, id, "report.json"), std.bytes.of_str(std.json.encode(outcome))) catch { e => fail storage_fault(e) }
+}
+
+priv fn save_sound(dir: str, id: str, name: str, move t: moroi_cli.Track) needs { std.sys.Fs } fails { Refused } {
+    let sound = moroi_cli.encode_owned(move t, .Flac) catch { e => fail unusable(e) }
+    std.sys.Fs.write(path_of(dir, id, name), sound) catch { e => fail storage_fault(e) }
 }
 
 priv fn save_output(dir: str, id: str, mut after: moroi_cli.Track, container: moroi_cli.Container, tags: moroi_codecs.Tags) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {

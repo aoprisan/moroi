@@ -79,6 +79,21 @@ test "a side is split as well when the recording starts before the needle is dow
     }
 }
 
+test "music is found between a needle that lands and a groove that runs out" {
+    let (x, real) = fx_side([30.0, 25.0], [4.0, 2.0, 12.0], 0.002, 0.05, 8)
+    for thump in [false, true] {
+        // A fifth of a second, half a second into the recording.
+        if thump { for i in 0..1_600u64 { x[4_000 + i] = x[4_000 + i] + 0.5 * std.f32.sin(i.to_f32() * 0.05) } }
+        let all = find_music(x, false, SIDE_FS)? ?? { assert false; return }
+        assert fits([all], [Piece { from: real[0].from, to: real[1].to }], 0.0, 1.1)
+    }
+    // Two seconds of sound are music.
+    for i in 4_000..20_000u64 { x[i] = x[i] + 0.3 * std.f32.sin(i.to_f32() * 0.05) }
+    assert find_music(x, false, SIDE_FS)? is .Some(p) && p.from < 4_000
+    assert find_music(Vec.filled(80_000, 0.0f32), false, SIDE_FS)? is .None
+    assert (try find_music([0.0, 0.0, 0.0], true, SIDE_FS)) is .Err(.OddLength)
+}
+
 test "the number of tracks settles short pauses" {
     // A pause of 1.2 s within the second track, and real gaps of 2 s.
     let (x, real) = fx_side([30.0, 25.0, 25.0, 30.0], [1.0, 2.0, 1.2, 2.0, 1.0], 0.001, 0.05, 7)

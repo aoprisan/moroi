@@ -30,7 +30,7 @@ pub struct Choices {
     pub channels: str = ""
     /// Where there is only noise, in seconds.
     pub noise: str = ""
-    /// `auto` to try the settings on half a minute.
+    /// `auto` to try the settings on half a minute, and `ONLY_MUSIC`.
     pub part: str = ""
 }
 
@@ -57,7 +57,7 @@ pub fn choices_from(o: Order) -> Choices {
         speed: if o.speed is .Some(by) { by.clone() } else { "" }
         channels: if o.channels is .Some(how) { how.clone() } else { "" }
         noise: if o.noise_sample is .Some(span) { span.clone() } else { "" }
-        part: if o.part is .Some(span) { span.clone() } else { "" }
+        part: if o.part is .Some(span) { span.clone() } else if o.trim { ONLY_MUSIC.clone() } else { "" }
     }
 }
 
@@ -84,7 +84,8 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         speed: if c.speed == "" { .None } else { .Some(c.speed.clone()) }
         channels: if c.channels == "" { .None } else { .Some(c.channels.clone()) }
         noise_sample: if c.noise == "" { .None } else { .Some(c.noise.clone()) }
-        part: if c.part == "" { .None } else { .Some(c.part.clone()) }
+        part: if c.part == "" || c.part == ONLY_MUSIC { .None } else { .Some(c.part.clone()) }
+        trim: c.part == ONLY_MUSIC
     }
     let _ = settings_for(order)?
     order
@@ -116,8 +117,11 @@ pub fn channel_ways() -> Vec<(str, str)> { [("", "Leave them"), ("mono", "Mono, 
 /// Speeds to choose from, for records that were played at another one on purpose or by mistake.
 pub fn speeds() -> Vec<(str, str)> { [("33:45", "A 45 recorded at 33"), ("45:33", "A 33 recorded at 45"), ("33:78", "A 78 recorded at 33"), ("45:78", "A 78 recorded at 45")] }
 
+/// For `part`: all of it, and then without what comes before the first note and after the last.
+pub const ONLY_MUSIC: str = "trim"
+
 /// How much of a recording to restore.
-pub fn parts() -> Vec<(str, str)> { [("", "All of it"), ("auto", "Try 30 seconds first")] }
+pub fn parts() -> Vec<(str, str)> { [("", "All of it"), (ONLY_MUSIC.clone(), "Only the music"), ("auto", "Try 30 seconds first")] }
 
 /// The choices behind `o`, with the hiss learned where the outline of `shape` was chosen, its part `slice`.
 pub fn choices_with_noise(o: Order, shape: Shape, slice: u64) -> Choices fails { Refused } {
@@ -209,14 +213,14 @@ pub fn choices_with(o: Order, extra: Extra) -> Choices {
 }
 
 /// The choices behind `o`, with the places of the tracks that it gave, `all`, written down to be corrected. They are in the time
-/// of the recording, not of a result that plays faster.
-pub fn choices_with_places(o: Order, all: Vec<Cut>) -> Choices {
+/// of the recording, not of a result that plays faster or begins later in it, at `from_s` seconds.
+pub fn choices_with_places(o: Order, all: Vec<Cut>, from_s: f64 = 0.0) -> Choices {
     let c = choices_from(o)
     let by: f64 = (moroi_cli.speed_of(o.speed) catch { moroi_cli.Fault { .. } => .None }) ?? 1.0
     let titles: Vec<str> = if o.titles.len() == all.len() { moroi_cli.plain_titles(o.titles) } else { [] }
     let lines: Vec<str> = []
     for i in 0..all.len() {
-        let from = all[i].from_s * by
+        let from = from_s + all[i].from_s * by
         lines.push(moroi_cli.place_line(from, from + all[i].seconds * by, moroi_cli.nth(titles, i) ?? ""))
     }
     c.titles = std.text.join(lines, "\n")
@@ -248,7 +252,7 @@ pub fn asked(order: Option<Order>) -> str {
     let speed = if o.speed is .Some(by) && by != "" { ", speed $by" } else { "" }
     let channels = if o.channels is .Some(how) && how != "" { ", channels $how" } else { "" }
     let learned = if o.denoise is .Some(_) && o.noise_sample is .Some(span) { " learned at $span s" } else { "" }
-    let part = if o.part is .Some(_) { ", only a part" } else { "" }
+    let part = if o.part is .Some(_) { ", only a part" } else if o.trim { ", only the music" } else { "" }
     "Settings: ${o.preset}, clicks ${o.clicks ?? "normal"}$hiss$learned$speed$channels$part. "
 }
 

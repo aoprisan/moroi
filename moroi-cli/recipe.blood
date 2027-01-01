@@ -23,6 +23,8 @@ pub struct Recipe {
     /// Of the tracks, in their order.
     pub titles: Vec<str> = []
     pub part: Option<str> = .None
+    /// Whether to leave out what comes before the first note and after the last.
+    pub trim: bool = false
 }
 
 /// What was done to a recording, and how to do it again.
@@ -59,14 +61,15 @@ pub fn read_notes(path: str) -> Notes needs { std.sys.Fs } fails { Fault } {
 /// The settings in the notes at `path`. Of the options in `now`, only those that don't change the repair may be given with them. A
 /// part is never taken from there: what was tried on one is meant for all of it. Nor are titles, which belong to one recording.
 fn recipe_like(path: str, now: Recipe) -> Recipe needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
-    let repair = Recipe { tracks: .None, first_track: 1, part: .None, ..now.clone() }
+    let repair = Recipe { tracks: .None, first_track: 1, part: .None, trim: false, ..now.clone() }
     let usual = Recipe {}
-    if repair != usual { fail Fault { msg: "--like brings all settings; only --tracks, --first-track, --titles and --part go with it" } }
+    if repair != usual { fail Fault { msg: "--like brings all settings; only --tracks, --first-track, --titles, --trim and --part go with it" } }
     let notes = read_notes(path)?
     if notes.moroi != VERSION { std.sys.Stdio.eprintln("$path: made with moroi ${notes.moroi}, and this is $VERSION, so the result may differ") }
     let r = notes.settings.clone()
     r.part = now.part.clone()
     r.titles = []
+    if now.trim { r.trim = true }
     if now.tracks is .Some(_) { r.tracks = now.tracks.clone() }
     if now.first_track != 1 { r.first_track = now.first_track }
     r
@@ -97,7 +100,7 @@ fn Recipe.count(r: Recipe) -> Option<Option<u64>> fails { Fault } {
 /// The options that say the same as `r`.
 fn Recipe.options(r: Recipe) -> Vec<str> {
     let out: Vec<str> = ["--preset=${r.preset}", "--clicks=${r.clicks}", "--first-track=${r.first_track}"]
-    for (name, yes) in [("undo-riaa", r.undo_riaa), ("declip", r.declip), ("keep-dropouts", !r.dropouts)] { if yes { out.push("--$name") } }
+    for (name, yes) in [("undo-riaa", r.undo_riaa), ("declip", r.declip), ("keep-dropouts", !r.dropouts), ("trim", r.trim)] { if yes { out.push("--$name") } }
     for (name, value) in [("curve", r.curve.clone()), ("noise-sample", r.noise_sample.clone()), ("volume", r.volume.clone()), ("speed", r.speed.clone()), ("channels", r.channels.clone()), ("tracks", r.tracks.clone()), ("part", r.part.clone())] {
         if value is .Some(v) { out.push("--$name=$v") }
     }

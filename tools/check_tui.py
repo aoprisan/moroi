@@ -141,6 +141,8 @@ def main():
         t.send("o", 0.5)
         t.wait("Try other settings")
         t.send(DOWN * 8 + RIGHT)
+        assert "‹ Only the music ›" in t.text(), t.text()
+        t.send(RIGHT)
         assert "‹ Try 30 seconds first ›" in t.text(), t.text()
         t.click("Restore again", 2)
         t.wait("only a part", 120)

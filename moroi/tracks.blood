@@ -48,23 +48,39 @@ priv const COUNTED: GapRule = GapRule { gap_s: 0.4, track_s: 5.0, above_floor: 1
 pub fn find_tracks(buf: audio.Buffer, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
     let rate = check_samples(buf.samples, buf.sample_rate)?
     if buf.samples.len() % 2 != 0 { fail .OddLength }
-    pieces_of(buf.samples, 2, rate, count)
+    pieces_of(buf.samples, 2, rate, count, false)
 }
 
 /// Like `find_tracks`, for a recording that is interleaved if `stereo` and one channel otherwise.
 pub fn find_tracks_in(x: [f32], stereo: bool, sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
     let rate = check_samples(x, sample_rate)?
     if stereo && x.len() % 2 != 0 { fail .OddLength }
-    pieces_of(x, if stereo { 2 } else { 1 }, rate, count)
+    pieces_of(x, if stereo { 2 } else { 1 }, rate, count, false)
 }
 
 /// Like `find_tracks`, for one channel.
 pub fn find_tracks_mono(x: [f32], sample_rate: u32, count: Option<TrackCount>) -> Vec<Piece> fails { Error } {
     let rate = check_samples(x, sample_rate)?
-    pieces_of(x, 1, rate, count)
+    pieces_of(x, 1, rate, count, false)
 }
 
-priv fn pieces_of(x: [f32], channels: u64, rate: SampleRate, count: Option<TrackCount>) -> Vec<Piece> {
+/// From just before the first note to after the last, in a recording that is interleaved if `stereo`. The sound of a needle that
+/// lands is not a note when a second without music follows. All of it where no gap can be told, and `.None` for silence.
+///
+/// Known limits: a fade is cut a second after it has sunk into the noise, and a single short note before a long pause is taken for
+/// the needle.
+pub fn find_music(x: [f32], stereo: bool, sample_rate: u32) -> Option<Piece> fails { Error } {
+    let rate = check_samples(x, sample_rate)?
+    if stereo && x.len() % 2 != 0 { fail .OddLength }
+    let found = pieces_of(x, if stereo { 2 } else { 1 }, rate, .None, true)
+    if found.len() == 0 { .None } else { .Some(Piece { from: found[0].from, to: found[found.len() - 1].to }) }
+}
+
+/// A needle that lands makes no longer sound than this, in seconds.
+priv const LANDING_S: f64 = 0.5
+
+/// With `landing`, what sounds like a needle that lands is left out at the beginning.
+priv fn pieces_of(x: [f32], channels: u64, rate: SampleRate, count: Option<TrackCount>, landing: bool) -> Vec<Piece> {
     let r: u32 = rate
     let frames = x.len() / channels
     let hop = r.to_u64() / LEVELS
@@ -84,6 +100,7 @@ priv fn pieces_of(x: [f32], channels: u64, rate: SampleRate, count: Option<Track
         quiet = 0
     }
     if sounds.len() == 0 { return [] }
+    if landing && sounds.len() > 1 && sounds[0].to - sounds[0].from <= seconds_to_levels(LANDING_S) { sounds = sounds[1..].to_vec() }
 
     // What is too short for a track belongs to the nearer neighbour. A needle set down is an example.
     let shortest = seconds_to_levels(rule.track_s)
