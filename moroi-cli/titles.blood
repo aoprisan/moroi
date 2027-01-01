@@ -1,0 +1,199 @@
+/// The titles of tracks, and where tracks begin if that is written next to them.
+namespace moroi_cli
+
+/// How many tracks to look for: as many as were asked for, or as there are titles.
+pub fn count_with(asked: Option<u64>, titles: Vec<str>) -> Option<u64> fails { Fault } {
+    let given = titles.len()
+    if given == 0 { return asked }
+    if out_of_order(titles) { fail Fault { msg: "the times before the titles must grow, because they say where each track begins, not how long it is" } }
+    if given > 40 { fail Fault { msg: "there are $given titles, and a recording can have 40 tracks at most" } }
+    if asked is .Some(n) && n != given { fail Fault { msg: "there are $given titles for $n tracks" } }
+    .Some(given)
+}
+
+/// More than any titles take.
+priv const MOST_TITLES: u64 = 100_000
+
+/// The titles for the recording at `path`: one on each line of the file `from`, or of the `.txt` file next to the recording if
+/// that is `auto`. Empty lines don't count.
+pub fn titles_for(path: str, from: Option<str>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let asked = from ?? { return [] }
+    let file = if asked == "auto" { titles_path(path) } else { asked.clone() }
+    let data = std.sys.Fs.read_regular_bounded(file, MOST_TITLES) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$file: ${kind.message()}" } }
+    let found = titles_in(data) catch { Fault { msg } => fail Fault { msg: "$file: $msg" } }
+    if found.len() == 0 { fail Fault { msg: "$file: there are no titles in it" } }
+    found
+}
+
+/// `Side A.txt` for `Side A.flac`.
+fn titles_path(recording: str) -> str {
+    let name = file_name(recording)
+    "${recording[0..recording.len() - name.len()]}${stem_of(name)}.txt"
+}
+
+fn titles_in(data: [u8]) -> Vec<str> fails { Fault } {
+    // Windows puts a mark at the start of some text files.
+    let from: u64 = if data.len() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf { 3 } else { 0 }
+    let text = std.text.from_utf8_slice(data[from..data.len()]) catch { _ => fail Fault { msg: "is not text in UTF-8" } }
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let title = line.trim()
+        if !says_something(title) { continue }
+        if !is_title(title) { fail Fault { msg: "is not plain text" } }
+        out.push(title.clone())
+    }
+    out
+}
+
+/// Whether a line, without the blanks around it, is about a track. Audacity writes the pitches of a label on a line of their own,
+/// which begins with a backslash.
+pub fn says_something(line: str) -> bool { line.len() > 0 && !line.starts_with("\\\t") }
+
+/// Whether this is a line of text that is not empty.
+pub fn is_title(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 32 && b != 9 { return false } }
+    text.trim().len() > 0
+}
+
+/// Why tracks have no titles although there were some, for the end of the sentence on what was done.
+pub fn untitled_text(tracks: u64, titles: Vec<str>) -> str {
+    if titles.len() == 0 || tracks == titles.len() || are_timed(titles) { return "" }
+    ", but left the titles out, because there are ${titles.len()} titles and $tracks tracks"
+}
+
+/// A line that says where a track is, in seconds of the recording, and maybe what it is called.
+@derive(Eq, Show)
+struct Start { from_s: f64, to_s: Option<f64>, title: str }
+
+/// Where the tracks begin, if each line starts with a time and they are in order: `3:21 Blue in Green`, or a label from Audacity. One
+/// line alone is a title, such as "4:33 for Piano", unless it is such a label or says when the track ends.
+fn starts_in(titles: Vec<str>) -> Option<Vec<Start>> { if out_of_order(titles) { .None } else { times_in(titles) } }
+
+/// Whether the titles come with the times at which the tracks begin.
+pub fn are_timed(titles: Vec<str>) -> bool { starts_in(titles).is_some() }
+
+/// Whether all lines have times, but not one after the other.
+priv fn out_of_order(titles: Vec<str>) -> bool {
+    let all = times_in(titles) ?? { return false }
+    for i in 1..all.len() { if all[i].from_s <= all[i - 1].from_s { return true } }
+    false
+}
+
+priv fn times_in(titles: Vec<str>) -> Option<Vec<Start>> {
+    let out: Vec<Start> = []
+    let labels = true
+    for line in titles {
+        let one = label_in(line) ?? {
+            let typed = time_and_title(line) ?? { return .None }
+            if typed.to_s is .None { labels = false }
+            typed
+        }
+        out.push(move one)
+    }
+    if out.len() == 0 || (out.len() == 1 && !labels) { return .None }
+    .Some(out)
+}
+
+/// `12.5<Tab>201.0<Tab>So What`: Audacity's seconds from and to, which are the same for a point.
+priv fn label_in(line: str) -> Option<Start> {
+    let parts = line.split("\t")
+    if parts.len() < 2 { return .None }
+    let from_s = seconds_in(parts[0]) ?? { return .None }
+    let to_s = seconds_in(parts[1]) ?? { return .None }
+    if to_s < from_s { return .None }
+    let title = if parts.len() > 2 { std.text.join(parts[2..parts.len()].to_vec(), " ").trim().clone() } else { "" }
+    .Some(Start { from_s, to_s: if to_s > from_s { .Some(to_s) } else { .None }, title })
+}
+
+/// `3:21 Blue in Green`, `1:03:21.5 Flamenco Sketches`, or `0:02.1-3:20.4 So What` with the end too.
+priv fn time_and_title(line: str) -> Option<Start> {
+    let flat = line.replace("\t", " ").trim().clone()
+    let at = flat.find(" ") ?? flat.len()
+    let time = flat[0..at].clone()
+    let mid = time.find("-") ?? time.len()
+    let from_s = clock_in(time[0..mid]) ?? { return .None }
+    let to_s: Option<f64> = .None
+    if mid < time.len() {
+        let end = clock_in(time[mid + 1..time.len()]) ?? { return .None }
+        if end <= from_s { return .None }
+        to_s = .Some(end)
+    }
+    .Some(Start { from_s, to_s, title: flat[at..flat.len()].trim().clone() })
+}
+
+/// Seconds for `3:21.5` or `1:03:21.5`.
+priv fn clock_in(time: str) -> Option<f64> {
+    let parts = time.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let all: f64 = 0.0
+    for i in 0..parts.len() {
+        let part = parts[i]
+        // Only the seconds can have a fraction, and only what comes first can be 60 or more.
+        if i + 1 < parts.len() && part.contains(".") { return .None }
+        let v = seconds_in(part) ?? { return .None }
+        if i > 0 && (v >= 60.0 || part.len() < 2) { return .None }
+        all = all * 60.0 + v
+    }
+    .Some(all)
+}
+
+/// The line for a track: `0:02.1-3:20.4 So What`. It is a tenth of a second longer at most.
+pub fn place_line(from_s: f64, to_s: f64, title: str) -> str {
+    let first = std.f64.floor(std.f64.max(from_s, 0.0) * 10.0 + 1.0e-6).to_u64()
+    let last = std.num.max(std.f64.ceil(to_s * 10.0 - 1.0e-6).to_u64(), first + 1)
+    "${clock(first)}-${clock(last)} $title".trim().clone()
+}
+
+priv fn clock(tenths: u64) -> str { "${tenths / 600}:${two_digits(tenths / 10 % 60)}.${tenths % 10}" }
+
+/// Digits, maybe with a fraction. Nothing that a number could be besides, such as `1e9` or `nan`.
+priv fn seconds_in(text: str) -> Option<f64> {
+    if text.len() == 0 || text.len() > 20 { return .None }
+    for b in std.bytes.of_str(text) { if (b < 48 || b > 57) && b != 46 { return .None } }
+    let v = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    if v <= 1.0e7 { .Some(v) } else { .None }
+}
+
+/// The titles alone, without the times.
+pub fn plain_titles(titles: Vec<str>) -> Vec<str> {
+    let all = starts_in(titles) ?? { return titles.clone() }
+    let out: Vec<str> = []
+    for s in all { out.push(s.title.clone()) }
+    out
+}
+
+/// Fails if a track would begin after the end of `t`, all of the recording. That is better found before the work than after it.
+pub fn check_starts(path: str, t: Track, titles: Vec<str>) fails { Fault } {
+    let all = starts_in(titles) ?? { return }
+    let whole = t.frames().to_f64() / t.sample_rate.to_f64()
+    for s in all { if s.from_s >= whole { fail Fault { msg: "$path: is ${duration(whole)} long, and a track begins at ${duration(s.from_s)}" } } }
+}
+
+/// The tracks of a result, and their titles in the same order, if there are any.
+pub struct Cutting { pub pieces: Vec<moroi.Piece>, pub titles: Vec<str> }
+
+/// Where the tracks of `t` are: at the times that come with the titles, or else between silences, `count` of them if that is known.
+/// `t` was made from the recording from `from_s` seconds on, and is `stretch` times as long as that was.
+pub fn tracks_with(path: str, t: Track, count: Option<u64>, titles: Vec<str>, from_s: f64, stretch: f64) -> Cutting fails { Fault } {
+    let all = starts_in(titles) ?? {
+        let pieces = tracks_in(path, t, count)?
+        let known: Vec<str> = if pieces.len() == titles.len() { titles.clone() } else { [] }
+        return Cutting { pieces: move pieces, titles: move known }
+    }
+    let end = t.frames()
+    let out = Cutting { pieces: [], titles: [] }
+    for i in 0..all.len() {
+        let until: Option<f64> = if all[i].to_s is .Some(s) { .Some(s) } else if i + 1 < all.len() { .Some(all[i + 1].from_s) } else { .None }
+        let first = frame_at(all[i].from_s - from_s, stretch, t.sample_rate, end)
+        let last = if until is .Some(s) { frame_at(s - from_s, stretch, t.sample_rate, end) } else { end }
+        // A part of a recording needn't have all of them.
+        if last <= first { continue }
+        out.pieces.push(moroi.Piece { from: first, to: last })
+        out.titles.push(all[i].title.clone())
+    }
+    out
+}
+
+priv fn frame_at(s: f64, stretch: f64, rate: u32, end: u64) -> u64 {
+    std.num.min(std.f64.round(std.f64.max(s, 0.0) * stretch * rate.to_f64()).to_u64(), end)
+}

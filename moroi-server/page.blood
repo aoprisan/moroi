@@ -15,6 +15,8 @@ pub struct Page {
     id: str
     /// Choosing other settings for that job's recording.
     again: bool
+    /// Whether it starts with the places of the tracks that were found.
+    places: bool = false
     job: Option<moroi_jobs.Status>
     order: Option<moroi_jobs.Order>
     outcome: Option<moroi_jobs.Outcome>
@@ -79,10 +81,13 @@ impl dreyri.Live<Msg> for Page {
 
     fn visit(mut m: Page, url: dreyri.Url, mut fx: dreyri.Effects<Msg>) -> bool {
         let again = url.at("/jobs/{id}/again")
+        let places = url.at("/jobs/{id}/places")
+        if places is .Some(_) { again = places.clone() }
         let id = if again is .Some(p) { p.get("id") } else if url.at("/jobs/{id}") is .Some(p) { p.get("id") } else { "" }
         if url.path != "/" && !moroi_jobs.is_id(id) { return false }
         open_job(mut m, id)
         m.again = again is .Some(_)
+        m.places = places is .Some(_)
         if id != "" { look(mut m, mut fx) }
         true
     }
@@ -142,7 +147,10 @@ impl dreyri.Live<Msg> for Page {
                 m.asking = false
                 if job.id == m.id {
                     // Only once, so that nothing changes under the person's hands.
-                    if m.again && m.order is .None { m.choices = moroi_jobs.choices_from(order) }
+                    if m.again && m.order is .None {
+                        let found: Vec<moroi_jobs.Cut> = if m.places && outcome is .Some(o) && o.tracks is .Some(all) { all.clone() } else { [] }
+                        m.choices = if found.len() > 0 { moroi_jobs.choices_with_places(order, found) } else { moroi_jobs.choices_from(order) }
+                    }
                     m.order = .Some(order.clone())
                     m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = ""
                 }
@@ -309,7 +317,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                     pick(mut v, "tracks", c.tracks, ways)
                 }
                 option(mut v, "titles", "Track titles, one per line") { mut v =>
-                    v.leaf("textarea", [("id", "titles"), ("name", "titles"), ("rows", "2"), ("maxlength", "6000"), ("placeholder", "Side A 01, Side A 02, …")], c.titles)
+                    v.leaf("textarea", [("id", "titles"), ("name", "titles"), ("rows", "${std.num.clamp(c.titles.lines().len() + 1, 2, 14)}"), ("maxlength", "6000"), ("placeholder", "Side A 01, Side A 02, …")], c.titles)
                 }
                 option(mut v, "part", "How much") { mut v =>
                     let ways = moroi_jobs.parts()
@@ -364,7 +372,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 }
             }
             v.leaf("p", [("class", "soft")], "Gentle click repair keeps more of the music. Strong removes more damage. Reduce hiss before raising the volume. Rebuilding clipped peaks makes the result quieter.")
-            v.leaf("p", [("class", "soft")], "Splitting a recording gives you the whole side and each track separately. Choose the track count if the silences are short, or write down the titles: then there are as many tracks as titles, and each gets its own.")
+            v.leaf("p", [("class", "soft")], "Splitting a recording gives you the whole side and each track separately. Choose the track count if the silences are short, or write down the titles: then there are as many tracks as titles, and each gets its own. For a live record or a medley, write before each title when it begins, such as 3:21.")
             v.leaf("p", [("class", "soft")], "Trying 30 seconds first shows soon whether the settings are right. One button then restores all of it. Where there is only hiss is easier to choose on the outline of a result.")
             v.leaf("p", [("class", "soft")], "Mono is for 78s, early LPs and other recordings that were never stereo. It keeps the music and loses noise that only one channel has.")
             v.leaf("p", [("class", "soft"), ("id", "about-speed")], "Speed and pitch change together, for a tape or record that was played too fast or too slow. −1.5 is 1.5 percent slower, 33:45 is for a 45 that was recorded at 33, and 446:440 is for an A that sounds at 446 Hz.")
@@ -518,17 +526,16 @@ priv fn half_bar(level: u32) -> u64 { std.num.clamp(level.to_u64(), 2, 100) / 2 
 
 priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<moroi_jobs.Cut>, zip: u64, order: Option<moroi_jobs.Order>) {
     v.leaf("h2", [], "Tracks")
-    let wanted: u64 = if order is .Some(o) && o.tracks is .Some(n) { n } else { 0 }
-    let few = moroi_jobs.few_tracks(all.len(), wanted)
+    let few = if order is .Some(o) { moroi_jobs.few_tracks(all.len(), o) } else { "" }
     if few != "" { v.leaf("p", [("id", "few"), ("class", "soft")], few) }
     if all.len() == 0 { return }
-    let titles: Vec<str> = if order is .Some(o) && o.titles.len() == all.len() { o.titles.clone() } else { [] }
+    let titles: Vec<str> = if order is .Some(o) && o.titles.len() == all.len() { moroi_cli.plain_titles(o.titles) } else { [] }
     v.el("table", [("id", "tracks")]) { mut v =>
         v.el("thead", []) { mut v => v.el("tr", []) { mut v => for name in ["Track", "Start", "Length", "Download"] { v.leaf("th", [("scope", "col")], name) } } }
         v.el("tbody", []) { mut v =>
             for i in 0..all.len() {
                 v.el("tr", []) { mut v =>
-                    v.leaf("th", [("scope", "row")], if titles.len() > 0 { "${i + 1}  ${titles[i]}" } else { "${i + 1}" })
+                    v.leaf("th", [("scope", "row")], if titles.len() > 0 && titles[i] != "" { "${i + 1}  ${titles[i]}" } else { "${i + 1}" })
                     v.leaf("td", [], moroi_cli.duration(all[i].from_s))
                     v.leaf("td", [], moroi_cli.duration(all[i].seconds))
                     v.el("td", []) { mut v => v.leaf("a", [("href", "/api/jobs/${job.id}/tracks/${i + 1}"), ("download", ""), ("aria-label", "Download track ${i + 1}, ${moroi_jobs.megabytes(all[i].size)}")], moroi_jobs.megabytes(all[i].size)) }
@@ -536,10 +543,10 @@ priv fn track_list(mut v: dreyri.View<Msg>, job: moroi_jobs.Status, all: Vec<mor
             }
         }
     }
-    if zip > 0 {
-        v.el("div", [("class", "actions")]) { mut v =>
-            v.leaf("a", [("id", "all"), ("class", "button"), ("href", "/api/jobs/${job.id}/tracks"), ("download", "")], "Download all (${moroi_jobs.megabytes(zip)}, ZIP)")
-        }
+    v.el("div", [("class", "actions")]) { mut v =>
+        if zip > 0 { v.leaf("a", [("id", "all"), ("class", "button"), ("href", "/api/jobs/${job.id}/tracks"), ("download", "")], "Download all (${moroi_jobs.megabytes(zip)}, ZIP)") }
+        // A part of a recording doesn't have the places of all tracks.
+        if order is .Some(o) && o.part is .None && job.phase is .Done { v.link([("class", "button plain")], "/jobs/${job.id}/places", "Correct where they begin") }
     }
 }
 

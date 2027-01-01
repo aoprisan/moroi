@@ -44,25 +44,66 @@ priv fn apart(path: str) -> (str, str) {
     (path[0..std.num.max(at, 1)].clone(), path[at + 1..path.len()].clone())
 }
 
-/// The first sound of the file, as an AU file on a pipe: its header tells the rate and channels, and it needs no length.
-/// If moroi is stopped, the pipe breaks, and ffmpeg ends.
-priv fn ffmpeg_args(program: str, path: str) -> Vec<str> {
+/// How to have ffmpeg read the file, without what it should make of it. If moroi is stopped, the pipe breaks, and ffmpeg ends.
+priv fn ffmpeg_args(program: str, path: str, move then: Vec<str>) -> Vec<str> {
     // The shell sets the most memory it may have, in KB, where the system knows such a limit.
     let args: Vec<str> = ["-c", "ulimit -v 2000000 2>/dev/null; exec \"$$0\" \"$$@\"", program.clone()]
     args.append_move([
         "-nostdin", "-hide_banner", "-loglevel", "quiet", "-threads", "1", "-timelimit", "600", "-max_alloc", "268435456",
         "-protocol_whitelist", "file", "-format_whitelist", FOREIGN_FILES.clone(), "-codec_whitelist", FOREIGN_SOUND.clone(),
-        "-i", "file:$path", "-map", "0:a:0", "-af", "aformat=channel_layouts=mono|stereo",
-        "-c:a", "pcm_f32be", "-f", "au", "pipe:1",
+        "-i", "file:$path",
     ])
+    args.append_move(move then)
+    args.push("pipe:1")
     args
+}
+
+/// The tags of the file at `path`, which holds `data`. Kinds that moroi doesn't know go to ffmpeg with `.Ffmpeg`, if there is one.
+/// Whatever goes wrong with that, there are no tags then, and that is no reason to refuse a recording.
+pub fn read_tags(path: str, data: [u8], help: Help) -> moroi_codecs.Tags needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if help is .Nobody || !needs_copy(data) || moroi_codecs.format_of(data) is .Some(_) { return moroi_codecs.tags_of(data) }
+    let program = std.sys.which("ffmpeg", .AllowScripts) ?? { return moroi_codecs.Tags.new() }
+    // A moment of the sound as a FLAC file, for the tags in it. Some kinds have them with the file, and some with its sound.
+    let texts = answer_of(program, path, [
+        "-map", "0:a:0", "-map_metadata", "0:s:a:0", "-map_metadata", "0:g", "-t", "0.01", "-ac", "1", "-ar", "8000", "-c:a", "flac", "-f", "flac",
+    ])
+    // The cover is taken as it is: to put it into the FLAC file, ffmpeg would have to decode it.
+    let cover = answer_of(program, path, ["-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-f", "image2pipe"])
+    moroi_codecs.tags_told(texts, cover)
+}
+
+/// More than any tags take, or any cover that is kept.
+priv const MOST_ANSWER: u64 = 20_000_000
+
+/// All that ffmpeg sends, or nothing if it fails, takes too long or doesn't stop.
+priv fn answer_of(program: str, path: str, move then: Vec<str>) -> Vec<u8> needs { std.sys.Process } {
+    let (folder, name) = apart(path)
+    let child = start_ffmpeg(folder, ffmpeg_args(program, name, move then)) catch { std.sys.IoError { .. } => return [] }
+    let all = std.bytes.Bytes.new()
+    let whole = false
+    loop {
+        let n = std.sys.IoChild.read_stdout_within(mut child, mut all, PATIENCE_S * 1_000_000_000) catch { std.sys.IoError { .. } => break }
+        if n == 0 { whole = true; break }
+        if all.view_of().len() > MOST_ANSWER { break }
+    }
+    if !whole {
+        std.sys.IoChild.abort(move child)
+        return []
+    }
+    let ended = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => return [] }
+    if ended is .Code { code: 0 } { std.bytes.Bytes.into_vec(move all) } else { [] }
+}
+
+priv fn start_ffmpeg(folder: str, move args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.Command { program: "/bin/sh", args, cwd: folder.clone(), stdout: .Capture, stderr: .Null, timeout_ns: 0 }
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
 }
 
 priv fn ask_ffmpeg(program: str, path: str, max_pcm: u64, why: str) -> Track needs { std.sys.Process } fails { Fault } {
     let (folder, name) = apart(path)
-    let command = std.sys.Command { program: "/bin/sh", args: ffmpeg_args(program, name), cwd: folder, stdout: .Capture, stderr: .Null, timeout_ns: 0 }
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
-    let child = std.sys.spawn_io(command, options) catch { e => fail Fault { msg: "$why; ffmpeg could not be started: ${e.kind.message()}" } }
+    // The first sound of the file, as an AU file: its header tells the rate and channels, and it needs no length.
+    let args = ffmpeg_args(program, name, ["-map", "0:a:0", "-af", "aformat=channel_layouts=mono|stereo", "-c:a", "pcm_f32be", "-f", "au"])
+    let child = start_ffmpeg(folder, move args) catch { e => fail Fault { msg: "$why; ffmpeg could not be started: ${e.kind.message()}" } }
     let sound = Incoming { head: std.bytes.Bytes.new(), format: .None, samples: [], rest: [] }
     let problem = ""
     let piece = std.bytes.Bytes.new()

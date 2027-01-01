@@ -554,7 +554,11 @@ priv fn key_job(mut s: State, code: u32) -> tui.Action {
         // o
         c if c == 111 => {
             stop(mut s)
-            if s.order is .Some(o) { s.choices = moroi_jobs.choices_from(o) }
+            if s.order is .Some(o) {
+                s.choices = moroi_jobs.choices_from(o)
+                // The file is read again, because it may have been corrected.
+                if o.titles.len() > 0 && source_of(s, current(s)) != "" { s.choices.tracks = TITLED.clone(); s.choices.titles = "" }
+            }
             fill_in(mut s)
             s.again = current(s)
             s.screen = .Form

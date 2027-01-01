@@ -5,10 +5,12 @@ It takes a minute, because one of its programs hangs and moroi waits that long f
 """
 
 import array
+import base64
 import json
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -73,6 +75,44 @@ def reads_other_kinds(folder, source):
         assert want.returncode == 0 and want.stderr == "", want
         assert json.loads(got.stdout) == json.loads(want.stdout), name
     print(f"ok  {len(KINDS)} other kinds of files are read, exactly as ffmpeg reads them")
+
+
+def about(file):
+    """Tags by their names in capitals, and the cover."""
+    done = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-of", "json", file], capture_output=True, check=True)
+    cover = subprocess.run([FFMPEG, "-v", "error", "-i", file, "-map", "0:v:0", "-c", "copy", "-f", "image2pipe", "-"], capture_output=True)
+    return {k.upper(): v for k, v in json.loads(done.stdout)["format"].get("tags", {}).items()}, cover.stdout
+
+
+def keeps_tags(folder, source):
+    side = folder / "tagged"
+    side.mkdir()
+    said = {"title": "Séite; A=1 #2", "artist": "One", "album": "Ålbum 日本", "track": "3/9", "date": "1961", "comment": "two\nlines"}
+    tags = [x for k, v in said.items() for x in ("-metadata", f"{k}={v}")]
+    subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=blue:s=16x16", "-frames:v", "1", side / "c.png"], check=True)
+    png = (side / "c.png").read_bytes()
+    picture = struct.pack(">II", 3, 9) + b"image/png" + struct.pack(">6I", 0, 16, 16, 24, 0, len(png)) + png
+    in_opus = ["-metadata:s:a", f"METADATA_BLOCK_PICTURE={base64.b64encode(picture).decode()}"]
+    attached = ["-i", side / "c.png", "-map", 0, "-map", 1, "-c:v", "copy", "-disposition:v", "attached_pic", "-write_id3v2", 1]
+    for name, options, cover in (
+        ("a.opus", [*tags, *in_opus, "-c:a", "libopus"], png),
+        ("a.ogg", [*tags, "-c:a", "vorbis", "-strict", "experimental"], b""),
+        ("a.aiff", [*attached, *tags], png),
+        ("a.wma", [*tags, "-c:a", "wmav2"], b""),
+        ("a.wv", tags, b""),
+        ("a.mka", [*tags, "-attach", side / "c.png", "-metadata:s:t", "mimetype=image/png", "-c:a", "flac"], png),
+        # The picture of a film is no cover.
+        ("film.mkv", ["-f", "lavfi", "-i", "testsrc=s=64x64:d=1", "-map", 0, "-map", 1, *tags, "-c:a", "libopus", "-c:v", "mpeg4"], b""),
+    ):
+        make(source, side / name, *options)
+        out = side / f"{name}.flac"
+        got = moroi("restore", side / name, out)
+        assert got.returncode == 0, (name, got)
+        found, seen = about(out)
+        want = {"TITLE": said["title"], "ARTIST": "One", "ALBUM": said["album"], "TRACK": "3", "TRACKTOTAL": "9", "DATE": "1961", "COMMENT": "two\nlines"}
+        assert {k: found.get(k) for k in want} == want and "DURATION" not in found and "ENCODER" not in found, (name, found)
+        assert seen == cover, (name, len(seen), len(cover))
+    print("ok  tags and covers of the other kinds are in the results, and nothing of a film's picture is")
 
 
 def refuses(folder, source):
@@ -266,6 +306,7 @@ def main():
         make(source, folder / "a.opus", "-c:a", "libopus")
         hanging = pool.submit(stops_a_hanging_one, folder)
         reads_other_kinds(folder, source)
+        keeps_tags(folder, source)
         refuses(folder, source)
         survives_bad_programs(folder)
         writes_mp3(folder, source)

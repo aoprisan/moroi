@@ -216,3 +216,16 @@ test "broken tags do no harm" {
         read.texts.len() <= 1000 && again.texts.len() == read.texts.len()
     }
 }
+
+test "what ffmpeg tells of a file loses what is not about the music" {
+    let t = Tags.new()
+    for (k, v) in [("TITLE", "So What"), ("TRACKNUMBER", "3/9"), ("DISCNUMBER", "1"), ("DESCRIPTION", "Side A"), ("DURATION", "00:09:22"), ("HANDLER_NAME", "SoundHandler"), ("_STATISTICS_TAGS", "BPS")] { t.add(k, v) }
+    let plain = fx_flac()
+    let flac = tagged(plain, t).whole(plain)
+    let png = b"\x89PNG\r\n\x1a\nrest"
+    let got = tags_told(flac, png)
+    assert got.texts == [("TITLE", "So What"), ("TRACKNUMBER", "3"), ("TRACKTOTAL", "9"), ("DISCNUMBER", "1"), ("COMMENT", "Side A")]
+    assert got.pictures.len() == 1 && got.pictures[0].mime == "image/png" && got.pictures[0].kind == 3 && std.slice.eq(got.pictures[0].data, png)
+    // The beginning of a film, and nothing at all.
+    assert tags_told(flac, b"\x00\x00\x01\xb0\x01").pictures.len() == 0 && tags_told([], []).is_empty()
+}

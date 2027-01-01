@@ -15,6 +15,7 @@ command moroi analyze: 1 needed, 1 at most
 command moroi curves: 0 needed, 0 at most
 command moroi restore: 2 needed, 2 at most
 command moroi split: 2 needed, 2 at most
+command moroi tracks: 1 needed, 1 at most
 command moroi-server serve: 1 needed, 1 at most
 command moroi-tui: 0 needed, 1 at most
 command moroi: 0 needed, 1 at most
@@ -290,6 +291,8 @@ option moroi split --format VALUE default flac
 option moroi split --help -h
 option moroi split --titles VALUE
 option moroi split --tracks VALUE
+option moroi tracks --help -h
+option moroi tracks --tracks VALUE
 option moroi-server serve --address-header VALUE default ""
 option moroi-server serve --ffmpeg
 option moroi-server serve --help -h

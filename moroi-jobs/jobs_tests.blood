@@ -267,10 +267,21 @@ test "an order with an unknown or an endless setting is refused" {
 
 priv fn fx_typed(titles: str, tracks: str) -> Order fails { Refused } { order_of(Choices { titles: titles.clone(), tracks: tracks.clone(), ..std.Default.default() }, "a.wav", 9)? }
 
+test "the places of the tracks that were found can be corrected" {
+    // At half the speed again, the result lasts two thirds as long.
+    let o = Order { speed: .Some("50"), tracks: .Some(0), ..fx_order(1) }
+    let all: Vec<Cut> = [Cut { from_s: 2.0, seconds: 100.0, size: 1 }, Cut { from_s: 104.0, seconds: 50.0, size: 1 }]
+    let c = choices_with_places(o, all)
+    assert c.titles == "0:03.0-2:33.0\n2:36.0-3:51.0" && order_of(c, "a.wav", 9)?.tracks == .Some(2)
+    assert choices_with_places(Order { titles: ["a", "0:30 b"], tracks: .Some(2), ..fx_order(1) }, all).titles == "0:02.0-1:42.0 a\n1:44.0-2:34.0 0:30 b"
+    assert choices_with_places(o, []).tracks == "0" && choices_with_places(o, []).titles == ""
+}
+
 test "titles say how many tracks there are, and are lines of text" {
     let o = fx_typed("So What\r\n\n  Blue in Green ", "")?
     assert o.titles == ["So What", "Blue in Green"] && o.tracks == .Some(2) && recipe_of(o).titles == o.titles
-    assert choices_from(o).titles == "So What\nBlue in Green" && fx_typed("a\nb", "0")?.tracks == .Some(2) && fx_typed("", "0")?.tracks == .Some(0)
+    assert choices_from(o).titles == "So What\nBlue in Green" && choices_from(o).tracks == "0" && fx_typed("a\nb", "0")?.tracks == .Some(2) && fx_typed("", "0")?.tracks == .Some(0)
+    assert fx_typed("1.0\t2.0\ta\n\\\t100.0\t200.0\n3.0\t4.0\tb\n", "")?.titles == ["1.0\t2.0\ta", "3.0\t4.0\tb"]
     assert (try fx_typed("a\nb", "3")).is_err()
     // What a script could send.
     for bad in [Order { tracks: .None, ..o.clone() }, Order { titles: ["a", "b\nc"], ..o.clone() }, Order { titles: ["a", " "], ..o.clone() }, Order { tracks: .Some(0), titles: Vec.filled(41, "a"), ..o.clone() }] {

@@ -127,6 +127,29 @@ pub fn tags_of(data: [u8]) -> Tags {
     t
 }
 
+/// What a film or its container says about itself, and not about the music.
+priv const NO_MUSIC: [str; 12] = ["DURATION", "BPS", "NUMBER_OF_FRAMES", "NUMBER_OF_BYTES", "MAJOR_BRAND", "MINOR_VERSION", "COMPATIBLE_BRANDS", "HANDLER_NAME", "VENDOR_ID", "CREATION_TIME", "LANGUAGE", "TIMECODE"]
+
+/// The tags that ffmpeg found in a file of another kind and wrote into a FLAC file, and the first picture of it as it was.
+pub fn tags_told(flac: [u8], picture: [u8]) -> Tags {
+    let found = tags_of(flac)
+    let t = Tags.new()
+    for (k, v) in found.texts {
+        let odd = k.starts_with("_STATISTICS")
+        for other in NO_MUSIC { if k == other { odd = true } }
+        if odd { continue }
+        if k == "TRACKNUMBER" { t.add_count(k, "TRACKTOTAL", v) }
+        else if k == "DISCNUMBER" { t.add_count(k, "DISCTOTAL", v) }
+        // That is what ffmpeg calls it in FLAC files.
+        else if k == "DESCRIPTION" && found.get("COMMENT") is .None { t.add("COMMENT", v) }
+        else { t.add(k, v) }
+    }
+    // A film has none, but it begins with a picture of another kind.
+    let mime = if picture.starts_with(b"\x89PNG\r\n\x1a\n") { "image/png" } else if picture.starts_with(b"\xff\xd8\xff") { "image/jpeg" } else { return t }
+    t.add_picture(Picture { kind: 3, mime, about: "", data: picture.to_vec() })
+    t
+}
+
 priv fn lossy(bytes: [u8]) -> str {
     let end: u64 = 0
     while end < bytes.len() && bytes[end] != 0 { end += 1 }
