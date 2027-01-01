@@ -64,8 +64,8 @@ pub fn noise_profile(quiet: [f32], rate: SampleRate) -> Option<NoiseProfile> {
 
 /// Estimates the noise from the recording itself: from the quietest tenth of each frequency within the music, and from the moment that
 /// `find_hiss` finds. Each can only be too high, the first by music that never pauses and the second by a bass note
-/// that rings on, so the lower one counts. Without a pause in the music, the louder groove next to it counts too. Without such a moment the profile is `guessed`, and a real sample is
-/// better. `.None` for silence and for input shorter than one frame.
+/// that rings on, so the lower one counts. Without a pause in the music, the louder groove next to it counts too.
+/// Without such a moment the profile is `guessed`, and a real sample is better. `.None` for silence and for input shorter than one frame.
 pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     let n = denoise_size(rate)
     if x.len() < n { return .None }

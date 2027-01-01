@@ -1,7 +1,7 @@
 /// The program around `moroi_cli`. That package can't have a `main` itself, because `moroi_server` depends on it.
 Package {
     name: "moroi_program"
-    version: "1.1.0"
+    version: "1.1.1"
     entry: "moroi_program.main"
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Scheduler, .Stdio] }]
