@@ -27,7 +27,7 @@ priv fn noise_floor_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> f64
     let len = side_len(x, step, first)
     if len < n { return power_db(mean_square_of(x, step, first, 0, len)) }
     let r: u32 = rate
-    let floor = quiet_bins(stretch_of(x, step, bounds_of(x, step, first, r).groove, n), step, first, n)
+    let floor = quiet_bins(stretch_of(x, step, bounds_of(x, step, first, r).groove, n), step, first, n, 10)
     if floor.len() == 0 { return SILENCE_DB }
     let lowest = std.f64.ceil(NOISE_LOW_HZ * n.to_f64() / r.to_f64()).to_u64()
     let total: f64 = 0.0
@@ -40,10 +40,10 @@ priv fn stretch_of(x: [f32], step: u64, p: Piece, n: u64) -> [f32] {
     if p.to < p.from + n { x } else { x[p.from * step..std.num.min(p.to * step, x.len())] }
 }
 
-/// Power per FFT bin of the steady noise, for a Hann window of `n`, from the quietest tenth of the
-/// frames. Empty for digital silence. The channel is every `step`-th sample of `x`, from `first` on, and the caller
+/// Power per FFT bin of the steady noise, for a Hann window of `n`, from the quietest of the frames: one in `share`, which is a tenth
+/// where there is music too. Empty for digital silence. The channel is every `step`-th sample of `x`, from `first` on, and the caller
 /// keeps it at least `n` long.
-priv fn quiet_bins(x: [f32], step: u64, first: u64, n: u64) -> Vec<f64> {
+priv fn quiet_bins(x: [f32], step: u64, first: u64, n: u64, share: u64) -> Vec<f64> {
     let avail = side_len(x, step, first) / n
     let count = std.num.min(avail, NOISE_MAX_FRAMES)
     let win = audio.hann_window(n)
@@ -70,7 +70,7 @@ priv fn quiet_bins(x: [f32], step: u64, first: u64, n: u64) -> Vec<f64> {
     if frames == 0 { return [] }
 
     // The k-th smallest of `frames` exponential variables averages sum 1/(frames - i) of their mean.
-    let k = std.num.max(frames / 10, 1)
+    let k = std.num.max(frames / share, 1)
     let bias: f64 = 0.0
     for i in 0..k { bias += 1.0 / (frames - i).to_f64() }
     // It is close to a gamma variable of shape k, whose median sits below its mean.

@@ -64,26 +64,28 @@ pub fn noise_profile(quiet: [f32], rate: SampleRate) -> Option<NoiseProfile> {
 
 /// Estimates the noise from the recording itself: from the quietest tenth of each frequency within the music, and from the moment that
 /// `find_hiss` finds. Each can only be too high, the first by music that never pauses and the second by a bass note
-/// that rings on, so the lower one counts. Without such a moment the profile is `guessed`, and a real sample is
+/// that rings on, so the lower one counts. Without a pause in the music, the louder groove next to it counts too. Without such a moment the profile is `guessed`, and a real sample is
 /// better. `.None` for silence and for input shorter than one frame.
 pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     let n = denoise_size(rate)
     if x.len() < n { return .None }
     let Bounds { music, groove } = bounds_of(x, 1, 0, rate)
     let moment = find_hiss(x, rate)
-    let power = smooth_floor(stretch_of(x, 1, music, n), n) ?? { return .None }
+    let power = smooth_floor(stretch_of(x, 1, music, n), n, 10) ?? { return .None }
     if groove.from == 0 && groove.to == x.len() {
         // The needle was never up, as far as can be told, so all counts. But music that begins as soon as the needle is down leaves no
         // groove to tell by. Then a pause within the music does, where the noise is much louder than the faintest of all.
         let paused = moment is .Some(h) && h.from >= music.from && h.to <= music.to
-        if smooth_floor(x, n) is .Some(all) && (!paused || treble_of(all) >= treble_of(power) * db_power(-GROOVE_BELOW_DB)) { power = all.clone() }
+        if smooth_floor(x, n, 10) is .Some(all) && (!paused || treble_of(all) >= treble_of(power) * db_power(-GROOVE_BELOW_DB)) { power = all.clone() }
     } else if !(moment is .Some(h) && h.from >= music.from && h.to <= music.to) {
-        // Without a pause, the groove before and after the music shows its noise.
+        // Without a pause, the groove before and after the music shows its noise. It gets fainter towards the label, so the louder end
+        // counts: the other would leave most of the noise in the music.
+        let bare: Vec<f64> = []
         for beside in [Piece { from: groove.from, to: music.from }, Piece { from: music.to, to: groove.to }] {
-            if beside.to - beside.from < GROOVE_FRAMES * n { continue }
-            let .Some(bare) = smooth_floor(x[beside.from..beside.to], n) else { continue }
-            for b in 0..power.len() { power[b] = std.f64.min(power[b], bare[b]) }
+            let .Some(here) = steady_floor(x[beside.from..beside.to], n) else { continue }
+            if bare.len() == 0 || treble_of(here) > treble_of(bare) { bare = move here }
         }
+        for b in 0..bare.len() { power[b] = std.f64.min(power[b], bare[b]) }
     }
     let guessed = true
     if moment is .Some(h) && noise_profile(x[h.from..h.to], rate) is .Some(bare) {
@@ -96,9 +98,18 @@ pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
 /// Fewer spectra than this say too little about the noise of a groove.
 priv const GROOVE_FRAMES: u64 = 10
 
-/// The quietest tenth of each frequency, without steady tones. `.None` for digital silence.
-priv fn smooth_floor(x: [f32], n: u64) -> Option<Vec<f64>> {
-    let floor = quiet_bins(x, 1, 0, n)
+/// The noise of a groove without music. `.None` where it is too short, or where it doesn't stand still: many transfers are faded in and
+/// out, and a fade says nothing about the noise.
+priv fn steady_floor(x: [f32], n: u64) -> Option<Vec<f64>> {
+    if x.len() < GROOVE_FRAMES * n { return .None }
+    let quiet = smooth_floor(x, n, 10) ?? { return .None }
+    let middle = smooth_floor(x, n, 2) ?? { return .None }
+    if treble_of(middle) > treble_of(quiet) * db_power(GROOVE_STEADY_DB) { .None } else { .Some(move middle) }
+}
+
+/// The quietest of each frequency, one frame in `share`, without steady tones. `.None` for digital silence.
+priv fn smooth_floor(x: [f32], n: u64, share: u64) -> Option<Vec<f64>> {
+    let floor = quiet_bins(x, 1, 0, n, share)
     if floor.len() == 0 { return .None }
     let power: Vec<f64> = Vec.with_capacity(n / 2 + 1)
     for b in 0..n / 2 { power.push(near_median(floor, b, std.num.min(b / 4, NOISE_SPREAD), 0)) }

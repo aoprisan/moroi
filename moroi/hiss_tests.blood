@@ -125,3 +125,26 @@ test "the faint hiss before the needle is down is not that of the recording" {
         assert drop > 9.0 && (noise_floor_db(lead, FS_OK) - noise_floor_db(same, FS_OK)).abs() < 1.0
     }
 }
+
+test "a groove that is fainter after the music, and fades, doesn't keep hiss in the music" {
+    // As on a side from a 78: four seconds of groove before the music, and four after it that are 6 dB fainter.
+    let edge: u64 = 192_000
+    let x: Vec<f32> = Vec.filled(edge, 0.0)
+    x.append_copy(fx_dense(TEN_S, false, 6))
+    for _ in 0..edge { x.push(0.0) }
+    let n = x.len()
+    let groove = fx_white(n, std.f64.sqrt(db_power(-50.0)), 60)
+    for i in n - edge..n { groove[i] = groove[i] * 0.5 }
+    fx_add(mut x, groove)
+    // The transfer is faded in and out within a second and a half.
+    for i in 0..72_000u64 {
+        let g = (i.to_f64() / 72_000.0).to_f32()
+        x[i] = x[i] * g
+        x[n - 1 - i] = x[n - 1 - i] * g
+    }
+    let noise = estimate_noise(x, FS_OK) ?? { assert false; return }
+    let y = denoise(x, noise, Reduction(12.0))
+    let drop = noise_floor_db(x[90_000..180_000], FS_OK) - noise_floor_db(y[90_000..180_000], FS_OK)
+    // All of the 12 dB asked for. By the fainter end it was 9.8.
+    assert (drop - 12.0).abs() < 1.0
+}

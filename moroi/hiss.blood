@@ -7,7 +7,7 @@
 ///
 /// Only the noise that goes with the music counts. Before the needle is down and after it is lifted, a recording holds
 /// the much fainter hiss of the amplifier, and a tape that isn't running yet does too. So a pause within the music goes
-/// first, and without one, the moment nearest to the music: the groove that leads in or out.
+/// first, and without one, the moment nearest to the music in the groove that leads in or out, whichever is louder.
 ///
 /// Known limits: music without any pause hides its hiss, and steady rain or applause passes for it. Nor can a needle
 /// that was lifted in the middle be told from a pause.
@@ -78,8 +78,8 @@ priv fn hiss_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> Option<His
         last = .Some(now)
     }
     if best is .Some(_) { return best }
-    // Nothing of the music is in the quieter of the two.
-    if before_it is .Some(a) && after_it is .Some(b) { return if a.level_db <= b.level_db { before_it } else { after_it } }
+    // A groove gets fainter towards the label, and many transfers are faded out.
+    if before_it is .Some(a) && after_it is .Some(b) { return if a.level_db >= b.level_db { before_it } else { after_it } }
     if before_it is .Some(_) { before_it } else { after_it }
 }
 
