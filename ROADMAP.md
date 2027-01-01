@@ -107,6 +107,7 @@ What is left:
 
 - `shellac` still harms drums when there is little noise: 3.4 dB further from the clean music than without repair. A stricter rule helped, but cost 0.1 to 0.2 dB on recorded piano and strings, which is not worth it on the evidence of synthetic drums. It needs recorded ones.
 - Recorded voices, and noise from vinyl.
+- **Transfers without much treble.** 21 sides of a 78 rpm set from the 1940s, transferred without repair and published under CC BY 4.0 [4], hold next to nothing above 8 kHz. `analyze` finds no click and no hiss on any of them, although impulses stand out from the noise of the groove before the music. `--denoise` works on them.
 - **No listening test was run.** It needs people and recordings. The tool for it is there since 1.1.0: `tools/listening.py` makes a blind test from recordings and evaluates the answers. It compares pairs, because MUSHRA (ITU-R BS.1534) needs a clean original. Until someone has run it, nothing here says that a result *sounds* better.
 
 ### M7: Archive work
@@ -181,5 +182,6 @@ What is left:
 1. IASA TC-04, [Key digital principles](https://iasa-web.org/node/441).
 2. E. Moliner, V. Välimäki, [A two-stage U-Net for high-fidelity denoising of historical recordings](https://arxiv.org/abs/2202.08702), 2022.
 3. [Performance evaluation of perceptible impulsive noise detection methods based on auditory models](https://doaj.org/article/7c4bf26d030c4513b134538c9b1a2035), EURASIP Journal on Audio, Speech, and Music Processing, 2025. Read as an abstract only.
+4. K. Kubota, [Documentation of the 78 rpm recording of Bruckner's Symphony No. 8](https://zenodo.org/records/18728211), 2026.
 
 The algorithms in use follow Godsill & Rayner, *Digital Audio Restoration* (Springer, 1998).
