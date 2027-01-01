@@ -72,7 +72,7 @@ def restores(page, data, fixtures):
     clicks = page.locator("tr", has_text="Clicks per minute").locator("td").all_inner_texts()
     assert float(clicks[0]) > 1000 and float(clicks[1]) < 10, clicks
 
-    assert page.locator("figure svg").bounding_box()["height"] > 100
+    assert page.locator("figure svg").first.bounding_box()["height"] > 100
 
     with page.expect_download() as download:
         page.click("#download")
@@ -122,6 +122,48 @@ def plays(page):
     assert not any(one["on"] for one in rest.values()) and rest["audio-removed"]["seen"], rest
     assert abs(rest["audio-removed"]["at"] - rest["audio-input"]["at"]) < 0.05, rest
     ok("before, after and what was removed play in one player, and change at the same moment")
+
+    # A click on the picture moves the player, and the line in the picture follows it.
+    page.get_by_role("radio", name="After").check()
+    box = page.locator(".timeline").bounding_box()
+    assert page.locator(".timeline svg").count() == 2
+    whole = page.evaluate("document.querySelector('#audio-output').duration")
+    for part in (0.25, 0.75):
+        page.mouse.click(box["x"] + box["width"] * part, box["y"] + box["height"] / 2)
+        page.wait_for_function("at => Math.abs(document.querySelector('#audio-output').currentTime - at) < 0.2", arg=whole * part)
+        assert abs(float(page.locator("#where").input_value()) - whole * part) < 0.2
+    # Every moment of this recording has a click of much the same size, so there is none to go to.
+    assert page.get_by_role("button", name="Play the next big repair").count() == 0
+    ok("a click on the picture plays from there, and its line follows")
+
+
+def visits(page, fixtures, folder):
+    """One button goes from one big repair to the next, in the version that was chosen."""
+    with wave.open(str(fixtures / "clean.wav")) as f:
+        params, pcm = f.getparams(), array.array("h", f.readframes(f.getnframes()))
+    for at in (3, 9, 16):
+        pcm[2 * at * params.framerate] = 30000
+    side = Path(folder) / "three clicks.wav"
+    with wave.open(str(side), "wb") as f:
+        f.setparams(params)
+        f.writeframes(pcm.tobytes())
+    page.goto(URL)
+    page.set_input_files("#recording", side)
+    page.get_by_role("button", name="Restore", exact=True).click()
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    jump = page.get_by_role("button", name="Play the next big repair")
+    places = [float(t) for t in jump.get_attribute("data-dreyri-to").split()]
+    assert len(places) == 3 and all(abs(a - b) < 0.02 for a, b in zip(places, (2, 8, 15))), places
+    page.evaluate("document.querySelectorAll('audio').forEach(a => a.muted = true)")
+    # "After" is chosen to begin with, and nothing was played yet.
+    for want, name in ((2, "output"), (8, "output"), (15, "input"), (2, "input")):
+        if name == "input":
+            page.get_by_role("radio", name="Before").check()
+        jump.click()
+        page.wait_for_function("""([at, id]) => [...document.querySelectorAll("audio")].every(a => a.paused === (a.id !== id))
+            && (a => !a.seeking && a.currentTime >= at - 0.02 && a.currentTime < at + 3)(document.getElementById(id))""", arg=[want, f"audio-{name}"])
+    page.evaluate("document.querySelector('#audio-input').pause()")
+    ok("a button goes from one big repair to the next, and starts again after the last")
 
 
 def has_an_address(page, tab, job):
@@ -350,9 +392,10 @@ def tries_a_part(page, data, fixtures):
     expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
     length = lambda: long(page, "audio-output")
     assert abs(length() - 30) < 0.01
+    page.get_by_role("button", name="Learn the hiss from a place").click()
     # The marker is where it is quietest to begin with. A click on the outline moves it, and so do the arrow keys.
-    outline = page.locator("figure svg").bounding_box()
-    learn = page.locator(".learn button")
+    outline = page.locator("figure svg").first.bounding_box()
+    learn = page.locator(".learn button").first
     expect(learn).to_have_text(re.compile("Learn the hiss at 0:1[345]"))
     page.mouse.click(outline["x"] + outline["width"] * 0.9, outline["y"] + outline["height"] / 2)
     expect(learn).to_have_text(re.compile("Learn the hiss at 0:2[678]"))
@@ -515,6 +558,7 @@ def main():
             fills_dropouts(other, data, fixtures)
             splits(other, data, fixtures)
             tries_a_part(other, data, fixtures)
+            visits(other, fixtures, folder)
             takes_large_parts()
             opens_compressed(page, data, fixtures)
             refuses(page)

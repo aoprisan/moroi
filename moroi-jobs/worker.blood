@@ -40,6 +40,69 @@ pub struct Shape {
     /// Where the quietest `QUIET_SECONDS` begin in each part, in seconds from the start of the recording. Below 0 where there is
     /// nothing at all to hear. Empty in reports of older versions.
     pub quiet: Vec<f64> = []
+    /// How loud what was removed gets in each part: 100 is the loudest sample of the recording, and 50 a quarter of that, so that
+    /// small repairs show too. Empty where it can't be told from the music, and in reports of older versions.
+    pub gone: Vec<u32> = []
+    /// Where the biggest repairs are heard, in seconds of the result and in order, each `BEFORE_SPOT` early.
+    pub spots: Vec<f64> = []
+}
+
+/// What was removed: its loudest sample in each part, and the places to visit.
+pub struct Gone { pub levels: Vec<f64>, pub spots: Vec<f64> }
+
+/// Draws `levels` next to an outline whose loudest sample is `top`.
+pub fn gone_percent(levels: Vec<f64>, top: f64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(levels.len())
+    for v in levels { out.push(if top > 0.0 { std.f64.round(100.0 * std.f64.sqrt(std.f64.min(v / top, 1.0))).to_u32() } else { 0 }) }
+    out
+}
+
+/// A repair is worth a visit if its steepest step is this big, and this many times as big as what was removed has most of the time.
+priv const SPOT_LEAST: f64 = 0.003
+priv const SPOT_ABOVE: f64 = 4.0
+/// As many as one may want to hear.
+priv const SPOTS: u64 = 40
+/// The ear needs some music before the place, to hear what is wrong there.
+priv const BEFORE_SPOT: f64 = 1.0
+
+/// Measures what was removed, and finds the repairs that stand out from it: at most one in every two seconds.
+pub fn gone_of(t: moroi_cli.Track) -> Gone {
+    let levels = loudest(t.samples)
+    let channels: u64 = if t.stereo { 2 } else { 1 }
+    // The biggest step from one sample to the next in every 10 ms. Hum and rumble, loud as they may be, take small steps.
+    let step = std.num.max(t.sample_rate.to_u64() / 100, 1) * channels
+    let tops: Vec<f64> = []
+    let at: u64 = 0
+    while at < t.samples.len() {
+        let most = 0.0
+        for i in at..std.num.min(at + step, t.samples.len()) {
+            let last = if i >= channels { t.samples[i - channels].to_f64() } else { 0.0 }
+            most = std.f64.max(most, std.f64.abs(t.samples[i].to_f64() - last))
+        }
+        tops.push(most)
+        at += step
+    }
+    if tops.len() == 0 { return Gone { levels: move levels, spots: [] } }
+    let sorted = tops.clone()
+    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let least = std.f64.max(SPOT_LEAST, SPOT_ABOVE * sorted[sorted.len() / 2])
+    let found: Vec<(f64, u64)> = []
+    let from: u64 = 0
+    while from < tops.len() {
+        let best = from
+        for i in from..std.num.min(from + 200, tops.len()) { if tops[i] > tops[best] { best = i } }
+        // Two that lie on either side of a border are one visit.
+        let near = found.len() > 0 && best - found[found.len() - 1].1 < 100
+        if tops[best] >= least && !near { found.push((tops[best], best)) }
+        from += 200
+    }
+    found.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    found.truncate(SPOTS)
+    found.sort_by({ a, b => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } })
+    let second = step.to_f64() / channels.to_f64() / t.sample_rate.to_f64()
+    let spots: Vec<f64> = []
+    for (_, i) in found { spots.push(std.f64.max(i.to_f64() * second - BEFORE_SPOT, 0.0)) }
+    Gone { levels: move levels, spots: move spots }
 }
 
 /// How long the noise is that one can choose on the outline.
@@ -240,13 +303,18 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     done_with.stretch = repaired.frames().to_f64() / std.num.max(length, 1).to_f64()
     show(dir, id, "Writing the result", 85, began)
     let trimmed: Option<str> = .None
+    let lost: Option<Gone> = .None
     if order.trim {
         // Only now, because the groove before the music shows the noise best.
         let music = moroi_cli.music_in("the result", repaired) catch { e => fail unusable(e) }
         if music is .Some(p) {
             trimmed = .Some(moroi_cli.trim_text(p, repaired.frames(), repaired.sample_rate))
             let taken = moroi_cli.removed_track(before, repaired, settings, repairs) catch { e => fail unusable(e) }
-            if taken is .Some(gone) { save_sound(dir, id, "removed", moroi_cli.cut(gone, p))? }
+            if taken is .Some(whole) {
+                let gone = moroi_cli.cut(whole, p)
+                lost = .Some(gone_of(gone))
+                save_sound(dir, id, "removed", move gone)?
+            }
             save_sound(dir, id, "heard", moroi_cli.cut(moroi_cli.at_speed_of(settings, before), p))?
             let by = done_with.stretch
             let from = std.num.min(std.f64.round(p.from.to_f64() / by).to_u64(), length)
@@ -257,7 +325,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
             done_with.from_s += from.to_f64() / before.sample_rate.to_f64()
         }
     }
-    let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone(), trimmed }
+    let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone(), trimmed, lost: move lost }
     if container is .Mp3 || !(how is .Same) {
         // For the players: louder seems better, so what is compared is equally loud. And an MP3 would be out of step.
         let (after, rise) = moroi_cli.raise_track(order.name, repaired, how) catch { e => fail unusable(e) }
@@ -268,14 +336,14 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
         let told = publish(dir, id, order, container, mut after, done.origin, began)?
         // Louder is not more or less mono, but the peaks that were held back could tip it.
         if rise is .Some(_) { told.mono = moroi_cli.sounds_mono(repaired) }
-        return tell(dir, id, settings, move before, repaired, rise, move told, done)?
+        return tell(dir, id, settings, move before, repaired, rise, move told, move done)?
     }
     let told = publish(dir, id, order, container, mut repaired, done.origin, began)?
-    tell(dir, id, settings, move before, repaired, .None, move told, done)?
+    tell(dir, id, settings, move before, repaired, .None, move told, move done)?
 }
 
 /// What a job knows once the restoration is over.
-priv struct Done { first: moroi.Report, repairs: moroi_cli.Repairs, by_ffmpeg: bool, began: u64, origin: Origin, order: Order, trimmed: Option<str> }
+priv struct Done { first: moroi.Report, repairs: moroi_cli.Repairs, by_ffmpeg: bool, began: u64, origin: Origin, order: Order, trimmed: Option<str>, lost: Option<Gone> }
 
 /// What the file of a recording says, its fingerprint, where in it the restored part begins, and how many times as long as that part
 /// the result is.
@@ -319,12 +387,22 @@ priv fn publish(dir: str, id: str, order: Order, container: moroi_cli.Container,
 }
 
 /// Saves what was removed, which is worked out in the place of `before`, and the report of the job.
-priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli.Track, repaired: moroi_cli.Track, rise: Option<moroi_cli.Rise>, move told: Told, done: Done) needs { std.sys.Fs } fails { Refused } {
+priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli.Track, repaired: moroi_cli.Track, rise: Option<moroi_cli.Rise>, move told: Told, move done: Done) needs { std.sys.Fs } fails { Refused } {
     let shape = shape_of(before, repaired, done.origin.from_s)
+    let top = 0.0
+    for v in loudest(before.samples) { top = std.f64.max(top, v) }
+    for v in loudest(repaired.samples) { top = std.f64.max(top, v) }
     // Of a trimmed result it was saved before the trim.
     if done.trimmed is .None {
         let taken = moroi_cli.removed_track_from(move before, repaired, settings, done.repairs) catch { e => fail unusable(e) }
-        if taken is .Some(gone) { save_sound(dir, id, "removed", move gone)? }
+        if taken is .Some(gone) {
+            done.lost = .Some(gone_of(gone))
+            save_sound(dir, id, "removed", move gone)?
+        }
+    }
+    if done.lost is .Some(g) {
+        shape.gone = gone_percent(g.levels, top)
+        shape.spots = g.spots.clone()
     }
     let summary = moroi_cli.repairs_text(done.repairs, settings)
     summary.push(moroi_cli.rise_text(rise))

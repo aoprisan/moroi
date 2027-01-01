@@ -246,8 +246,10 @@ moroi_jobs.Phase.Uploading
 moroi_jobs.Phase.Working
 moroi_jobs.Shape.after: Vec<u32>
 moroi_jobs.Shape.before: Vec<u32>
+moroi_jobs.Shape.gone: Vec<u32> = []
 moroi_jobs.Shape.quiet: Vec<f64> = []
 moroi_jobs.Shape.seconds: f64
+moroi_jobs.Shape.spots: Vec<f64> = []
 moroi_jobs.Status.ahead: u64
 moroi_jobs.Status.busy_s: u64
 moroi_jobs.Status.id: str
