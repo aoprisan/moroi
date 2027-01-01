@@ -63,7 +63,7 @@ def probe(path):
     heard = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-f", "null", "-"], capture_output=True, text=True, check=True)
     assert told.stderr + heard.stderr == "", (path, told.stderr, heard.stderr)
     told = json.loads(told.stdout)
-    return {k.lower(): v for k, v in told["format"]["tags"].items()}, [s["codec_name"] for s in told["streams"]], float(told["format"]["duration"])
+    return {k.lower(): v for k, v in told["format"].get("tags", {}).items()}, [s["codec_name"] for s in told["streams"]], float(told["format"]["duration"])
 
 
 def origin(path):
@@ -77,6 +77,50 @@ def origin(path):
               "origination_time": (330, 338), "coding_history": (602, len(body))}
     found = {name: body[a:b].split(b"\0")[0].decode() for name, (a, b) in places.items()}
     return found | {"time_reference": str(int.from_bytes(body[338:346], "little"))}
+
+
+def chunk(name, body):
+    return name + len(body).to_bytes(4, "little") + body + b"\0" * (len(body) % 2)
+
+
+def chunks(path):
+    """The chunks of a WAV file, or those that a FLAC file carries in blocks for `riff`, as (name, body)."""
+    data, found = path.read_bytes(), []
+    if data[:4] == b"fLaC":
+        at, last = 4, False
+        while not last:
+            last, kind, size = data[at] >= 128, data[at] & 127, int.from_bytes(data[at + 1 : at + 4], "big")
+            if kind == 2 and data[at + 4 : at + 8] == b"riff":
+                long = int.from_bytes(data[at + 12 : at + 16], "little")
+                found.append((data[at + 8 : at + 12], data[at + 16 : at + 16 + long]))
+            at += 4 + size
+        return found
+    assert int.from_bytes(data[4:8], "little") == len(data) - 8, path
+    at = 12
+    while at < len(data):
+        size = int.from_bytes(data[at + 4 : at + 8], "little")
+        found.append((data[at : at + 4], data[at + 8 : at + 8 + size]))
+        at += 8 + size + size % 2
+    assert at == len(data), path
+    return found
+
+
+def marks(path):
+    """The marks as {name: (frame, frames that it takes)}."""
+    all_of = chunks(path)
+    cue = next((b for n, b in all_of if n == b"cue "), b"\0" * 4)
+    places = {struct.unpack_from("<I", cue, 4 + 24 * i)[0]: struct.unpack_from("<I", cue, 24 + 24 * i)[0] for i in range(struct.unpack_from("<I", cue)[0])}
+    names, takes = {}, {}
+    for body in (b for n, b in all_of if n == b"LIST" and b[:4] == b"adtl"):
+        at = 4
+        while at < len(body):
+            kind, size, number = struct.unpack_from("<4sII", body, at)
+            if kind == b"labl":
+                names[number] = body[at + 12 : at + 8 + size].rstrip(b"\0").decode()
+            if kind == b"ltxt":
+                takes[number] = struct.unpack_from("<I", body, at + 12)[0]
+            at += 8 + size + size % 2
+    return {names[i]: (place, takes.get(i, 0)) for i, place in places.items()}
 
 
 def last_frame(path):
@@ -196,6 +240,37 @@ def main():
             assert found["time_reference"] == str(new * 61) and found["coding_history"] == f"{line},W=24,M=joint-stereo,T=moroi {version}", found
             assert last_frame(home / f"{rate}.mp3") == (new, 2 * int(line.split("B=")[1]), 1)
         ok("an MP3 of a broadcast WAV file says how it is coded, and counts its time at its own rate")
+
+        # Marks at 1, 3 and 30 seconds, of which the second is a region of 2 seconds, and XML, as an editor and a recorder write them.
+        points = ((1, 44100, "one"), (2, 3 * 44100, "two"), (3, 30 * 44100, "three"))
+        cue = struct.pack("<I", 3) + b"".join(struct.pack("<II4sIII", i, at, b"data", 0, 0, at) for i, at, _ in points)
+        adtl = b"adtl" + b"".join(chunk(b"labl", struct.pack("<I", i) + name.encode() + b"\0") for i, _, name in points)
+        adtl += chunk(b"ltxt", struct.pack("<II4sHHHH", 2, 2 * 44100, b"rgn ", 0, 0, 0, 0))
+        ixml = (b'<?xml version="1.0" encoding="UTF-8"?><BWFXML><SCENE>21</SCENE><SPEED><AUDIO_BIT_DEPTH>16</AUDIO_BIT_DEPTH>'
+                b"<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>0</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>"
+                b"<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>1000</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO></SPEED></BWFXML>")
+        plain = (home / "side.wav").read_bytes()
+        body = plain[8:] + chunk(b"cue ", cue) + chunk(b"LIST", adtl) + chunk(b"iXML", ixml) + chunk(b"axml", b"<ebu>x</ebu>")
+        (home / "marked.wav").write_bytes(b"RIFF" + len(body).to_bytes(4, "little") + body)
+        assert marks(home / "marked.wav") == {"one": (44100, 0), "two": (132300, 88200), "three": (1323000, 0)}
+
+        def xml(path, name=b"iXML"):
+            return dict(chunks(path))[name].decode()
+
+        whole = ixml.decode().replace(">16<", ">24<")
+        moroi("restore", home / "marked.wav", home / "marked.flac", "--tracks", "auto")
+        assert marks(home / "marked.flac") == marks(home / "marked.wav") and xml(home / "marked.flac") == whole and xml(home / "marked.flac", b"axml") == "<ebu>x</ebu>"
+        # Each track has those that lie in it.
+        places = [t["from_s"] for t in json.loads((home / "marked.flac.moroi.json").read_text())["tracks"]]
+        first, second = (marks(home / f"marked 0{n}.flac") for n in (1, 2))
+        assert set(first) == {"two"} and set(second) == {"three"} and second["three"][0] == 1323000 - round(places[1] * 44100), (first, second, places)
+        for name, options, want, time in (("whole.wav", (), marks(home / "marked.wav"), 1000), ("part.wav", ("--part", "2-4"), {"two": (44100, 44100)}, 1000 + 88200),
+                                          ("fast.wav", ("--speed", "25", "--part", "0-10"), {"one": (35280, 0), "two": (105840, 70560)}, 1000)):
+            # From the FLAC file, which carried them.
+            moroi("restore", home / "marked.flac", home / name, *options)
+            assert marks(home / name) == want and xml(home / name) == whole.replace(">1000<", f">{time}<"), (name, marks(home / name), xml(home / name))
+            probe(home / name)
+        ok("marks and the XML of recorders are kept in WAV and FLAC, and the marks move along with parts, tracks and the speed")
 
         for p in sides.iterdir():
             assert p.read_bytes() == before[p.name], p

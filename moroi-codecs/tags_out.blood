@@ -24,7 +24,7 @@ pub fn tagged(file: [u8], tags: Tags) -> Tagged {
     if tags.is_empty() || file.len() < 12 { return same }
     if std.slice.eq(file[0..4], b"fLaC") { return flac_tagged(file, tags) ?? same }
     if std.slice.eq(file[0..4], b"RIFF") { return wav_tagged(file, tags) ?? same }
-    if format_of(file) is .Some(.Mp3) { return Tagged { head: id3_of(tags), from: id3_end(file), tail: [] } }
+    if tags.has_music() && format_of(file) is .Some(.Mp3) { return Tagged { head: id3_of(tags), from: id3_end(file), tail: [] } }
     same
 }
 
@@ -43,6 +43,8 @@ priv fn flac_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
         if blocks.len() == 1 {
             blocks.push((4, comment_block(tags)))
             for p in tags.pictures { blocks.push((6, picture_block(p))) }
+            if tags.is_broadcast() { blocks.push((2, riff_block("bext", bext_of(tags)))) }
+            for (name, body) in chunks_of(tags) { blocks.push((2, riff_block(name, body))) }
         }
         if last { break }
     }
@@ -55,6 +57,14 @@ priv fn flac_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
         head.push_bytes(body)
     }
     .Some(Tagged { head: std.bytes.Bytes.into_vec(move head), from: at, tail: [] })
+}
+
+/// A chunk of a WAV file within a FLAC file.
+priv fn riff_block(name: str, body: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(body.len() + 13)
+    b.push_bytes(b"riff")
+    push_chunk(mut b, name, body)
+    std.bytes.Bytes.into_vec(move b)
 }
 
 priv fn comment_block(tags: Tags) -> Vec<u8> {
@@ -101,7 +111,8 @@ priv fn wav_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
     }
     let tail = std.bytes.Bytes.new()
     if done.len() > 0 { push_chunk(mut tail, "LIST", list.view_of()) }
-    push_chunk(mut tail, "id3 ", id3_of(tags))
+    if tags.has_music() { push_chunk(mut tail, "id3 ", id3_of(tags)) }
+    for (name, body) in chunks_of(tags) { push_chunk(mut tail, name, body) }
     let early = std.bytes.Bytes.new()
     let from: u64 = 8
     if tags.is_broadcast() {
@@ -121,7 +132,7 @@ priv fn wav_tagged(file: [u8], tags: Tags) -> Option<Tagged> {
     .Some(Tagged { head: std.bytes.Bytes.into_vec(move head), from, tail: std.bytes.Bytes.into_vec(move tail) })
 }
 
-priv fn push_chunk(mut to: std.bytes.Bytes, name: str, body: [u8]) {
+fn push_chunk(mut to: std.bytes.Bytes, name: str, body: [u8]) {
     to.push_str(name)
     to.push_u32_le(body.len().to_u32())
     to.push_bytes(body)
