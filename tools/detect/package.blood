@@ -1,7 +1,7 @@
 /// Prints the impulses that moroi finds, for tools/check_clicks.py.
 Package {
     name: "detect"
-    version: "1.1.1"
+    version: "1.2.0"
     caps: [.Env, .Fs, .Stdio]
     deps: [
         Dep { name: "audio", source: .Blood, caps: [] }

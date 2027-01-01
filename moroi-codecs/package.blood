@@ -1,7 +1,7 @@
 /// Decoders for compressed audio, bytes in and samples out, and tags for all kinds of files. Knows nothing of moroi.
 Package {
     name: "moroi_codecs"
-    version: "1.1.1"
+    version: "1.2.0"
     caps: []
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

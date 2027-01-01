@@ -1,10 +1,10 @@
 Package {
     name: "moroi_server"
-    version: "1.1.1"
+    version: "1.2.0"
     entry: "moroi_server.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "dreyri", source: .Git { url: "https://github.com/aoprisan/dreyri.git", rev: "f0e251a0246d8f48918fedb6456551b53e786794", path: "dreyri" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "dreyri", source: .Git { url: "https://github.com/aoprisan/dreyri.git", tag: "v0.11.0", path: "dreyri" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "moroi", source: .Path { path: "../moroi" }, caps: [] }
         Dep { name: "moroi_cli", source: .Path { path: "../moroi-cli" }, caps: [.Env, .Fs, .Process, .Scheduler, .Stdio] }
         Dep { name: "moroi_jobs", source: .Path { path: "../moroi-jobs" }, caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio] }
