@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listening test</title>
+<style>
+:root { color-scheme: light dark; --line: #8886; --accent: #2563a8; --on: #fff }
+@media (prefers-color-scheme: dark) { :root { --accent: #8bbcf0; --on: #111 } }
+* { box-sizing: border-box }
+body { font: 1.05rem/1.5 system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 3rem }
+h1 { font-size: 1.4rem }
+button, textarea { font: inherit }
+button { min-height: 2.9rem; padding: .5rem 1.2rem; border: 1px solid var(--line); border-radius: .5rem; background: none; color: inherit; cursor: pointer }
+button[aria-pressed=true], button.main { background: var(--accent); border-color: var(--accent); color: var(--on) }
+button:disabled { opacity: .45; cursor: default }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
+.sides { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: 1rem 0 }
+.sides button { font-size: 1.5rem; min-height: 5rem }
+progress { width: 100%; accent-color: var(--accent) }
+fieldset { border: 1px solid var(--line); border-radius: .5rem; margin: 1.25rem 0; padding: .5rem 1rem }
+label { display: block; padding: .3rem 0 }
+textarea { width: 100%; min-height: 4rem }
+[hidden] { display: none !important }
+</style>
+<main>
+<section id="intro">
+  <h1>Which one sounds better?</h1>
+  <p>You will hear <b id="count"></b> pairs. Both sides of a pair, A and B, come from the same moment of the same recording. Say which one you would rather listen to. There is no right answer, and “the same” is a good one too.</p>
+  <ul>
+    <li>Use headphones, in a quiet place.</li>
+    <li>Set the volume while the first pair plays, and then leave it.</li>
+    <li>Switch between A and B as often as you like. They go on from the same place.</li>
+    <li>It takes about <span id="minutes"></span> minutes. Take a break when you get tired, but keep this page open: nothing is saved until the end.</li>
+  </ul>
+  <p>Nothing is sent anywhere. At the end you get a small file with your answers, without your name, to send back yourself.</p>
+  <button class="main" id="begin">Begin</button>
+</section>
+<section id="trial" hidden>
+  <h1 id="where" tabindex="-1"></h1>
+  <progress id="progress" aria-labelledby="where"></progress>
+  <div class="sides">
+    <button id="a" aria-pressed="false">A</button>
+    <button id="b" aria-pressed="false">B</button>
+  </div>
+  <button id="stop" disabled>Stop</button>
+  <span id="hint">Listen to both first.</span>
+  <form id="form">
+    <fieldset id="grades" disabled><legend>Compared with A, B sounds</legend></fieldset>
+    <label>What did you notice? (optional)<textarea id="note" maxlength="500"></textarea></label>
+    <button class="main" id="next" disabled>Next</button>
+  </form>
+  <p>Keys: A and B to listen, S to stop.</p>
+</section>
+<section id="end" hidden>
+  <h1 tabindex="-1" id="thanks">Thank you</h1>
+  <p>Save your answers, and send the file to the person who gave you this page.</p>
+  <button class="main" id="save">Save answers</button>
+</section>
+<p id="problem" role="alert"></p>
+</main>
+<script>
+"use strict"
+const TEST = /*TEST*/null
+const $ = id => document.getElementById(id)
+const GRADES = [[3, "much better"], [2, "better"], [1, "slightly better"], [0, "the same"], [-1, "slightly worse"], [-2, "worse"], [-3, "much worse"]]
+
+// Evenly from 0 to n - 1.
+function pick(n) {
+  const most = Math.floor(2 ** 32 / n) * n
+  for (;;) {
+    const x = crypto.getRandomValues(new Uint32Array(1))[0]
+    if (x < most) return x % n
+  }
+}
+
+// Each listener has an order and sides of their own. A pair that comes twice has its sides changed the second time.
+function plan() {
+  const turned = new Map(TEST.trials.map(t => [t.id, pick(2) === 1]))
+  const all = TEST.trials.map(t => {
+    const turn = t.again ? !turned.get(t.again) : turned.get(t.id)
+    return { id: t.id, a: turn ? t.y : t.x, b: turn ? t.x : t.y }
+  })
+  for (let i = all.length - 1; i > 0; i--) {
+    const k = pick(i + 1);
+    [all[i], all[k]] = [all[k], all[i]]
+  }
+  return all
+}
+
+const trials = plan()
+const answers = []
+const started = new Date()
+let at = 0, sound, playing, heard, shown
+
+for (const [value, words] of GRADES) {
+  const label = document.createElement("label")
+  const radio = Object.assign(document.createElement("input"), { type: "radio", name: "grade", value })
+  label.append(radio, " " + words)
+  $("grades").append(label)
+}
+$("count").textContent = trials.length
+$("minutes").textContent = Math.max(1, Math.ceil(trials.length * 35 / 60))
+
+async function clip(name) {
+  const data = Uint8Array.from(atob(TEST.clips[name]), c => c.charCodeAt(0))
+  return sound.decodeAudioData(data.buffer)
+}
+
+// Both play all the time, and only one is heard, so that changing over leaves no gap.
+function start(side) {
+  const from = sound.currentTime + 0.05
+  const make = buffer => {
+    const source = new AudioBufferSourceNode(sound, { buffer, loop: true })
+    const level = new GainNode(sound, { gain: 0 })
+    source.connect(level).connect(sound.destination)
+    source.start(from)
+    return { source, level }
+  }
+  playing = { a: make(shown.a), b: make(shown.b) }
+  $("stop").disabled = false
+  turn(side)
+}
+
+function turn(side) {
+  for (const s of ["a", "b"]) {
+    playing[s].level.gain.setTargetAtTime(s === side ? 1 : 0, sound.currentTime, 0.008)
+    $(s).setAttribute("aria-pressed", s === side)
+  }
+  heard.add(side)
+  if (heard.size === 2) {
+    $("grades").disabled = false
+    $("hint").textContent = ""
+  }
+}
+
+function listen(side) {
+  if (!shown) return
+  if (playing) turn(side)
+  else start(side)
+}
+
+function stop() {
+  if (!playing) return
+  for (const s of ["a", "b"]) {
+    playing[s].source.stop()
+    $(s).setAttribute("aria-pressed", false)
+  }
+  playing = null
+  $("stop").disabled = true
+}
+
+async function show() {
+  shown = null
+  heard = new Set()
+  $("form").reset()
+  $("grades").disabled = $("next").disabled = true
+  $("hint").textContent = "Listen to both first."
+  $("where").textContent = `Pair ${at + 1} of ${trials.length}`
+  $("progress").max = trials.length
+  $("progress").value = at
+  $("where").focus()
+  const [a, b] = await Promise.all([clip(trials[at].a), clip(trials[at].b)])
+  shown = { a, b, since: Date.now() }
+  document.body.dataset.ready = at
+}
+
+function section(name) {
+  for (const s of ["intro", "trial", "end"]) $(s).hidden = s !== name
+}
+
+const fail = e => { $("problem").textContent = `This browser could not play the sound (${e.message}). Please try a current Firefox, Chrome or Safari.` }
+
+$("begin").onclick = async () => {
+  try {
+    sound = new AudioContext()
+    await sound.resume()
+    section("trial")
+    await show()
+  } catch (e) { fail(e) }
+}
+$("a").onclick = () => listen("a")
+$("b").onclick = () => listen("b")
+$("stop").onclick = stop
+$("grades").onchange = () => { $("next").disabled = false }
+$("form").onsubmit = async e => {
+  e.preventDefault()
+  const grade = new FormData($("form")).get("grade")
+  if (grade === null || !shown) return
+  stop()
+  const { id, a, b } = trials[at]
+  answers.push({ trial: id, a, b, b_over_a: Number(grade), seconds: Math.round((Date.now() - shown.since) / 1000), note: $("note").value.trim() })
+  at++
+  if (at < trials.length) show().catch(fail)
+  else {
+    section("end")
+    $("thanks").focus()
+  }
+}
+addEventListener("keydown", e => {
+  if ($("trial").hidden || e.target === $("note") || e.ctrlKey || e.metaKey || e.altKey) return
+  const key = e.key.toLowerCase()
+  if (key === "a" || key === "b") listen(key)
+  if (key === "s") stop()
+})
+let saved = false
+$("save").onclick = () => {
+  const who = Array.from(crypto.getRandomValues(new Uint8Array(4)), x => x.toString(16).padStart(2, "0")).join("")
+  saved ||= who
+  const file = new Blob([JSON.stringify({ test: TEST.id, listener: saved, minutes: Math.round((Date.now() - started) / 60000), answers }, null, 1)], { type: "application/json" })
+  const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(file), download: `answers-${saved}.json` })
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+}
+addEventListener("beforeunload", e => { if (at > 0 && !saved) e.preventDefault() })
+</script>
+</html>
