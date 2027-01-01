@@ -52,14 +52,11 @@ fn record_of(t: moroi_codecs.Tags) -> str {
 priv fn recordings_in(folder: str, deep: bool, except: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let names: Vec<str> = []
     let inner: Vec<str> = [""]
-    let at: u64 = 0
-    while at < inner.len() {
-        let within = inner[at].clone()
-        at += 1
-        let here = if within == "" { folder.clone() } else { std.path.join(folder, within) }
+    while (try inner.pop()) is .Ok(within) {
+        let here = if within == "" { "$folder" } else { std.path.join(folder, within) }
         for e in (std.sys.Fs.list(here) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$here: ${kind.message()}" } }) {
             if e.hidden || e.name.starts_with(".") { continue }
-            let name = if within == "" { e.name.clone() } else { "$within/${e.name}" }
+            let name = if within == "" { "${e.name}" } else { "$within/${e.name}" }
             if e.kind is .Dir {
                 if deep && !same_file(std.path.join(folder, name), except) { inner.push(name) }
                 continue
@@ -106,7 +103,7 @@ fn restore_folder(from: str, to: str, recipe: Recipe, titles: Option<str>, forma
         }
         let mine = recipe.clone()
         // A side can have none.
-        let listed: Option<str> = if titles is .Some(_) && (std.sys.Fs.exists(titles_path(input)) ?? true) { titles.clone() } else { .None }
+        let listed: Option<str> = if titles is .Some(_) && (std.sys.Fs.exists(titles_path(input)) ?? true) { .Some("auto") } else { .None }
         let record = if recipe.tracks is .Some(_) || titles is .Some(_) { record_in(input) } else { "" }
         if record != "" && next.lookup(record) is .Some(n) { mine.first_track = n }
         let one = restore_one(input, output, mine, listed)

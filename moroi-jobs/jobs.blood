@@ -45,6 +45,8 @@ pub struct Order {
     pub reference: Option<f64>
     /// Save the tracks too: this many, or 0 for one between every two clear silences.
     pub tracks: Option<u64> = .None
+    /// Titles for the tracks, in their order. As many as `tracks`, unless that is 0.
+    pub titles: Vec<str> = []
     /// Make the result louder: `full`, or the LUFS to aim for, such as `-14`.
     pub volume: Option<str> = .None
     /// Change the speed: a percentage such as `-1.5`, or what it is and what it should be, such as `446:440` or `33:45`.
@@ -91,7 +93,7 @@ pub fn report(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
 }
 
 /// Bytes of JSON in an order. Only its texts can be long, and none has a reason to.
-priv const LONGEST_ORDER: u64 = 4_000
+priv const LONGEST_ORDER: u64 = 12_000
 
 /// A job that was interrupted by this many crashes is given up. If it caused them, it would do so after every restart.
 priv const MOST_TRIES: u64 = 3
@@ -149,6 +151,11 @@ pub fn settings_for(o: Order) -> moroi.Settings fails { Refused } {
     let _ = volume_for(o)?
     moroi_cli.check_part(o.part) catch { moroi_cli.Fault { msg } => fail refuse(422, "part", msg) }
     if o.tracks is .Some(n) && n > moroi.MOST_TRACKS { fail refuse(422, "tracks", "the number of tracks must be at most ${moroi.MOST_TRACKS}") }
+    if o.titles.len() > 0 {
+        let count = o.tracks ?? { fail refuse(422, "titles", "titles are for tracks, so the order must ask for tracks") }
+        let _ = moroi_cli.count_with(if count == 0 { .None } else { .Some(count) }, o.titles) catch { moroi_cli.Fault { msg } => fail refuse(422, "titles", msg) }
+        for title in o.titles { if !moroi_cli.is_title(title) { fail refuse(422, "titles", "a title must be a line of text") } }
+    }
     s
 }
 
@@ -163,7 +170,7 @@ pub fn recipe_of(o: Order) -> moroi_cli.Recipe {
         denoise: o.denoise, noise_sample: if o.denoise is .Some(_) { o.noise_sample.clone() } else { .None }, reference: o.reference
         volume: o.volume.clone(), speed: o.speed.clone(), channels: o.channels.clone()
         tracks: if o.tracks is .Some(n) { .Some(if n == 0 { "auto" } else { "$n" }) } else { .None }
-        part: o.part.clone()
+        titles: o.titles.clone(), part: o.part.clone()
     }
 }
 

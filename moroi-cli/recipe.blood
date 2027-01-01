@@ -95,7 +95,7 @@ fn Recipe.count(r: Recipe) -> Option<Option<u64>> fails { Fault } {
 }
 
 /// How many tracks to look for: as many as were asked for, or as there are titles.
-fn count_with(asked: Option<u64>, titles: Vec<str>) -> Option<u64> fails { Fault } {
+pub fn count_with(asked: Option<u64>, titles: Vec<str>) -> Option<u64> fails { Fault } {
     let given = titles.len()
     if given == 0 { return asked }
     if given > 40 { fail Fault { msg: "there are $given titles, and a recording can have 40 tracks at most" } }
@@ -131,14 +131,20 @@ fn titles_in(data: [u8]) -> Vec<str> fails { Fault } {
     for line in text.lines() {
         let title = line.trim()
         if title.len() == 0 { continue }
-        for b in std.bytes.of_str(title) { if b < 32 && b != 9 { fail Fault { msg: "is not plain text" } } }
+        if !is_title(title) { fail Fault { msg: "is not plain text" } }
         out.push(title.clone())
     }
     out
 }
 
+/// Whether this is a line of text that is not empty.
+pub fn is_title(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 32 && b != 9 { return false } }
+    text.trim().len() > 0
+}
+
 /// Why tracks have no titles although there were some, for the end of the sentence on what was done.
-fn untitled_text(tracks: u64, titles: u64) -> str {
+pub fn untitled_text(tracks: u64, titles: u64) -> str {
     if titles == 0 || tracks == titles { return "" }
     ", but left the titles out, because there are $titles titles and $tracks tracks"
 }

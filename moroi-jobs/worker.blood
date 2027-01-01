@@ -233,6 +233,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
         show(dir, id, note, std.num.min(percent, 82), began)
     }) catch { e => fail unusable(e) }
 
+    if order.titles.len() == 1 { done_with.tags.set("TITLE", order.titles[0]) }
     done_with.tags.stretch(length, repaired.frames())
     show(dir, id, "Writing the result", 85, began)
     let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone() }
@@ -304,6 +305,8 @@ priv fn tell(dir: str, id: str, settings: moroi.Settings, move before: moroi_cli
     }
     let summary = moroi_cli.repairs_text(done.repairs, settings)
     summary.push(moroi_cli.rise_text(rise))
+    // A recording in one piece has no list of tracks.
+    if told.tracks is .Some(all) { summary.push(moroi_cli.untitled_text(std.num.max(all.len(), 1), done.order.titles.len())) }
     if done.by_ffmpeg { summary.push("; read with ffmpeg") }
     let places: Vec<moroi_cli.Place> = []
     if told.tracks is .Some(all) { for c in all { places.push(moroi_cli.Place { from_s: c.from_s, seconds: c.seconds }) } }
@@ -331,6 +334,7 @@ priv fn save_output(dir: str, id: str, mut after: moroi_cli.Track, container: mo
 priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, count: Option<u64>, container: moroi_cli.Container, tags: moroi_codecs.Tags) -> (Vec<Cut>, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refused } {
     let found = moroi_cli.tracks_in("the result", whole, count) catch { e => fail unusable(e) }
     let out: Vec<Cut> = []
+    let titled = order.titles.len() == found.len()
     if found.len() < 2 { return (move out, 0) }
     let now = std.sys.Clock.wall()
     let when = std.time.local(now) catch { std.sys.IoError { .. } => std.time.utc(now) }
@@ -341,7 +345,7 @@ priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, cou
     let rate = whole.sample_rate.to_f64()
     for p in found {
         let plain = moroi_cli.encode_as(moroi_cli.cut(whole, p), container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
-        let bytes = moroi_codecs.tagged(plain, moroi_cli.for_file(moroi_cli.track_tags(tags, out.len() + 1, 1, .None, p), whole.sample_rate, container)).whole(plain)
+        let bytes = moroi_codecs.tagged(plain, moroi_cli.for_file(moroi_cli.track_tags(tags, out.len() + 1, 1, if titled { .Some(order.titles[out.len()].clone()) } else { .None }, p), whole.sample_rate, container)).whole(plain)
         std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
         out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
         if !fits { continue }

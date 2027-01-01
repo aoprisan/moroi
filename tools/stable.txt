@@ -55,6 +55,7 @@ error 422 part
 error 422 preset
 error 422 reference
 error 422 speed
+error 422 titles
 error 422 too_long
 error 422 tracks
 error 422 unusable
@@ -220,6 +221,7 @@ moroi_jobs.Order.preset: str
 moroi_jobs.Order.reference: Option<f64>
 moroi_jobs.Order.size: u64
 moroi_jobs.Order.speed: Option<str> = .None
+moroi_jobs.Order.titles: Vec<str> = []
 moroi_jobs.Order.tracks: Option<u64> = .None
 moroi_jobs.Order.undo_riaa: bool
 moroi_jobs.Order.volume: Option<str> = .None
