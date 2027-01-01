@@ -3,7 +3,7 @@ namespace moroi_tui
 
 /// Restore worn recordings in the terminal
 @derive(cli.Command)
-@cli.Command(name: "moroi-tui", version: "0.17.0")
+@cli.Command(name: "moroi-tui", version: "1.0.0")
 priv struct Options {
     @cli.Command(positional: true, help: "WAV, FLAC, MP3 or M4A file to restore, or a folder to choose one from")
     recording: Option<str>
