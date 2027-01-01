@@ -330,7 +330,7 @@ pub fn tracks_in(path: str, t: Track, count: Option<u64>) -> Vec<moroi.Piece> fa
 }
 
 /// From the first note of `t` to the last. `path` only names it in errors.
-priv fn music_in(path: str, t: Track) -> Option<moroi.Piece> fails { Fault } {
+pub fn music_in(path: str, t: Track) -> Option<moroi.Piece> fails { Fault } {
     match (try moroi.find_music(t.samples, t.stereo, t.sample_rate)) {
         .Ok(p) => p
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
@@ -338,7 +338,7 @@ priv fn music_in(path: str, t: Track) -> Option<moroi.Piece> fails { Fault } {
 }
 
 /// What was left out of `all` frames around `p`.
-priv fn trim_text(p: moroi.Piece, all: u64, rate: u32) -> str {
+pub fn trim_text(p: moroi.Piece, all: u64, rate: u32) -> str {
     let (before, after) = (p.from.to_f64() / rate.to_f64(), (all - p.to).to_f64() / rate.to_f64())
     if p.from == 0 && p.to == all { ", left nothing out" } else { ", left out ${fixed(before, 1)} s before the music and ${fixed(after, 1)} s after it" }
 }

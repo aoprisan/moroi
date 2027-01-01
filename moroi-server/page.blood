@@ -149,7 +149,7 @@ impl dreyri.Live<Msg> for Page {
                     // Only once, so that nothing changes under the person's hands.
                     if m.again && m.order is .None {
                         let found: Vec<moroi_jobs.Cut> = if m.places && outcome is .Some(o) && o.tracks is .Some(all) { all.clone() } else { [] }
-                        m.choices = if found.len() > 0 { moroi_jobs.choices_with_places(order, found) } else { moroi_jobs.choices_from(order) }
+                        m.choices = if found.len() > 0 { moroi_jobs.choices_with_places(order, found, if outcome is .Some(o) { o.from_s } else { 0.0 }) } else { moroi_jobs.choices_from(order) }
                     }
                     m.order = .Some(order.clone())
                     m.job = .Some(job.clone()); m.outcome = outcome.clone(); m.problem = ""
@@ -322,7 +322,7 @@ priv fn form(mut v: dreyri.View<Msg>, m: Page) {
                 option(mut v, "part", "How much") { mut v =>
                     let ways = moroi_jobs.parts()
                     // A script may have asked for another part.
-                    if c.part != "" && c.part != "auto" { ways.push((c.part.clone(), "Seconds ${c.part}")) }
+                    if c.part != "" && c.part != "auto" && c.part != moroi_jobs.ONLY_MUSIC { ways.push((c.part.clone(), "Seconds ${c.part}")) }
                     pick(mut v, "part", c.part, ways)
                 }
                 option(mut v, "format", "Format") { mut v =>

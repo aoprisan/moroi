@@ -95,7 +95,7 @@ test "the form changes with keys and clicks, and sends what was chosen" {
 
 test "every choice of the page is in the form" {
     let s = State.new("")
-    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 14), (PART, 2), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
+    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 14), (PART, 3), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
         assert choices_at(s, line).len() == count
         s.line = line
         let first = value_at(s, line)
@@ -103,6 +103,8 @@ test "every choice of the page is in the form" {
         assert value_at(s, line) == first
     }
     s.line = PART
+    let _ = key(mut s, 32, 0)
+    assert s.choices.part == moroi_jobs.ONLY_MUSIC && fx_screen(mut s, 80, 24).contains("Only the music")
     let _ = key(mut s, 32, 0)
     assert s.choices.part == "auto" && fx_screen(mut s, 80, 24).contains("Try 30 seconds first")
     s.choices.denoise = "7.5"

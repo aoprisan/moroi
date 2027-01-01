@@ -225,10 +225,12 @@ moroi_jobs.Order.size: u64
 moroi_jobs.Order.speed: Option<str> = .None
 moroi_jobs.Order.titles: Vec<str> = []
 moroi_jobs.Order.tracks: Option<u64> = .None
+moroi_jobs.Order.trim: bool = false
 moroi_jobs.Order.undo_riaa: bool
 moroi_jobs.Order.volume: Option<str> = .None
 moroi_jobs.Outcome.after: moroi.Report
 moroi_jobs.Outcome.before: moroi.Report
+moroi_jobs.Outcome.from_s: f64 = 0.0
 moroi_jobs.Outcome.mono: bool = false
 moroi_jobs.Outcome.pieces: Option<u64> = .None
 moroi_jobs.Outcome.repairs: moroi_cli.Repairs

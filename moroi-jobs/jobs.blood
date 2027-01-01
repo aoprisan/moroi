@@ -57,6 +57,8 @@ pub struct Order {
     pub noise_sample: Option<str> = .None
     /// Restore only this part, to try the settings: seconds such as `60-90`, or `auto` for half a minute.
     pub part: Option<str> = .None
+    /// Leave out what comes before the first note and after the last.
+    pub trim: bool = false
 }
 
 @derive(Copy, Eq, Show, std.Json)
@@ -173,7 +175,7 @@ pub fn recipe_of(o: Order) -> moroi_cli.Recipe {
         denoise: o.denoise, noise_sample: if o.denoise is .Some(_) { o.noise_sample.clone() } else { .None }, reference: o.reference
         volume: o.volume.clone(), speed: o.speed.clone(), channels: o.channels.clone()
         tracks: if o.tracks is .Some(n) { .Some(if n == 0 { "auto" } else { "$n" }) } else { .None }
-        titles: o.titles.clone(), part: o.part.clone()
+        titles: o.titles.clone(), part: o.part.clone(), trim: o.trim
     }
 }
 
@@ -214,8 +216,8 @@ priv fn room_for(o: Order) -> u64 {
     let small: u64 = if moroi_cli.is_small(o.name) { 8 } else { 1 }
     let tracks: u64 = if o.tracks is .Some(_) { 2 } else { 0 }
     let level: u64 = if o.volume is .Some(_) { 1 } else { 0 }
-    // The part that was tried is kept for the players.
-    let part: u64 = if o.part is .Some(_) { 1 } else { 0 }
+    // The part that was tried or is left is kept for the players.
+    let part: u64 = if o.part is .Some(_) || o.trim { 1 } else { 0 }
     let one = small * (4 + tracks + level) + part
     let speed = moroi_cli.speed_of(o.speed) catch { moroi_cli.Fault { .. } => .None }
     let by: f64 = speed ?? { return one }
