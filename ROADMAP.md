@@ -107,7 +107,7 @@ What is left:
 
 - `shellac` still harms drums when there is little noise: 3.4 dB further from the clean music than without repair. A stricter rule helped, but cost 0.1 to 0.2 dB on recorded piano and strings, which is not worth it on the evidence of synthetic drums. It needs recorded ones.
 - Recorded voices, and noise from vinyl.
-- **Transfers without much treble.** 21 sides of a 78 rpm set from the 1940s, transferred without repair and published under CC BY 4.0 [4], hold next to nothing above 8 kHz. `analyze` finds no click and no hiss on any of them, although impulses stand out from the noise of the groove before the music. `--denoise` works on them.
+- **Transfers without much treble.** 21 sides of a 78 rpm set from the 1940s, transferred without repair and published under CC BY 4.0 [4], hold next to nothing above 8 kHz. `analyze` finds no click and no hiss on any of them, although impulses stand out from the noise of the groove before the music. They are soft pulses that ring at about 1.5 kHz for a millisecond, not sharp clicks. A search that let the forward error come up to a millisecond before the backward one was tried on 36 clean pieces with this groove noise added: at 3 false finds a minute it found 27 % of the pulses that stand out from the music, so it was not built in. `--denoise` works on them.
 - **No listening test was run.** It needs people and recordings. The tool for it is there since 1.1.0: `tools/listening.py` makes a blind test from recordings and evaluates the answers. It compares pairs, because MUSHRA (ITU-R BS.1534) needs a clean original. Until someone has run it, nothing here says that a result *sounds* better.
 
 ### M7: Archive work

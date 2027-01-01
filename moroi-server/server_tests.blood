@@ -343,10 +343,40 @@ test "a client can only send what the page has buttons for" {
         Msg.Again { id: "x", order: fx_order(1) }, Msg.Taken { id: "x" }, Msg.Gone { id: "x" }, Msg.Refused { msg: "x" }, Msg.Busy
     ]
     for msg in forged { assert !dreyri.Live.accepts(m, msg) }
-    for msg in [Msg.Send, Msg.Also { extra: .Hiss }, Msg.Mark, Msg.Learn, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
+    for msg in [Msg.Send, Msg.Also { extra: .Hiss }, Msg.Pick { on: true }, Msg.Mark, Msg.Learn, Msg.AskDelete, Msg.KeepIt, Msg.Delete] { assert dreyri.Live.accepts(m, msg) }
 }
 
 priv fn fx_track(x: [f32]) -> moroi_cli.Track { moroi_cli.Track { sample_rate: 44_100, stereo: true, samples: x.to_vec() } }
+
+test "the biggest repairs are found in what was removed" {
+    // 20 s of quiet noise, -60 dBFS, with a click of -20 dBFS at 5 s, two of -14 dBFS on either side of 12 s, where one visit ends and the next
+    // begins, and a weak one at 17 s that the noise nearly hides.
+    let x: Vec<f32> = Vec.with_capacity(20 * 44_100)
+    for i in 0..20u64 * 44_100 { x.push(if i % 2 == 0 { 0.001f32 } else { -0.001f32 }) }
+    let clicks: Vec<(f64, f32)> = [(5.0, 0.1), (11.995, 0.2), (12.005, 0.2), (17.0, 0.0035)]
+    for (at, level) in clicks { x[(at * 44_100.0).to_u64()] = level }
+    let found = moroi_jobs.gone_of(moroi_cli.Track { sample_rate: 44_100, stereo: false, samples: x.clone() })
+    // Each place is a second early, and known to 10 ms.
+    assert found.spots.len() == 2 && (found.spots[0] - 4.0).abs() < 0.011 && (found.spots[1] - 10.99).abs() < 0.011
+    // Next to a recording that reaches 0.4, a quarter of that is drawn half as high: the root of 0.1 / 0.4. And 0.001 is 5 high.
+    let drawn = moroi_jobs.gone_percent(found.levels, 0.4)
+    assert drawn.len() == 120 && drawn[0] == 5 && drawn[30] == 50
+    assert moroi_jobs.gone_percent([0.5, 0.0], 0.25) == [100, 0] && moroi_jobs.gone_percent([0.0], 0.0) == [0]
+    // A click right at the start can't be visited a second early, and nothing removed is nothing to visit.
+    let first: Vec<f32> = Vec.filled(44_100, 0.0f32)
+    first[0] = 0.5
+    assert moroi_jobs.gone_of(moroi_cli.Track { sample_rate: 44_100, stereo: true, samples: move first }).spots == [0.0]
+    for n in [0u64, 1, 1000] {
+        let none = moroi_jobs.gone_of(fx_track(Vec.filled(n, 0.0f32)))
+        assert none.spots.len() == 0 && none.levels.len() == std.num.min(n, 120)
+    }
+    // At most 40, the loudest.
+    let many: Vec<f32> = Vec.filled(200 * 8000, 0.0f32)
+    for i in 0..100u64 { many[i * 16_000 + 8000] = 0.1f32 + i.to_f32() * 0.001f32 }
+    let loud = moroi_jobs.gone_of(moroi_cli.Track { sample_rate: 8000, stereo: false, samples: move many })
+    assert loud.spots.len() == 40 && loud.spots[0] == 120.0
+    assert columns([0, 50, 100]) == "M3 50h2v50h-2zM6 0h2v100h-2z"
+}
 
 test "the outline of any recording can be drawn" {
     // Shorter than the picture, silent, and empty.
@@ -530,7 +560,10 @@ test "settings are tried on a part, the hiss is learned on the outline, and the 
             let best = moroi_jobs.quietest(shape)
             assert best >= 99 && best <= 107 && shape.quiet[103] >= 40.0 && shape.quiet[103] <= 41.5
             let html = fx_html(page)
-            assert html.contains("type=\"range\"") && html.contains("Restore all of it") && html.contains("only a part")
+            // The outline is for listening, until one asks to choose a place with hiss.
+            assert html.contains("data-dreyri-moves=\"versions\"") && !html.contains("name=\"mark\"") && html.contains("Restore all of it") && html.contains("only a part")
+            fx_tell(mut page, Msg.Pick { on: true })
+            assert fx_html(page).contains("name=\"mark\"") && !fx_html(page).contains("data-dreyri-moves=\"versions\" />")
             fx_tell(mut page, Msg.Mark, dreyri.Input { fields: [dreyri.Field { name: "mark", value: "100" }], files: [] })
             assert page.mark == .Some(100) && fx_html(page).contains("Learn the hiss at 0:25")
             for bad in ["120", "x", "-1"] { fx_tell(mut page, Msg.Mark, dreyri.Input { fields: [dreyri.Field { name: "mark", value: bad.clone() }], files: [] }) }

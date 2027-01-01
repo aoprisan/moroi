@@ -61,7 +61,7 @@ $ build/moroi-tui                                # or with a recording or a fold
 `moroi-tui` does what the page does, without a server: choose a recording and how strongly to repair it, see the outline before and after and what was measured, listen to “Before”, “After” and “Removed”, try other settings, split a side into tracks, and save. The last lines always show the keys, and nearly everything can be clicked. A recording can also be dropped on the window.
 
 - It plays through a program that is already there: `afplay` on a Mac, otherwise PipeWire, PulseAudio, ALSA, FFmpeg, mpv or SoX. The first time, a version of a long side takes a few seconds to start. Over SSH, the sound comes out of the other computer.
-- To learn the hiss from a place that has nothing else, move the marker there on the outline and press L. That restores the recording again. The page has the same below its outline. Each takes the quietest half second around there.
+- To learn the hiss from a place that has nothing else, move the marker there on the outline and press L. That restores the recording again. On the page, “Learn the hiss from a place” does the same. Each takes the quietest half second around there.
 - It never writes over a file. The name it suggests is next to the recording, such as `Side A restored.flac`, with the tracks as `Side A restored 01.flac` and so on.
 - Results that are not saved go when it ends, so it asks first. Until then they are in a private folder under `TMPDIR` or `/tmp`, which needs room for about twelve times the recording, or sixty times for an MP3 or M4A.
 - It takes files up to 2147 MB.
