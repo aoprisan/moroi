@@ -64,6 +64,21 @@ test "a recorder left running adds no track" {
     assert fits(find_tracks_mono(x, SIDE_FS, .None)?, real, 0.0, 1.1)
 }
 
+test "a side is split as well when the recording starts before the needle is down" {
+    let (x, real) = fx_side([40.0, 25.0, 30.0], [2.0, 2.0, 3.0, 2.0], 0.002, 0.05, 4)
+    for (db, s) in [(-10.0f64, 1u64), (-20.0, 8), (-35.0, 3)] {
+        // The amplifier alone, this much below the groove, before and after.
+        let n = s * SIDE_FS.to_u64()
+        let whole = fx_pink(n, 0.002 * std.f64.sqrt(db_power(db)), 40)
+        whole.append_copy(x)
+        whole.append_move(fx_pink(n, 0.002 * std.f64.sqrt(db_power(db)), 41))
+        let moved: Vec<Piece> = []
+        for p in real { moved.push(Piece { from: p.from + n, to: p.to + n }) }
+        assert fits(find_tracks_mono(whole, SIDE_FS, .None)?, moved, 0.0, 1.1)
+        assert fits(find_tracks_mono(whole, SIDE_FS, .Some(3))?, moved, 0.0, 1.1)
+    }
+}
+
 test "the number of tracks settles short pauses" {
     // A pause of 1.2 s within the second track, and real gaps of 2 s.
     let (x, real) = fx_side([30.0, 25.0, 25.0, 30.0], [1.0, 2.0, 1.2, 2.0, 1.0], 0.001, 0.05, 7)

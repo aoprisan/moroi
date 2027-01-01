@@ -87,10 +87,12 @@ priv fn hiss_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> Option<His
 priv const MUSIC_LEVELS: u64 = 8
 /// This far below the loud parts it is no music any more, or so faint that hiss can be told from it, in dB.
 priv const MUSIC_BELOW_DB: f64 = 20.0
-/// Two seconds, of which three quarters must be music. A thump of the needle is none.
-priv const MUSIC_RUN: u64 = 16
-/// The groove ends where it gets this much fainter than next to the music, in dB, for three levels in a row.
-priv const GROOVE_BELOW_DB: f64 = 8.0
+/// Three quarters of this many seconds must be music. A thump of the needle is none.
+priv const MUSIC_RUN_S: u64 = 2
+/// The noise of a groove stands still when one three eighths of a second and the next differ by less than this, in dB.
+priv const GROOVE_STEADY_DB: f64 = 1.5
+/// It ends where it gets this much fainter, in dB, for as long.
+priv const GROOVE_BELOW_DB: f64 = 5.0
 
 /// Where the music is, and where the noise that goes with it is: a groove leads in and out of most music. In frames of a channel.
 @derive(Copy)
@@ -103,23 +105,31 @@ priv fn bounds_of(x: [f32], step: u64, first: u64, rate: u32) -> Bounds {
     let whole = Bounds { music: Piece { from: 0, to: len }, groove: Piece { from: 0, to: len } }
     let hop = std.num.max(rate.to_u64() / MUSIC_LEVELS, 1)
     let count = len / hop
-    if count < 2 * MUSIC_RUN { return whole }
+    if count < 2 * MUSIC_RUN_S * MUSIC_LEVELS { return whole }
     let level = treble_levels(x, step, first, rate, hop)
     let sorted: Vec<f64> = []
     for v in level { if v > NOTHING { sorted.push(v) } }
     if sorted.len() == 0 { return whole }
     let tenth = sorted.len() - 1 - sorted.len() / 10
     let loud = select_kth(mut sorted, tenth) * db_power(-MUSIC_BELOW_DB)
-    let begin = first_run(level, loud) ?? { return whole }
-    let lead = groove_before(level, begin)
+    let (music, groove) = ends_of(mut level, loud, MUSIC_LEVELS) ?? { return whole }
+    Bounds { music: in_frames(music, hop, len), groove: in_frames(groove, hop, len) }
+}
+
+/// The last level goes on to the end of the channel, which is `len` frames long.
+priv fn in_frames(p: Piece, hop: u64, len: u64) -> Piece { Piece { from: p.from * hop, to: if (p.to + 1) * hop > len { len } else { p.to * hop } } }
+
+/// Where the music is and where the groove around it is, in levels, of which there are `per_s` a second. What reaches `loud` may be
+/// music. Turns `level` around.
+priv fn ends_of(mut level: Vec<f64>, loud: f64, per_s: u64) -> Option<(Piece, Piece)> {
+    let count = level.len()
+    let begin = first_run(level, loud, MUSIC_RUN_S * per_s) ?? { return .None }
+    let lead = groove_before(level, begin, per_s)
     level.reverse()
-    let after = first_run(level, loud) ?? { return whole }
-    if begin + after >= count { return whole }
-    let out = groove_before(level, after)
-    Bounds {
-        music: Piece { from: begin * hop, to: if after == 0 { len } else { (count - after) * hop } }
-        groove: Piece { from: lead * hop, to: if out == 0 { len } else { (count - out) * hop } }
-    }
+    let after = first_run(level, loud, MUSIC_RUN_S * per_s) ?? { return .None }
+    if begin + after >= count { return .None }
+    let out = groove_before(level, after, per_s)
+    .Some((Piece { from: begin, to: count - after }, Piece { from: lead, to: count - out }))
 }
 
 /// The mean square of each `hop` frames, without the bass.
@@ -144,31 +154,44 @@ priv fn treble_levels(x: [f32], step: u64, first: u64, rate: u32, hop: u64) -> V
     level
 }
 
-/// How far back from `begin`, where the music starts, the same noise goes on. What is next to the music is the measure.
-priv fn groove_before(level: [f64], begin: u64) -> u64 {
-    if begin == 0 { return 0 }
-    let near = level[begin - std.num.min(begin, MUSIC_LEVELS)..begin].to_vec()
-    let mid = near.len() / 2
-    let least = select_kth(mut near, mid) * db_power(-GROOVE_BELOW_DB)
-    let faint: u64 = 0
+/// How far back from `begin`, where the music starts, the noise goes on that is next to it. Only where it stands still and then drops
+/// is the needle up: while a note dies away, or in a fade, it falls all the time. 0 when there is no such place.
+priv fn groove_before(level: [f64], begin: u64, per_s: u64) -> u64 {
+    let half = per_s * 3 / 8
+    let steady = db_power(GROOVE_STEADY_DB)
     let at = begin
-    while at > 0 {
+    while at >= 2 * half {
+        let near = middle_of(level[at - half..at])
+        let far = middle_of(level[at - 2 * half..at - half])
+        if near > NOTHING && near <= far * steady && far <= near * steady {
+            let least = std.f64.min(near, far) * db_power(-GROOVE_BELOW_DB)
+            let faint: u64 = 0
+            for i in 1..=at {
+                if level[at - i] < least { faint += 1 } else { faint = 0 }
+                if faint == half { return at - i + half }
+            }
+            return 0
+        }
         at -= 1
-        if level[at] < least { faint += 1 } else { faint = 0 }
-        if faint == 3 { return at + 3 }
     }
     0
 }
 
-/// Where the first stretch begins in which most levels reach `loud`.
-priv fn first_run(level: [f64], loud: f64) -> Option<u64> {
+priv fn middle_of(v: [f64]) -> f64 {
+    let all = v.to_vec()
+    select_kth(mut all, v.len() / 2)
+}
+
+/// Where the first stretch of `run` levels begins of which most reach `loud`.
+priv fn first_run(level: [f64], loud: f64, run: u64) -> Option<u64> {
+    if level.len() < run { return .None }
     let most: u64 = 0
-    for i in 0..MUSIC_RUN { if level[i] >= loud { most += 1 } }
-    for i in 0..=level.len() - MUSIC_RUN {
-        if level[i] >= loud && 4 * most >= 3 * MUSIC_RUN { return .Some(i) }
-        if i + MUSIC_RUN < level.len() {
+    for i in 0..run { if level[i] >= loud { most += 1 } }
+    for i in 0..=level.len() - run {
+        if level[i] >= loud && 4 * most >= 3 * run { return .Some(i) }
+        if i + run < level.len() {
             if level[i] >= loud { most -= 1 }
-            if level[i + MUSIC_RUN] >= loud { most += 1 }
+            if level[i + run] >= loud { most += 1 }
         }
     }
     .None
