@@ -107,7 +107,7 @@ What is left:
 
 - `shellac` still harms drums when there is little noise: 3.4 dB further from the clean music than without repair. A stricter rule helped, but cost 0.1 to 0.2 dB on recorded piano and strings, which is not worth it on the evidence of synthetic drums. It needs recorded ones.
 - Recorded voices, and noise from vinyl.
-- **No listening test was run.** It needs people and recordings. The tool for it is there since the version after 1.0.0: `tools/listening.py` makes a blind test from recordings and evaluates the answers. It compares pairs, because MUSHRA (ITU-R BS.1534) needs a clean original. Until someone has run it, nothing here says that a result *sounds* better.
+- **No listening test was run.** It needs people and recordings. The tool for it is there since 1.1.0: `tools/listening.py` makes a blind test from recordings and evaluates the answers. It compares pairs, because MUSHRA (ITU-R BS.1534) needs a clean original. Until someone has run it, nothing here says that a result *sounds* better.
 
 ### M7: Archive work
 
@@ -121,8 +121,8 @@ Done in 0.16.0. `tools/check_folder.py` has a FLAC, an MP3, an M4A, a WAV and a 
 
 What is left:
 
-- Tags and covers of files that only ffmpeg reads are kept since the version after 1.0.0; only the first picture, though. The `bext` chunk of broadcast WAV files is kept since 0.17.0. `tools/check_folder.py` has ffmpeg write one, and read it from the results. Since 1.0.0, marks (`cue`), `iXML` and `axml` are kept as well, in WAV and FLAC. Chunks of other kinds are lost, such as `smpl` and the Audio Definition Model.
-- Live records and medleys have no silences to split at. Since the version after 1.0.0, times can be written before the titles, or taken from Audacity, and what was found can be corrected. Nothing finds such places by itself.
+- Tags and covers of files that only ffmpeg reads are kept since 1.1.0; only the first picture, though. The `bext` chunk of broadcast WAV files is kept since 0.17.0. `tools/check_folder.py` has ffmpeg write one, and read it from the results. Since 1.0.0, marks (`cue`), `iXML` and `axml` are kept as well, in WAV and FLAC. Chunks of other kinds are lost, such as `smpl` and the Audio Definition Model.
+- Live records and medleys have no silences to split at. Since 1.1.0, times can be written before the titles, or taken from Audacity, and what was found can be corrected. Nothing finds such places by itself.
 - Titles of tracks are typed in, on the page or into a text file. Looking them up in a database of records would need the network.
 
 ### M8: More machines
