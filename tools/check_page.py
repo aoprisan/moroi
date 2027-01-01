@@ -162,8 +162,55 @@ def visits(page, fixtures, folder):
         jump.click()
         page.wait_for_function("""([at, id]) => [...document.querySelectorAll("audio")].every(a => a.paused === (a.id !== id))
             && (a => !a.seeking && a.currentTime >= at - 0.02 && a.currentTime < at + 3)(document.getElementById(id))""", arg=[want, f"audio-{name}"])
-    page.evaluate("document.querySelector('#audio-input').pause()")
     ok("a button goes from one big repair to the next, and starts again after the last")
+
+    # The same button marks a stretch from 2 to 3 s and stops it. What it says is what the next press does.
+    page.evaluate("document.querySelector('#audio-input').pause()")
+    whole = page.evaluate("document.querySelector('#audio-input').duration")
+    picture = page.locator("#where")
+    stretch, buttons = page.locator(".stretch"), page.locator(".visits button")
+
+    def go(at):
+        picture.click(position={"x": picture.bounding_box()["width"] * at / whole, "y": 20})
+        page.wait_for_function("at => Math.abs(document.querySelector('#audio-input').currentTime - at) < 0.15", arg=at)
+
+    def turns(name):
+        """How often it went back within 2.5 s, and the first and last place that was played."""
+        return page.evaluate("""id => new Promise(done => {
+            const a = document.getElementById(id), seen = [a.currentTime];
+            const t = setInterval(() => seen.push(a.currentTime), 5);
+            setTimeout(() => { clearInterval(t); done([seen.filter((at, i) => i && at < seen[i - 1]).length, Math.min(...seen), Math.max(...seen)]); }, 2500);
+        })""", f"audio-{name}")
+
+    expect(stretch).to_be_hidden()
+    expect(buttons.first).to_have_accessible_name("Repeat from here")
+    go(2)
+    buttons.first.click()
+    expect(buttons.first).to_have_accessible_name("Repeat to here")
+    go(3)
+    buttons.first.click()
+    expect(buttons.first).to_have_accessible_name("Stop repeating")
+    for name, label in (("input", "Before"), ("output", "After")):
+        page.get_by_role("radio", name=label).check()
+        page.wait_for_function("id => !document.getElementById(id).paused", arg=f"audio-{name}")
+        back, first, last = turns(name)
+        assert back >= 1 and 1.8 < first < 2.2 and 2.8 < last < 3.3, (name, back, first, last)
+    marked, box = stretch.bounding_box(), picture.bounding_box()
+    assert abs(marked["x"] - box["x"] - box["width"] * 2 / whole) < 3 and abs(marked["width"] - box["width"] / whole) < 4, (marked, box)
+    # It is still there after the page has changed, and goes along to the next big repair.
+    page.click("text=Delete this job")
+    page.get_by_role("button", name="No", exact=True).click()
+    expect(page.get_by_text("Delete this job")).to_be_visible()
+    expect(stretch).to_be_visible()
+    expect(buttons.first).to_have_accessible_name("Stop repeating")
+    jump.click()
+    back, first, last = turns("output")
+    assert back >= 1 and 7.9 < first < 8.1 and 8.8 < last < 9.3, (back, first, last)
+    buttons.first.click()
+    expect(stretch).to_be_hidden()
+    page.wait_for_function("() => document.querySelector('#audio-output').currentTime > 10")
+    page.evaluate("document.querySelector('#audio-output').pause()")
+    ok("a stretch is repeated in whichever version plays, and goes along to another place")
 
 
 def has_an_address(page, tab, job):

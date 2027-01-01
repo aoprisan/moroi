@@ -562,6 +562,8 @@ test "settings are tried on a part, the hiss is learned on the outline, and the 
             let html = fx_html(page)
             // The outline is for listening, until one asks to choose a place with hiss.
             assert html.contains("data-dreyri-moves=\"versions\"") && !html.contains("name=\"mark\"") && html.contains("Restore all of it") && html.contains("only a part")
+            // The stretch that is repeated is shown there too, and one button marks and stops it.
+            assert html.contains("class=\"stretch\" data-dreyri-repeats=\"versions\"") && html.contains("Repeat from here") && html.contains("Repeat to here") && html.contains("Stop repeating")
             fx_tell(mut page, Msg.Pick { on: true })
             assert fx_html(page).contains("name=\"mark\"") && !fx_html(page).contains("data-dreyri-moves=\"versions\" />")
             fx_tell(mut page, Msg.Mark, dreyri.Input { fields: [dreyri.Field { name: "mark", value: "100" }], files: [] })
