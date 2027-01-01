@@ -62,24 +62,55 @@ pub fn noise_profile(quiet: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     .Some(NoiseProfile { size: n, power: move power, guessed: false })
 }
 
-/// Estimates the noise from the recording itself: from the quietest tenth of each frequency, and from the moment that
+/// Estimates the noise from the recording itself: from the quietest tenth of each frequency within the music, and from the moment that
 /// `find_hiss` finds. Each can only be too high, the first by music that never pauses and the second by a bass note
 /// that rings on, so the lower one counts. Without such a moment the profile is `guessed`, and a real sample is
 /// better. `.None` for silence and for input shorter than one frame.
 pub fn estimate_noise(x: [f32], rate: SampleRate) -> Option<NoiseProfile> {
     let n = denoise_size(rate)
     if x.len() < n { return .None }
+    let Bounds { music, groove } = bounds_of(x, 1, 0, rate)
+    let moment = find_hiss(x, rate)
+    let power = smooth_floor(stretch_of(x, 1, music, n), n) ?? { return .None }
+    if groove.from == 0 && groove.to == x.len() {
+        // The needle was never up, as far as can be told, so all counts. But music that begins as soon as the needle is down leaves no
+        // groove to tell by. Then a pause within the music does, where the noise is much louder than the faintest of all.
+        let paused = moment is .Some(h) && h.from >= music.from && h.to <= music.to
+        if smooth_floor(x, n) is .Some(all) && (!paused || treble_of(all) >= treble_of(power) * db_power(-GROOVE_BELOW_DB)) { power = all.clone() }
+    } else if !(moment is .Some(h) && h.from >= music.from && h.to <= music.to) {
+        // Without a pause, the groove before and after the music shows its noise.
+        for beside in [Piece { from: groove.from, to: music.from }, Piece { from: music.to, to: groove.to }] {
+            if beside.to - beside.from < GROOVE_FRAMES * n { continue }
+            let .Some(bare) = smooth_floor(x[beside.from..beside.to], n) else { continue }
+            for b in 0..power.len() { power[b] = std.f64.min(power[b], bare[b]) }
+        }
+    }
+    let guessed = true
+    if moment is .Some(h) && noise_profile(x[h.from..h.to], rate) is .Some(bare) {
+        for b in 0..power.len() { power[b] = std.f64.min(power[b], bare.power[b]) }
+        guessed = false
+    }
+    .Some(NoiseProfile { size: n, power: move power, guessed })
+}
+
+/// Fewer spectra than this say too little about the noise of a groove.
+priv const GROOVE_FRAMES: u64 = 10
+
+/// The quietest tenth of each frequency, without steady tones. `.None` for digital silence.
+priv fn smooth_floor(x: [f32], n: u64) -> Option<Vec<f64>> {
     let floor = quiet_bins(x, 1, 0, n)
     if floor.len() == 0 { return .None }
     let power: Vec<f64> = Vec.with_capacity(n / 2 + 1)
     for b in 0..n / 2 { power.push(near_median(floor, b, std.num.min(b / 4, NOISE_SPREAD), 0)) }
     power.push(power[n / 2 - 1])
-    let guessed = true
-    if find_hiss(x, rate) is .Some(h) && noise_profile(x[h.from..h.to], rate) is .Some(bare) {
-        for b in 0..power.len() { power[b] = std.f64.min(power[b], bare.power[b]) }
-        guessed = false
-    }
-    .Some(NoiseProfile { size: n, power: move power, guessed })
+    .Some(move power)
+}
+
+/// The upper seven eighths of the bins together, where there is more hiss than bass notes.
+priv fn treble_of(power: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for p in power[power.len() / 8..] { sum += p }
+    sum
 }
 
 /// Turns the noise in `noise` down by up to `most` dB.

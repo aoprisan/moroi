@@ -5,7 +5,12 @@
 /// treble stands still, because hiss neither starts nor fades, and it is even across the spectrum, because hiss has no
 /// tones. Bass notes may ring on, as only the treble is looked at.
 ///
-/// Known limits: music without any pause hides its hiss, and steady rain or applause passes for it.
+/// Only the noise that goes with the music counts. Before the needle is down and after it is lifted, a recording holds
+/// the much fainter hiss of the amplifier, and a tape that isn't running yet does too. So a pause within the music goes
+/// first, and without one, the moment nearest to the music: the groove that leads in or out.
+///
+/// Known limits: music without any pause hides its hiss, and steady rain or applause passes for it. Nor can a needle
+/// that was lifted in the middle be told from a pause.
 namespace moroi
 
 /// Hiss, and a moment in which nothing covers it.
@@ -36,8 +41,8 @@ priv const HISS_FAINT_DB: f64 = -80.0
 /// Half a moment: the power per bin summed over its spectra, and the weakest and strongest of them.
 priv struct HalfMoment { power: Vec<f64>, weakest: f64, strongest: f64 }
 
-/// The hiss of `x` at the quietest moment that holds nothing else. `.None` when there is no such moment, or no hiss
-/// that anyone could hear.
+/// The hiss of `x` at the quietest moment within the music that holds nothing else, or else at the nearest to it. `.None` when
+/// there is no such moment, or no hiss that anyone could hear.
 pub fn find_hiss(x: [f32], rate: SampleRate) -> Option<Hiss> { hiss_of(x, 1, 0, rate) }
 
 /// `find_hiss` for the channel that is every `step`-th sample of `x`, from `first` on.
@@ -50,7 +55,10 @@ priv fn hiss_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> Option<His
     let win = audio.hann_window(n)
     // Turns the power of the bins on one side into a mean square.
     let scale = 2.0 / (n.to_f64() * window_power(n))
+    let Bounds { music, groove } = bounds_of(x, step, first, r)
     let best: Option<Hiss> = .None
+    let before_it: Option<Hiss> = .None
+    let after_it: Option<Hiss> = .None
     let last: Option<HalfMoment> = .None
     for i in 0..side_len(x, step, first) / half {
         let now = half_moment(x, step, first + i * half * step, win, edges)
@@ -58,14 +66,135 @@ priv fn hiss_of(x: [f32], step: u64, first: u64, rate: SampleRate) -> Option<His
             let moves = power_db(std.f64.max(now.strongest, before.strongest) * scale) - power_db(std.f64.min(now.weakest, before.weakest) * scale)
             let (level, flat) = evenness(before.power, now.power, edges)
             let level_db = power_db(level * scale)
-            let quieter = if best is .Some(b) { level_db < b.level_db } else { true }
-            if quieter && level_db >= HISS_FAINT_DB && moves <= HISS_STEADY_DB && flat >= HISS_FLATNESS {
-                best = .Some(Hiss { level_db, from: (i - 1) * half, to: (i + 1) * half })
+            if level_db >= HISS_FAINT_DB && moves <= HISS_STEADY_DB && flat >= HISS_FLATNESS {
+                let here = Hiss { level_db, from: (i - 1) * half, to: (i + 1) * half }
+                if here.from < groove.from || here.to > groove.to {}
+                else if here.from < music.from { before_it = .Some(here) }
+                else if here.to > music.to { if after_it is .None { after_it = .Some(here) } }
+                else if best is .Some(b) && b.level_db <= level_db {}
+                else { best = .Some(here) }
             }
         }
         last = .Some(now)
     }
-    best
+    if best is .Some(_) { return best }
+    // Nothing of the music is in the quieter of the two.
+    if before_it is .Some(a) && after_it is .Some(b) { return if a.level_db <= b.level_db { before_it } else { after_it } }
+    if before_it is .Some(_) { before_it } else { after_it }
+}
+
+/// Levels for `bounds_of` are taken this often a second, without what is below `NOISE_LOW_HZ`, so that rumble doesn't count.
+priv const MUSIC_LEVELS: u64 = 8
+/// This far below the loud parts it is no music any more, or so faint that hiss can be told from it, in dB.
+priv const MUSIC_BELOW_DB: f64 = 20.0
+/// Three quarters of this many seconds must be music. A thump of the needle is none.
+priv const MUSIC_RUN_S: u64 = 2
+/// The noise of a groove stands still when one three eighths of a second and the next differ by less than this, in dB.
+priv const GROOVE_STEADY_DB: f64 = 1.5
+/// It ends where it gets this much fainter, in dB, for as long.
+priv const GROOVE_BELOW_DB: f64 = 5.0
+
+/// Where the music is, and where the noise that goes with it is: a groove leads in and out of most music. In frames of a channel.
+@derive(Copy)
+priv struct Bounds { music: Piece, groove: Piece }
+
+/// For the channel that is every `step`-th sample of `x`, from `first` on. Noise that is nearly as loud as the music counts as
+/// part of it. Both are all of the channel when that can't be told.
+priv fn bounds_of(x: [f32], step: u64, first: u64, rate: u32) -> Bounds {
+    let len = side_len(x, step, first)
+    let whole = Bounds { music: Piece { from: 0, to: len }, groove: Piece { from: 0, to: len } }
+    let hop = std.num.max(rate.to_u64() / MUSIC_LEVELS, 1)
+    let count = len / hop
+    if count < 2 * MUSIC_RUN_S * MUSIC_LEVELS { return whole }
+    let level = treble_levels(x, step, first, rate, hop)
+    let sorted: Vec<f64> = []
+    for v in level { if v > NOTHING { sorted.push(v) } }
+    if sorted.len() == 0 { return whole }
+    let tenth = sorted.len() - 1 - sorted.len() / 10
+    let loud = select_kth(mut sorted, tenth) * db_power(-MUSIC_BELOW_DB)
+    let (music, groove) = ends_of(mut level, loud, MUSIC_LEVELS) ?? { return whole }
+    Bounds { music: in_frames(music, hop, len), groove: in_frames(groove, hop, len) }
+}
+
+/// The last level goes on to the end of the channel, which is `len` frames long.
+priv fn in_frames(p: Piece, hop: u64, len: u64) -> Piece { Piece { from: p.from * hop, to: if (p.to + 1) * hop > len { len } else { p.to * hop } } }
+
+/// Where the music is and where the groove around it is, in levels, of which there are `per_s` a second. What reaches `loud` may be
+/// music. Turns `level` around.
+priv fn ends_of(mut level: Vec<f64>, loud: f64, per_s: u64) -> Option<(Piece, Piece)> {
+    let count = level.len()
+    let begin = first_run(level, loud, MUSIC_RUN_S * per_s) ?? { return .None }
+    let lead = groove_before(level, begin, per_s)
+    level.reverse()
+    let after = first_run(level, loud, MUSIC_RUN_S * per_s) ?? { return .None }
+    if begin + after >= count { return .None }
+    let out = groove_before(level, after, per_s)
+    .Some((Piece { from: begin, to: count - after }, Piece { from: lead, to: count - out }))
+}
+
+/// The mean square of each `hop` frames, without the bass.
+priv fn treble_levels(x: [f32], step: u64, first: u64, rate: u32, hop: u64) -> Vec<f64> {
+    let keep = std.f64.exp(-std.f64.TAU * NOISE_LOW_HZ / rate.to_f64())
+    let (x1, a, b): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let count = side_len(x, step, first) / hop
+    let level: Vec<f64> = Vec.with_capacity(count)
+    for i in 0..count {
+        let sum: f64 = 0.0
+        for k in i * hop..(i + 1) * hop {
+            // Two high passes of the first order.
+            let v = x[k * step + first].to_f64()
+            let next = keep * (a + v - x1)
+            b = keep * (b + next - a)
+            a = next
+            x1 = v
+            sum += b * b
+        }
+        level.push(sum / hop.to_f64())
+    }
+    level
+}
+
+/// How far back from `begin`, where the music starts, the noise goes on that is next to it. Only where it stands still and then drops
+/// is the needle up: while a note dies away, or in a fade, it falls all the time. 0 when there is no such place.
+priv fn groove_before(level: [f64], begin: u64, per_s: u64) -> u64 {
+    let half = per_s * 3 / 8
+    let steady = db_power(GROOVE_STEADY_DB)
+    let at = begin
+    while at >= 2 * half {
+        let near = middle_of(level[at - half..at])
+        let far = middle_of(level[at - 2 * half..at - half])
+        if near > NOTHING && near <= far * steady && far <= near * steady {
+            let least = std.f64.min(near, far) * db_power(-GROOVE_BELOW_DB)
+            let faint: u64 = 0
+            for i in 1..=at {
+                if level[at - i] < least { faint += 1 } else { faint = 0 }
+                if faint == half { return at - i + half }
+            }
+            return 0
+        }
+        at -= 1
+    }
+    0
+}
+
+priv fn middle_of(v: [f64]) -> f64 {
+    let all = v.to_vec()
+    select_kth(mut all, v.len() / 2)
+}
+
+/// Where the first stretch of `run` levels begins of which most reach `loud`.
+priv fn first_run(level: [f64], loud: f64, run: u64) -> Option<u64> {
+    if level.len() < run { return .None }
+    let most: u64 = 0
+    for i in 0..run { if level[i] >= loud { most += 1 } }
+    for i in 0..=level.len() - run {
+        if level[i] >= loud && 4 * most >= 3 * run { return .Some(i) }
+        if i + run < level.len() {
+            if level[i] >= loud { most -= 1 }
+            if level[i + run] >= loud { most += 1 }
+        }
+    }
+    .None
 }
 
 /// The first bin of each band, and the one after the last band.

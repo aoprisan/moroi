@@ -173,7 +173,15 @@ priv fn threshold(level: [f64], rule: GapRule) -> f64 {
     let count = heard.len()
     // Not the median: some recorders run on long after the side is over.
     let music = select_kth(mut heard, count * 3 / 4)
+    // Before the needle is down it is far quieter than in any gap.
+    let turned = level.to_vec()
+    if ends_of(mut turned, music * db_power(-MUSIC_BELOW_DB), LEVELS) is .Some(ends) {
+        heard.clear()
+        for p in level[ends.1.from..ends.1.to] { if p > PADDING { heard.push(p) } }
+    }
     // Gaps are a small part of a side: 2 s in 3 minutes are 1%.
+    count = heard.len()
+    if count == 0 { return PADDING }
     let floor = select_kth(mut heard, count / 200)
     std.f64.max(std.f64.min(floor * db_power(rule.above_floor), music * db_power(-rule.below_music)), PADDING)
 }
