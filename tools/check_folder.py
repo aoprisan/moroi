@@ -218,6 +218,42 @@ def main():
         assert made == {p.name: p.read_bytes() for p in out.iterdir() if p.suffix == ".flac"}
         ok("a second run keeps what is there, and replaces nothing that was made with other settings")
 
+        named = home / "named"
+        named.mkdir()
+        for name in ("1 Side A.flac", "2 Side B.mp3"):
+            (named / name).write_bytes(before[name])
+        (named / "1 Side A.txt").write_text("Où est-tu?\n\nSecond one\n", encoding="utf-8")
+        said = moroi("restore", named, home / "titled", "--titles", "auto")
+        assert said.count("; 2 tracks") == 1, said
+        found = [probe(home / "titled" / f"1 Side A 0{n}.flac")[0] for n in (1, 2)]
+        assert [(f["title"], f["track"], f["album"]) for f in found] == [("Où est-tu?", "1", TAGS["album"]), ("Second one", "2", TAGS["album"])], found
+        assert not (home / "titled/2 Side B 01.flac").exists()
+        assert moroi("restore", named, home / "titled", "--titles", "auto").count("was restored already") == 2
+        (named / "1 Side A.txt").write_text("Other\nSecond one\n")
+        moroi("restore", named, home / "titled", "--titles", "auto", code=1)
+        moroi("restore", named, home / "titled", "--titles", named / "1 Side A.txt", code=1)
+        ok("tracks get the titles in the text file next to a side")
+
+        deep = home / "deep"
+        for place in ("Box 1/Disc 1", "Box 1/Disc 2", ".hidden", "empty"):
+            (deep / place).mkdir(parents=True)
+        for place in ("Box 1/Disc 1/a.wav", "Box 1/Disc 2/a.wav", "Box 1/Disc 2/A.flac", ".hidden/a.wav", "top.wav"):
+            (deep / place).write_bytes((fixtures / "damaged.wav").read_bytes())
+        (deep / "loop").symlink_to(deep)
+        whole = ["Box 1/Disc 1/a.flac", "Box 1/Disc 2/A.flac.flac", "Box 1/Disc 2/a.wav.flac", "top.flac"]
+        # The results lie within, and the second run must not restore them again.
+        for word in ("restored 4 of 4", "was restored already"):
+            said = moroi("restore", deep, deep / "done", "--subfolders")
+            assert word in said, said
+            assert sorted(str(p.relative_to(deep / "done")) for p in (deep / "done").rglob("*.flac")) == whole
+        report = json.loads((deep / "done/moroi-report.json").read_text())
+        assert sorted(f["output"] for f in report["files"]) == whole and "Box 1/Disc 1/a.wav" in [f["input"] for f in report["files"]]
+        moroi("restore", deep, home / "flat")
+        assert [p.name for p in (home / "flat").glob("*.flac")] == ["top.flac"]
+        moroi("restore", deep / "Box 1", home / "none", code=1)
+        moroi("restore", deep / "top.wav", home / "none.flac", "--subfolders", code=1)
+        ok("folders within a folder are restored when asked for, and links and results are left out")
+
         again = home / "again.flac"
         moroi("restore", sides / "1 Side A.flac", again, "--like", out / "1 Side A.flac.moroi.json")
         assert again.read_bytes() == made["1 Side A.flac"] and (home / "again 02.flac").read_bytes() == made["1 Side A 02.flac"]

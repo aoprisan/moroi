@@ -287,6 +287,27 @@ def splits(page, data, fixtures):
         assert together.namelist() == ["side 01.flac", "side 02.flac"], together.namelist()
         for n in (1, 2):
             assert together.read(f"side 0{n}.flac") == (data / job / f"track-{n}").read_bytes()
+    page.get_by_role("link", name="Try other settings").click()
+    titles = page.get_by_label("Track titles")
+    expect(titles).to_have_value("")
+    titles.fill("one\ntwo\nthree")
+    page.get_by_label("Tracks", exact=True).select_option("2")
+    page.get_by_role("button", name="Restore again").click()
+    expect(page.get_by_text("there are 3 titles for 2 tracks")).to_be_visible()
+    expect(titles).to_have_value("one\ntwo\nthree")
+    titles.fill("Où est-tu?\n\n  <b>Second</b> & last ")
+    page.get_by_label("Tracks", exact=True).select_option("")
+    before = page.url
+    page.get_by_role("button", name="Restore again").click()
+    page.wait_for_url(lambda url: url != before and not url.endswith("again"))
+    expect(page.locator("#note")).to_have_text("Finished", timeout=JOB_MS)
+    expect(rows.nth(0).get_by_role("rowheader")).to_contain_text("Où est-tu?")
+    expect(rows.nth(1).get_by_role("rowheader")).to_contain_text("<b>Second</b> & last")
+    assert "TITLE=<b>Second</b> & last".encode() in (data / page.url.split("/")[-1] / "track-2").read_bytes()[:5000]
+    page.get_by_role("link", name="Try other settings").click()
+    expect(titles).to_have_value("Où est-tu?\n<b>Second</b> & last")
+    page.go_back()
+    ok("tracks get the titles that are typed in, and a wrong number of them is refused")
     ok("hiss and tracks are pointed out, a button deals with each, and tracks download one by one or as a ZIP file")
 
 

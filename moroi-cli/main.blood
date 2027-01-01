@@ -48,12 +48,16 @@ pub enum Command {
         tracks: Option<str>,
         @cli.Command(help: "The number of the first track, if the record begins on another side. 0 leaves the numbers out. A folder counts by itself", default: "1", value_name: "NUMBER")
         first_track: u64,
+        @cli.Command(help: "The titles of the tracks: a text file with one on each line, or auto for the .txt file next to the recording that has its name. As many tracks are saved", value_name: "FILE|auto")
+        titles: Option<str>,
         @cli.Command(help: "Restore only this part, to try the settings: seconds such as 60-90, or auto for 30 seconds from the middle", value_name: "FROM-TO|auto")
         part: Option<str>,
         @cli.Command(help: "Use the settings of an earlier restoration, from the .moroi.json file next to its result", value_name: "FILE")
         like: Option<str>,
         @cli.Command(help: "For a folder: flac, wav or mp3", default: "flac", value_name: "NAME")
         format: str,
+        @cli.Command(help: "For a folder: also restore what is in folders within it, into folders of the same names")
+        subfolders: bool,
     }
     /// Save each track of a record side as a file of its own
     Split {
@@ -65,6 +69,8 @@ pub enum Command {
         tracks: Option<u64>,
         @cli.Command(help: "The number of the first track, if the record begins on another side. 0 leaves the numbers out", default: "1", value_name: "NUMBER")
         first_track: u64,
+        @cli.Command(help: "Their titles: a text file with one on each line, or auto for the .txt file next to the recording that has its name", value_name: "FILE|auto")
+        titles: Option<str>,
         @cli.Command(help: "flac or wav with 24 bit, or mp3 with 320 kbit/s, which needs ffmpeg", default: "flac", value_name: "NAME")
         format: str,
     }
@@ -178,16 +184,20 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, part, like, format } => {
+        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, titles, part, like, format, subfolders } => {
             let recipe = Recipe {
                 preset: preset.clone(), clicks: clicks.clone(), curve: curve.clone(), undo_riaa, declip, dropouts: !keep_dropouts, denoise
                 noise_sample: noise_sample.clone(), reference, volume: volume.clone(), speed: speed.clone(), channels: channels.clone()
                 tracks: tracks.clone(), first_track, part: part.clone()
             }
             if like is .Some(path) { recipe = recipe_like(path, recipe)? }
-            if is_folder(input) { restore_folder(input, output, recipe, format)? } else { restore_file(input, output, recipe)? }
+            if is_folder(input) { restore_folder(input, output, recipe, titles, format, subfolders)? } else {
+                if subfolders { fail Fault { msg: "$input: is not a folder, and --subfolders is for one" } }
+                recipe.titles = titles_for(input, titles)?
+                restore_file(input, output, recipe)?
+            }
         }
-        .Split { input, folder, tracks, first_track, format } => split(input, folder, tracks, first_track, format)?
+        .Split { input, folder, tracks, first_track, titles, format } => split(input, folder, tracks, first_track, titles_for(input, titles)?, format)?
         .Curves => say(curves_text())?
     }
 }
@@ -215,18 +225,20 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     let seen = look_at(output, after)?
     let found: Vec<moroi.Piece> = if count is .Some(n) { tracks_in(output, after, n)? } else { [] }
     let tracks = track_places(found, after.sample_rate)
+    let titles: Vec<str> = if found.len() == recipe.titles.len() { recipe.titles.clone() } else { [] }
+    if titles.len() == 1 { tags.set("TITLE", titles[0]) }
     if count is .Some(_) && found.len() == 1 && recipe.first_track > 0 && tags.get("TRACKNUMBER") is .None { tags.set("TRACKNUMBER", "${recipe.first_track}") }
     if found.len() > 1 {
         let paths: Vec<str> = []
         for i in 0..found.len() { paths.push(track_path(output, i + 1)) }
         must_be_free(paths)?
         for i in 0..found.len() {
-            let mine = track_tags(tags, i + 1, recipe.first_track, found[i])
+            let mine = track_tags(tags, i + 1, recipe.first_track, nth(titles, i), found[i])
             write_tagged(paths[i], encode_as(cut(after, found[i]), container, scratch_for(paths[i]))?, for_file(mine, rate, container))?
         }
     }
     write_tagged(output, encode_from(move after, container, scratch_for(output))?, for_file(tags, rate, container))?
-    let summary = "${repairs_text(did, settings)}${rise_text(rise)}"
+    let summary = "${repairs_text(did, settings)}${rise_text(rise)}${untitled_text(found.len(), recipe.titles.len())}"
     let notes = Notes {
         moroi: VERSION.clone(), input: file_name(input), sha256, settings: recipe.clone(), before: .Some(first.clone())
         after: .Some(seen.report.clone()), summary: summary.clone(), tracks: tracks.clone()
@@ -240,6 +252,8 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     say(advice(output, seen.report, settings, if count is .Some(_) { 0 } else { seen.tracks }, seen.mono))?
 }
 
+priv fn nth(titles: Vec<str>, i: u64) -> Option<str> { if i < titles.len() { .Some(titles[i].clone()) } else { .None } }
+
 /// Fails if there is a file at one of these paths. Ask before the first is written, so that it's all or nothing.
 priv fn must_be_free(paths: Vec<str>) needs { std.sys.Fs } fails { Fault } {
     for path in paths {
@@ -248,9 +262,10 @@ priv fn must_be_free(paths: Vec<str>) needs { std.sys.Fs } fails { Fault } {
     }
 }
 
-priv fn split(input: str, folder: str, count: Option<u64>, first: u64, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+priv fn split(input: str, folder: str, asked: Option<u64>, first: u64, titles: Vec<str>, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let container = Container.named(format) ?? { fail Fault { msg: "unknown format '$format': use flac, wav or mp3" } }
     can_write(container)?
+    let count = count_with(asked, titles)?
     let Source { track, tags, .. } = read_tagged(input)?
     let side = move track
     let _ = fit_scale(mut side.samples)
@@ -264,11 +279,13 @@ priv fn split(input: str, folder: str, count: Option<u64>, first: u64, format: s
     must_be_free(paths)?
     let rate = side.sample_rate.to_f64()
     tags = result_tags(tags, side.sample_rate, side.stereo, container, .None)
+    let names: Vec<str> = if found.len() == titles.len() { titles.clone() } else { [] }
     for i in 0..found.len() {
         let p = found[i]
-        write_tagged(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?, for_file(track_tags(tags, i + 1, first, p), side.sample_rate, container))?
+        write_tagged(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?, for_file(track_tags(tags, i + 1, first, nth(names, i), p), side.sample_rate, container))?
         say("${paths[i]}: from ${duration(p.from.to_f64() / rate)}, ${duration((p.to - p.from).to_f64() / rate)} long\n")?
     }
+    if names.len() < titles.len() { say("the tracks have no titles, because there are ${titles.len()} titles and ${found.len()} tracks\n")? }
     if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }
 }
 

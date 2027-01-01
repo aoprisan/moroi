@@ -95,7 +95,7 @@ test "the form changes with keys and clicks, and sends what was chosen" {
 
 test "every choice of the page is in the form" {
     let s = State.new("")
-    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 13), (PART, 2), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
+    for (line, count) in [(PRESET, 3u64), (CLICKS, 4), (HISS, 4), (VOLUME, 3), (TRACKS, 14), (PART, 2), (FORMAT, 3), (CHANNELS, 4), (CURVE, moroi_jobs.curve_names().len())] {
         assert choices_at(s, line).len() == count
         s.line = line
         let first = value_at(s, line)
@@ -157,10 +157,15 @@ test "a recording is restored, shown, saved and split without touching the origi
         let wav = fx_side()
         std.sys.Fs.write(path, wav)?
         let aside = t.join("gone")?
+        let list = t.join("Side A.txt")?
         let d = fx_desk(data)
         let s = State.new("")
         let choices: moroi_jobs.Choices = std.Default.default()
-        choices.tracks = "2"
+        // Two titles for two tracks.
+        choices.tracks = TITLED
+        choices.titles = path.clone()
+        let untitled = (try attend(mut d, Ask.Take { path: path.clone(), choices: choices.clone() })) is .Err(_)
+        let _ = try std.sys.Fs.write(list, b"So What\nBlue in Green")
         let taken = fx_ask(mut d, Ask.Take { path: path.clone(), choices })
         let id = if taken is .Taken { id, .. } { id.clone() } else { "" }
         let _ = update(mut s, taken)
@@ -187,6 +192,7 @@ test "a recording is restored, shown, saved and split without touching the origi
         let gone = fx_ask(mut d, Ask.Erase { id: id.clone() })
         fx_close(move d)
 
+        assert untitled && std.text.from_utf8_lossy(std.sys.Fs.read(t.join("Side A restored 02.flac")?)?[0..500]).contains("TITLE=Blue in Green")
         assert waiting.contains("Waiting: Side A.wav") && quiet
         assert worked && ready(s) && tracks(s) is .Some(all) && all.len() == 2
         assert name.ends_with("/Side A restored.flac") && save_screen.contains("The result and its 2 tracks")
@@ -195,7 +201,7 @@ test "a recording is restored, shown, saved and split without touching the origi
         assert over is .Trouble(_) && removed is .Saved { .. }
         assert next_name is .Named(other) && other.ends_with("/Side A restored 2.flac")
         let how = moroi_cli.read_notes(t.join("Side A restored.flac.moroi.json")?)?
-        assert how.moroi == moroi_cli.VERSION && how.settings.tracks == .Some("2") && how.tracks.len() == 2 && how.input == "Side A.wav"
+        assert how.moroi == moroi_cli.VERSION && how.settings.tracks == .Some("2") && how.settings.titles.len() == 2 && how.tracks.len() == 2 && how.input == "Side A.wav"
         for file in ["Side A restored.flac", "Side A restored 01.flac", "Side A restored 02.flac", "gone.flac"] {
             let back = moroi_cli.decode(std.sys.Fs.read(t.join(file)?)?)?
             assert back.sample_rate == 16_000
@@ -214,7 +220,7 @@ test "a recording is restored, shown, saved and split without touching the origi
                 let screen = fx_screen(mut s, cols, rows)
                 if cols >= 80 {
                     assert screen.contains("Restored: Side A.wav") && screen.contains("3 Removed") && screen.contains("0:00 / 0:18") && screen.contains("Saved here")
-                    assert screen.contains(if panel == 0 { "Settings: vinyl" } else if panel == 1 { "Loudness, LUFS" } else { "Enter plays it" })
+                    assert screen.contains(if panel == 0 { "Settings: vinyl" } else if panel == 1 { "Loudness, LUFS" } else { "So What" })
                 }
             }
         }

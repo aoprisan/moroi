@@ -47,13 +47,23 @@ fn record_of(t: moroi_codecs.Tags) -> str {
     "$album\n${t.get("ALBUMARTIST") ?? t.get("ARTIST") ?? ""}\n${t.get("DISCNUMBER") ?? ""}"
 }
 
-/// The recordings in a folder, by name. Links count, hidden files and folders in it don't.
-priv fn recordings_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+/// The recordings in a folder, by name, and with `deep` those in the folders within it, such as `Disc 1/Side A.flac`. Links to files
+/// count; hidden files and folders, links to folders and the folder `except` don't.
+priv fn recordings_in(folder: str, deep: bool, except: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let names: Vec<str> = []
-    for e in (std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } }) {
-        if e.hidden || e.name.starts_with(".") || e.kind is .Dir || !is_recording(e.name) { continue }
-        if e.kind is .Symlink && is_folder(std.path.join(folder, e.name)) { continue }
-        names.push(e.name.clone())
+    let inner: Vec<str> = [""]
+    while (try inner.pop()) is .Ok(within) {
+        let here = if within == "" { "$folder" } else { std.path.join(folder, within) }
+        for e in (std.sys.Fs.list(here) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$here: ${kind.message()}" } }) {
+            if e.hidden || e.name.starts_with(".") { continue }
+            let name = if within == "" { "${e.name}" } else { "$within/${e.name}" }
+            if e.kind is .Dir {
+                if deep && !same_file(std.path.join(folder, name), except) { inner.push(name) }
+                continue
+            }
+            if !is_recording(e.name) || (e.kind is .Symlink && is_folder(std.path.join(folder, name))) { continue }
+            names.push(name)
+        }
     }
     std.slice.sort_by(mut names, { a, b =>
         let low = std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b))
@@ -62,16 +72,17 @@ priv fn recordings_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Faul
     names
 }
 
-fn restore_folder(from: str, to: str, recipe: Recipe, format: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+fn restore_folder(from: str, to: str, recipe: Recipe, titles: Option<str>, format: str, deep: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     // What would fail for every file fails here.
     let _ = recipe.settings()?
     let _ = recipe.count()?
+    if titles is .Some(t) && t != "auto" { fail Fault { msg: "for a folder, --titles takes only auto: one .txt file for each recording" } }
     let _ = volume_of(recipe.volume)?
     check_part(recipe.part)?
     let container = Container.named(format) ?? { fail Fault { msg: "unknown format '$format': use flac, wav or mp3" } }
     can_write(container)?
-    let names = recordings_in(from)?
-    if names.len() == 0 { fail Fault { msg: "$from: there are no recordings in this folder" } }
+    let names = recordings_in(from, deep, to)?
+    if names.len() == 0 { fail Fault { msg: "$from: there are no recordings in this folder${if deep { "" } else { "; --subfolders also looks in those within it" }}" } }
     std.sys.Fs.make_dir_all(to) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$to: ${kind.message()}" } }
     if same_file(from, to) { fail Fault { msg: "$to: the results need a folder of their own" } }
     // Full paths can't be taken for options.
@@ -86,10 +97,16 @@ fn restore_folder(from: str, to: str, recipe: Recipe, format: str) needs { std.s
         say("${i + 1} of ${names.len()}  ${names[i]}\n")?
         let input = std.path.join(source, names[i])
         let output = std.path.join(target, results[i])
+        if names[i].contains("/") {
+            let parent = output[0..output.rfind("/") ?? 0].clone()
+            std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$parent: ${kind.message()}" } }
+        }
         let mine = recipe.clone()
-        let record = if recipe.tracks is .Some(_) { record_in(input) } else { "" }
+        // A side can have none.
+        let listed: Option<str> = if titles is .Some(_) && (std.sys.Fs.exists(titles_path(input)) ?? true) { .Some("auto") } else { .None }
+        let record = if recipe.tracks is .Some(_) || titles is .Some(_) { record_in(input) } else { "" }
         if record != "" && next.lookup(record) is .Some(n) { mine.first_track = n }
-        let one = restore_one(input, output, mine)
+        let one = restore_one(input, output, mine, listed)
         one.input = names[i].clone()
         one.output = results[i].clone()
         if record != "" { next.insert(record, if one.outcome == "failed" || mine.first_track == 0 { 0 } else { mine.first_track + std.num.max(one.tracks.len(), 1) }) }
@@ -117,7 +134,9 @@ priv fn record_in(path: str) -> str needs { std.sys.Fs } {
 priv fn broken(problem: str) -> FolderFile { FolderFile { input: "", output: "", outcome: "failed", problem: problem.clone() } }
 
 /// Restores one recording, unless that was done with the same settings before.
-priv fn restore_one(input: str, output: str, recipe: Recipe) -> FolderFile needs { std.sys.Fs, std.sys.Process } {
+priv fn restore_one(input: str, output: str, asked: Recipe, titles: Option<str>) -> FolderFile needs { std.sys.Fs, std.sys.Process } {
+    let recipe = asked.clone()
+    recipe.titles = titles_for(input, titles) catch { Fault { msg } => return broken(msg) }
     if std.sys.Fs.exists(output) ?? true {
         let old = read_notes(notes_path(output)) catch { Fault { .. } => return broken("there is already a file $output, and no notes on how it was made") }
         let now = fingerprint(input) catch { Fault { msg } => return broken(msg) }
@@ -126,6 +145,7 @@ priv fn restore_one(input: str, output: str, recipe: Recipe) -> FolderFile needs
     }
     let args: Vec<str> = ["restore", input.clone(), output.clone()]
     args.append_move(recipe.options())
+    if titles is .Some(_) { args.push("--titles=auto") }
     let done = try {
         std.sys.Process.run_status(std.sys.Command { program: std.sys.Process.self_path()?, args, cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 0 })?
     }

@@ -23,6 +23,8 @@ pub struct Choices {
     pub denoise: str
     pub reference: str
     pub tracks: str
+    /// One on each line.
+    pub titles: str = ""
     pub volume: str = ""
     pub speed: str = ""
     pub channels: str = ""
@@ -33,7 +35,7 @@ pub struct Choices {
 }
 
 impl std.Default for Choices {
-    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", volume: "", speed: "", channels: "", noise: "", part: "" } }
+    fn default() -> Choices { Choices { preset: "vinyl", clicks: "normal", format: "flac", curve: "", undo: false, declip: false, dropouts: true, denoise: "", reference: "", tracks: "", titles: "", volume: "", speed: "", channels: "", noise: "", part: "" } }
 }
 
 /// The choices that led to an order.
@@ -49,6 +51,7 @@ pub fn choices_from(o: Order) -> Choices {
         denoise: if o.denoise is .Some(db) { plain(db) } else { "" }
         reference: if o.reference is .Some(hz) { plain(hz) } else { "" }
         tracks: if o.tracks is .Some(n) { "$n" } else { "" }
+        titles: std.text.join(o.titles, "\n")
         volume: if o.volume is .Some(how) { how.clone() } else { "" }
         speed: if o.speed is .Some(by) { by.clone() } else { "" }
         channels: if o.channels is .Some(how) { how.clone() } else { "" }
@@ -58,6 +61,10 @@ pub fn choices_from(o: Order) -> Choices {
 }
 
 pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
+    let titles: Vec<str> = []
+    for line in c.titles.lines() { if line.trim().len() > 0 { titles.push(line.trim().clone()) } }
+    // They say how many tracks there are.
+    let tracks = if titles.len() > 0 && (c.tracks == "" || c.tracks == "0") { "${titles.len()}" } else { c.tracks.clone() }
     let order = Order {
         name: name[0..std.text.floor_char_boundary(name, std.num.min(name.len(), 200))].clone()
         size
@@ -70,7 +77,8 @@ pub fn order_of(c: Choices, name: str, size: u64) -> Order fails { Refused } {
         dropouts: c.dropouts
         denoise: number("the hiss reduction", c.denoise)?
         reference: number("the steady tone", c.reference)?
-        tracks: if c.tracks == "" { .None } else { .Some(std.num.parse_u64(c.tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
+        tracks: if tracks == "" { .None } else { .Some(std.num.parse_u64(tracks) catch { _ => fail refuse(422, "tracks", "the number of tracks must be a number") }) }
+        titles
         volume: if c.volume == "" { .None } else { .Some(c.volume.clone()) }
         speed: if c.speed == "" { .None } else { .Some(c.speed.clone()) }
         channels: if c.channels == "" { .None } else { .Some(c.channels.clone()) }
