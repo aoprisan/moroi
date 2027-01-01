@@ -59,13 +59,14 @@ pub fn for_file(tags: moroi_codecs.Tags, sample_rate: u32, to: Container) -> mor
 }
 
 /// The tags of track `n` of a side with `tags`, from 1, that is the piece `p`. `first` is the number that the first one
-/// gets, or 0 for none.
-pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64, p: moroi.Piece) -> moroi_codecs.Tags {
+/// gets, or 0 for none. Without a `title` of its own it is named after the side.
+pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64, title: Option<str>, p: moroi.Piece) -> moroi_codecs.Tags {
     let t = tags.clone()
     t.take_piece(p.from, p.to)
     // They are about the side as a whole.
     for name in ["TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "CUESHEET", "ISRC", "TITLESORT", "LYRICS"] { t.drop(name) }
-    if tags.get("TITLE") is .Some(title) { t.set("TITLE", "$title ${two_digits(n)}") }
+    if title is .Some(own) { t.set("TITLE", own) }
+    else if tags.get("TITLE") is .Some(side) { t.set("TITLE", "$side ${two_digits(n)}") }
     if first > 0 { t.set("TRACKNUMBER", "${first + n - 1}") }
     t
 }

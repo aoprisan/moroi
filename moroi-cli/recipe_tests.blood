@@ -89,3 +89,45 @@ test "the options say what the settings say" {
 test "results in a folder never share a name" {
     assert result_names(["a.wav", "B.mp3", "b.wav", "c.d.flac"], "wav") == ["a.wav", "B.mp3.wav", "b.wav.wav", "c.d.wav"]
 }
+
+test "a list of titles has one on each line" {
+    // As Windows writes it, with a mark at the start, an empty line and spaces at the ends.
+    assert titles_in(b"\xef\xbb\xbfSo What\r\n\r\n  Blue in Green \nAll\tBlues")? == ["So What", "Blue in Green", "All\tBlues"]
+    assert titles_in([])?.len() == 0
+    assert (try titles_in(b"Caf\xe9")).is_err() && (try titles_in(b"a\x00b")).is_err()
+    assert titles_path("a.b/Side A.x.flac") == "a.b/Side A.x.txt" && titles_path("side.wav") == "side.txt"
+    assert count_with(.None, [])? is .None && count_with(.None, ["a", "b"])? == .Some(2) && count_with(.Some(3), [])? == .Some(3)
+    assert (try count_with(.Some(3), ["a", "b"])).is_err() && (try count_with(.None, Vec.filled(41, "a"))).is_err()
+}
+
+priv fn fx_title(path: str) -> str needs { std.sys.Fs } { moroi_codecs.tags_of(std.sys.Fs.read(path) ?? []).get("TITLE") ?? "" }
+
+test "tracks get the titles of a list, or keep their numbers if it does not fit" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = dir.join("Side A.wav")?
+        let list = dir.join("Side A.txt")?
+        std.sys.Fs.write(file, fx_side("Side A", "Record"))?
+        std.sys.Fs.write(list, b"So What\nBlue in Green\n")?
+        // Two titles say that there are two tracks.
+        run(cli.parse<Command>(["restore", file.clone(), dir.join("one.flac")?, "--titles", "auto"])?)?
+        assert fx_title(dir.join("one.flac")?) == "Side A" && fx_title(dir.join("one 01.flac")?) == "So What" && fx_title(dir.join("one 02.flac")?) == "Blue in Green"
+        assert read_notes(notes_path(dir.join("one.flac")?))?.settings.titles == ["So What", "Blue in Green"]
+        run(cli.parse<Command>(["split", file.clone(), dir.join("tracks")?, "--titles", list.clone()])?)?
+        assert fx_title(dir.join("tracks/Side A 02.flac")?) == "Blue in Green"
+        // The list belongs to this recording, and the notes are for others too.
+        run(cli.parse<Command>(["restore", file.clone(), dir.join("like.flac")?, "--like", notes_path(dir.join("one.flac")?), "--tracks", "2"])?)?
+        assert fx_title(dir.join("like 01.flac")?) == "Side A 01"
+        // There are no five tracks, so nobody knows which is which.
+        std.sys.Fs.write(list, b"1\n2\n3\n4\n5")?
+        run(cli.parse<Command>(["restore", file.clone(), dir.join("five.flac")?, "--titles", "auto"])?)?
+        assert fx_title(dir.join("five 01.flac")?) == "Side A 01" && read_notes(notes_path(dir.join("five.flac")?))?.summary.contains("left the titles out")
+        for bad in [["--titles", "missing.txt", "--tracks", "auto"], ["--titles", "auto", "--tracks", "2"]] {
+            let args: Vec<str> = ["restore", file.clone(), dir.join("bad.flac")?]
+            for b in bad { args.push(b.clone()) }
+            assert (try run(cli.parse<Command>(args)?)).is_err()
+        }
+        assert !std.sys.Fs.exists(dir.join("bad.flac")?)?
+    }
+}

@@ -218,6 +218,22 @@ def main():
         assert made == {p.name: p.read_bytes() for p in out.iterdir() if p.suffix == ".flac"}
         ok("a second run keeps what is there, and replaces nothing that was made with other settings")
 
+        named = home / "named"
+        named.mkdir()
+        for name in ("1 Side A.flac", "2 Side B.mp3"):
+            (named / name).write_bytes(before[name])
+        (named / "1 Side A.txt").write_text("Où est-tu?\n\nSecond one\n", encoding="utf-8")
+        said = moroi("restore", named, home / "titled", "--titles", "auto")
+        assert said.count("; 2 tracks") == 1, said
+        found = [probe(home / "titled" / f"1 Side A 0{n}.flac")[0] for n in (1, 2)]
+        assert [(f["title"], f["track"], f["album"]) for f in found] == [("Où est-tu?", "1", TAGS["album"]), ("Second one", "2", TAGS["album"])], found
+        assert not (home / "titled/2 Side B 01.flac").exists()
+        assert moroi("restore", named, home / "titled", "--titles", "auto").count("was restored already") == 2
+        (named / "1 Side A.txt").write_text("Other\nSecond one\n")
+        moroi("restore", named, home / "titled", "--titles", "auto", code=1)
+        moroi("restore", named, home / "titled", "--titles", named / "1 Side A.txt", code=1)
+        ok("tracks get the titles in the text file next to a side")
+
         again = home / "again.flac"
         moroi("restore", sides / "1 Side A.flac", again, "--like", out / "1 Side A.flac.moroi.json")
         assert again.read_bytes() == made["1 Side A.flac"] and (home / "again 02.flac").read_bytes() == made["1 Side A 02.flac"]

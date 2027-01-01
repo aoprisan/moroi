@@ -341,7 +341,7 @@ priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, cou
     let rate = whole.sample_rate.to_f64()
     for p in found {
         let plain = moroi_cli.encode_as(moroi_cli.cut(whole, p), container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
-        let bytes = moroi_codecs.tagged(plain, moroi_cli.for_file(moroi_cli.track_tags(tags, out.len() + 1, 1, p), whole.sample_rate, container)).whole(plain)
+        let bytes = moroi_codecs.tagged(plain, moroi_cli.for_file(moroi_cli.track_tags(tags, out.len() + 1, 1, .None, p), whole.sample_rate, container)).whole(plain)
         std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
         out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
         if !fits { continue }
