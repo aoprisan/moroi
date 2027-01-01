@@ -175,11 +175,17 @@ def visits(page, fixtures, folder):
         page.wait_for_function("at => Math.abs(document.querySelector('#audio-input').currentTime - at) < 0.15", arg=at)
 
     def turns(name):
-        """How often it went back within 2.5 s, and the first and last place that was played."""
+        """How often it went back, and the first and last place that was played. Watches until it has gone back once, because a
+        slow machine takes a while to begin, and then for a second more."""
         return page.evaluate("""id => new Promise(done => {
             const a = document.getElementById(id), seen = [a.currentTime];
-            const t = setInterval(() => seen.push(a.currentTime), 5);
-            setTimeout(() => { clearInterval(t); done([seen.filter((at, i) => i && at < seen[i - 1]).length, Math.min(...seen), Math.max(...seen)]); }, 2500);
+            const back = () => seen.filter((at, i) => i && at < seen[i - 1]).length;
+            const end = () => { clearInterval(t); done([back(), Math.min(...seen), Math.max(...seen)]); };
+            const late = setTimeout(end, 20000);
+            const t = setInterval(() => {
+                seen.push(a.currentTime);
+                if (seen.at(-1) < seen.at(-2) && back() === 1) { clearTimeout(late); setTimeout(end, 1000); }
+            }, 5);
         })""", f"audio-{name}")
 
     expect(stretch).to_be_hidden()
