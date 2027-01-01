@@ -206,9 +206,11 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     let Source { track, tags, sha256 } = read_tagged(input)?
     let rate = track.sample_rate
     let (before, from_s) = take_part(input, move track, recipe.part, mut settings)?
-    tags = result_tags(tags, rate, before.stereo, container, std.f64.round(from_s * rate.to_f64()).to_u64())
+    tags = result_tags(tags, rate, before.stereo, container, place_of(before, from_s, recipe.part))
+    let length = before.frames()
     let (first, known) = grade_ahead(input, before, settings)?
     let (repaired, did) = restore_track_knowing(input, move before, settings, move known, { _ => () })?
+    tags.stretch(length, repaired.frames())
     let (after, rise) = raise_track_from(input, move repaired, how)?
     let seen = look_at(output, after)?
     let found: Vec<moroi.Piece> = if count is .Some(n) { tracks_in(output, after, n)? } else { [] }
@@ -219,7 +221,7 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
         for i in 0..found.len() { paths.push(track_path(output, i + 1)) }
         must_be_free(paths)?
         for i in 0..found.len() {
-            let mine = track_tags(tags, i + 1, recipe.first_track, found[i].from)
+            let mine = track_tags(tags, i + 1, recipe.first_track, found[i])
             write_tagged(paths[i], encode_as(cut(after, found[i]), container, scratch_for(paths[i]))?, for_file(mine, rate, container))?
         }
     }
@@ -261,10 +263,10 @@ priv fn split(input: str, folder: str, count: Option<u64>, first: u64, format: s
     if !there { std.sys.Fs.create_dir(folder) catch { std.sys.IoError { kind, .. } => fail Fault { msg: "$folder: ${kind.message()}" } } }
     must_be_free(paths)?
     let rate = side.sample_rate.to_f64()
-    tags = result_tags(tags, side.sample_rate, side.stereo, container, 0)
+    tags = result_tags(tags, side.sample_rate, side.stereo, container, .None)
     for i in 0..found.len() {
         let p = found[i]
-        write_tagged(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?, for_file(track_tags(tags, i + 1, first, p.from), side.sample_rate, container))?
+        write_tagged(paths[i], encode_as(cut(side, p), container, scratch_for(paths[i]))?, for_file(track_tags(tags, i + 1, first, p), side.sample_rate, container))?
         say("${paths[i]}: from ${duration(p.from.to_f64() / rate)}, ${duration((p.to - p.from).to_f64() / rate)} long\n")?
     }
     if count is .Some(n) && found.len() < n { say("found silences for only ${found.len()} of $n tracks\n")? }

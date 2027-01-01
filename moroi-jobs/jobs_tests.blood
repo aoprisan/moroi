@@ -216,15 +216,18 @@ test "the origin of a broadcast WAV file is in the result, with a line on what w
         let tags = moroi_codecs.Tags.new()
         tags.set("ORIGINATOR_REFERENCE", "ROARC000012")
         tags.set("TIME_REFERENCE", "1000")
+        tags.marks = [moroi_codecs.Mark { id: 1, at: 441 }, moroi_codecs.Mark { id: 2, at: 13_230 }]
         let plain = fx_wav()
         let wav = moroi_codecs.tagged(plain, tags).whole(plain)
         // Half a second, of which the last 0.3 s are restored: they begin 0.2 s, or 8820 samples, later.
-        let id = create(l, Order { part: .Some("0.2-0.5"), ..fx_order(wav.len()) })?
+        let id = create(l, Order { part: .Some("0.2-0.5"), speed: .Some("25"), ..fx_order(wav.len()) })?
         let _ = append(l, id, 0, wav)?
         work(FX_DIR, id, l.max_upload, .Nobody)?
         assert status(FX_DIR, id)?.phase is .Done
         let made = moroi_codecs.tags_of(std.sys.Fs.read(path_of(FX_DIR, id, "output"))?)
         assert made.get("ORIGINATOR_REFERENCE") == .Some("ROARC000012") && made.get("TIME_REFERENCE") == .Some("9820")
+        // At 0.3 s, so 0.1 s into the part, which is 4410 samples, and 3528 when it plays a quarter faster.
+        assert made.marks == [moroi_codecs.Mark { id: 2, at: 3_528 }].to_vec()
         assert made.get("CODING_HISTORY") == .Some("A=PCM,F=44100,W=24,M=mono,T=moroi ${moroi_cli.VERSION}")
     }
 }

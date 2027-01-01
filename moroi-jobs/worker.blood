@@ -208,7 +208,8 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
     show(dir, id, "Reading the file", 2, began)
     let input = read_input(dir, id, order, mut settings, max_pcm, help)?
     let before = move input.track
-    let tags = moroi_cli.result_tags(input.tags, before.sample_rate, before.stereo, container, std.f64.round(input.from_s * before.sample_rate.to_f64()).to_u64())
+    let tags = moroi_cli.result_tags(input.tags, before.sample_rate, before.stereo, container, moroi_cli.place_of(before, input.from_s, order.part))
+    let length = before.frames()
     let done_with = Origin { tags, sha256: input.sha256.clone(), from_s: input.from_s }
     show(dir, id, "Measuring the recording", 6, began)
     let (first, known) = moroi_cli.grade_ahead(order.name, before, settings) catch { e => fail unusable(e) }
@@ -232,6 +233,7 @@ priv fn restore_job(dir: str, id: str, order: Order, max_pcm: u64, help: moroi_c
         show(dir, id, note, std.num.min(percent, 82), began)
     }) catch { e => fail unusable(e) }
 
+    done_with.tags.stretch(length, repaired.frames())
     show(dir, id, "Writing the result", 85, began)
     let done = Done { first, repairs, by_ffmpeg: input.by_ffmpeg, began, origin: done_with, order: order.clone() }
     if container is .Mp3 || !(how is .Same) {
@@ -339,7 +341,7 @@ priv fn save_tracks(dir: str, id: str, order: Order, whole: moroi_cli.Track, cou
     let rate = whole.sample_rate.to_f64()
     for p in found {
         let plain = moroi_cli.encode_as(moroi_cli.cut(whole, p), container, path_of(dir, id, "part")) catch { e => fail unusable(e) }
-        let bytes = moroi_codecs.tagged(plain, moroi_cli.for_file(moroi_cli.track_tags(tags, out.len() + 1, 1, p.from), whole.sample_rate, container)).whole(plain)
+        let bytes = moroi_codecs.tagged(plain, moroi_cli.for_file(moroi_cli.track_tags(tags, out.len() + 1, 1, p), whole.sample_rate, container)).whole(plain)
         std.sys.Fs.write(path_of(dir, id, "track-${out.len() + 1}"), bytes) catch { e => fail storage_fault(e) }
         out.push(Cut { from_s: p.from.to_f64() / rate, seconds: (p.to - p.from).to_f64() / rate, size: bytes.len() })
         if !fits { continue }

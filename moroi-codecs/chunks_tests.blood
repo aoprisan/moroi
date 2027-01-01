@@ -1,0 +1,113 @@
+namespace moroi_codecs
+
+priv const FX_XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><BWFXML><SCENE>21 ü</SCENE><FILE_UID>AB12</FILE_UID><SPEED><AUDIO_BIT_DEPTH>16</AUDIO_BIT_DEPTH><TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>1</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI><TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>4294967290</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO></SPEED><SYNC_POINT_LIST><SYNC_POINT>5</SYNC_POINT></SYNC_POINT_LIST><BEXT><BWF_CODING_HISTORY>old</BWF_CODING_HISTORY></BEXT></BWFXML>"
+
+priv fn fx_region(frames: u8) -> Vec<u8> {
+    // The length, what it is for, and four numbers of two bytes for the language.
+    let b: Vec<u8> = [frames, 0, 0, 0]
+    b.push_bytes(b"rgn \x00\x00\x00\x00\x00\x00\x00\x00")
+    b
+}
+
+priv fn fx_marked() -> Tags {
+    let t = Tags.new()
+    t.marks = [Mark { id: 1, at: 10 }, Mark { id: 2, at: 100 }, Mark { id: 3, at: 190 }]
+    t.mark_texts = [
+        MarkText { kind: "labl", id: 1, body: b"Side A\x00".to_vec() }, MarkText { kind: "labl", id: 2, body: b"B\xe9\x00".to_vec() }
+        MarkText { kind: "note", id: 2, body: b"a note\x00".to_vec() }, MarkText { kind: "ltxt", id: 2, body: fx_region(50) }
+    ]
+    t.xml = [("iXML", std.bytes.of_str(FX_XML)), ("axml", b"<ebu/>".to_vec())]
+    t
+}
+
+priv fn fx_ixml(t: Tags) -> str {
+    for (name, body) in t.xml { if name == "iXML" { return std.sys.decode_utf8_lossy(body) } }
+    ""
+}
+
+test "marks and XML come back from WAV and FLAC files" {
+    let t = fx_marked()
+    let (wav, flac) = (fx_wave(), fx_flac())
+    assert tags_of(tagged(wav, t).whole(wav)) == t
+    let made = tagged(flac, t).whole(flac)
+    assert tags_of(made) == t
+    // There is nothing that an MP3 could keep.
+    let mp3 = fx_mp3()
+    assert tagged(mp3, t).whole(mp3) == mp3
+}
+
+test "the cue chunk is laid out as RIFF has it" {
+    let t = Tags.new()
+    t.marks = [Mark { id: 7, at: 258 }]
+    let wav = fx_wave()
+    let made = tagged(wav, t).whole(wav)
+    // One mark: its number, its place in the order of playing, the chunk, two zeros, and its frame.
+    assert std.slice.eq(made[wav.len()..made.len()], b"cue \x1c\x00\x00\x00\x01\x00\x00\x00\x07\x00\x00\x00\x02\x01\x00\x00data\x00\x00\x00\x00\x00\x00\x00\x00\x02\x01\x00\x00")
+}
+
+test "a piece has the marks that lie in it, and a region is cut to it" {
+    let t = fx_marked()
+    // The region goes from 100 to 150, so 20 frames of it are left, and mark 3 at 190 lies 70 frames on.
+    t.take_piece(120, 200)
+    assert t.marks == [Mark { id: 2, at: 0 }, Mark { id: 3, at: 70 }].to_vec()
+    assert t.mark_texts.len() == 3 && taken(t.mark_texts[2].body) == 30
+    let u = fx_marked()
+    u.take_piece(90, 120)
+    assert u.marks == [Mark { id: 2, at: 10 }].to_vec() && taken(u.mark_texts[2].body) == 20
+    let none = fx_marked()
+    none.take_piece(20, 30)
+    assert none.marks.len() == 0 && none.mark_texts.len() == 0
+}
+
+test "marks move with the sound when its speed changes" {
+    let t = fx_marked()
+    t.stretch(200, 300)
+    assert t.marks == [Mark { id: 1, at: 15 }, Mark { id: 2, at: 150 }, Mark { id: 3, at: 285 }].to_vec() && taken(t.mark_texts[3].body) == 75
+}
+
+test "iXML says what is true of the new file, and keeps the rest" {
+    let t = fx_marked()
+    t.set("CODING_HISTORY", "A=PCM,T=<&>")
+    t.renew_ixml()
+    let x = fx_ixml(t)
+    assert x.contains("<SCENE>21 ü</SCENE>") && x.contains("<AUDIO_BIT_DEPTH>24<") && !x.contains("FILE_UID") && x.contains("<BWF_CODING_HISTORY>A=PCM,T=&lt;&amp;&gt;</BWF_CODING_HISTORY>")
+    assert x.contains("SYNC_POINT_LIST")
+    // Ten more than the low half has room for, by 4.
+    t.take_piece(10, 200)
+    let y = fx_ixml(t)
+    assert y.contains("MIDNIGHT_HI>2<") && y.contains("MIDNIGHT_LO>4<") && !y.contains("SYNC_POINT")
+}
+
+test "what can't be understood is left out or left alone" {
+    let wav = fx_wave()
+    let t = Tags.new()
+    // The model of the channels needs a chunk that isn't taken over. Text in another code stays as it is.
+    add_chunk("axml", b"<ebu><audioFormatExtended/></ebu>", mut t)
+    add_chunk("iXML", b"\xff\xfe<\x00", mut t)
+    add_chunk("iXML", b"second", mut t)
+    t.take_piece(5, 6)
+    t.renew_ixml()
+    assert t.xml == [("iXML", b"\xff\xfe<\x00".to_vec())].to_vec()
+    // More marks than the chunk has room for, and a mark in a list of pieces.
+    add_chunk("cue ", b"\xff\xff\xff\xff\x01\x00\x00\x00\x00\x00\x00\x00slnt\x00\x00\x00\x00\x00\x00\x00\x00\x09\x00\x00\x00rest", mut t)
+    assert t.marks.len() == 0
+    assert tags_of(tagged(wav, t).whole(wav)) == t
+}
+
+test "broken chunks do no harm" {
+    let t = fx_marked()
+    let (wav, flac) = (fx_wave(), fx_flac())
+    let seeds = [tagged(wav, t).whole(wav), tagged(flac, t).whole(flac)]
+    for seed in seeds { for i in 0..seed.len() { let _ = tags_of(seed[0..i]) } }
+    verify.property(seed: 9, trials: 1500) { mut r =>
+        let data = seeds[r.uint_span(0, 1)].clone()
+        for _ in 0..r.uint_span(1, 20) { data[r.uint_span(0, data.len() - 1)] = if r.uint_span(0, 1) == 0 { 0xff } else { r.uint_span(0, 255).to_u8() } }
+        let read = tags_of(data)
+        read.take_piece(r.uint_span(0, 300), r.uint_span(300, 5_000_000_000))
+        read.stretch(r.uint_span(0, 300), r.uint_span(0, 900))
+        read.renew_ixml()
+        // Whatever comes out can be written, and comes back.
+        let again = tags_of(tagged(flac, read).whole(flac))
+        again.xml == read.xml && again.marks.len() <= read.marks.len()
+    }
+}

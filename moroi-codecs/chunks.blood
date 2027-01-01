@@ -1,0 +1,196 @@
+/// What else a WAV file can hold for archives and editors: the marks of its `cue ` chunk with their names, and the XML of `iXML`
+/// and `axml`. FLAC files carry the same chunks in blocks for the application `riff`, as `flac --keep-foreign-metadata` and
+/// TagLib write them. MP3 files have no place for them.
+namespace moroi_codecs
+
+/// A mark in the sound, counted in frames from the start of the file.
+@derive(Copy, Eq, Show)
+pub struct Mark { pub id: u32, pub at: u64 }
+
+/// What a file says about its mark `id`: the kind of chunk (`labl`, `note` or `ltxt`), and its content after the number of the mark.
+@derive(Eq, Show)
+pub struct MarkText { pub kind: str, pub id: u32, pub body: Vec<u8> }
+
+// Far more than an editor shows or a recorder writes.
+priv const MOST_MARKS: u64 = 2_000
+priv const MOST_MARK_TEXTS: u64 = 6_000
+priv const MOST_MARK_TEXT: u64 = 100_000
+priv const MOST_XML: u64 = 4_000_000
+
+/// Takes a chunk that is known here. The first of each kind counts.
+fn add_chunk(name: str, body: [u8], mut t: Tags) {
+    if name == "cue " && t.marks.len() == 0 && body.len() >= 4 {
+        let count = std.num.min(std.bytes.load_u32_le(body, 0).to_u64(), (body.len() - 4) / 24)
+        for i in 0..std.num.min(count, MOST_MARKS) {
+            let e = body[4 + i * 24..28 + i * 24]
+            // Others lie in lists of pieces with silence between, which nothing here reads.
+            if std.slice.eq(e[8..12], b"data") { t.marks.push(Mark { id: std.bytes.load_u32_le(e, 0), at: std.bytes.load_u32_le(e, 20).to_u64() }) }
+        }
+    }
+    if name == "LIST" && body.len() >= 4 && std.slice.eq(body[0..4], b"adtl") && t.mark_texts.len() == 0 {
+        let at: u64 = 4
+        let total: u64 = 0
+        while chunk_at(body, at, body.len()) is .Some(c) {
+            let (kind, inside, next) = (c.0.clone(), c.1, c.2)
+            let text = body[inside.from..inside.to]
+            at = next
+            let known = (kind == "labl" || kind == "note") && text.len() > 4 || kind == "ltxt" && text.len() >= 20
+            if !known || text.len() > MOST_MARK_TEXT { continue }
+            total += text.len()
+            if t.mark_texts.len() >= MOST_MARK_TEXTS || total > MOST_XML { return }
+            t.mark_texts.push(MarkText { kind: kind.clone(), id: std.bytes.load_u32_le(text, 0), body: text[4..text.len()].to_vec() })
+        }
+    }
+    if name == "iXML" || name == "axml" {
+        if body.len() == 0 || body.len() > MOST_XML { return }
+        for (had, _) in t.xml { if had == name { return } }
+        // The Audio Definition Model says what each channel is, with the help of another chunk that isn't read here.
+        if name == "axml" && has(body, b"audioFormatExtended") { return }
+        t.xml.push((name.clone(), body.to_vec()))
+    }
+}
+
+priv fn has(data: [u8], part: [u8]) -> bool {
+    if data.len() < part.len() { return false }
+    for i in 0..data.len() - part.len() + 1 { if data[i] == part[0] && std.slice.eq(data[i..i + part.len()], part) { return true } }
+    false
+}
+
+/// The chunks for a new WAV file with these tags, apart from `bext`, each with its name.
+fn chunks_of(t: Tags) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    let cue = std.bytes.Bytes.new()
+    cue.push_u32_le(0)
+    let count: u32 = 0
+    for m in t.marks {
+        if m.at > 0xffff_ffff { continue }
+        count += 1
+        cue.push_u32_le(m.id)
+        cue.push_u32_le(m.at.to_u32())
+        cue.push_bytes(b"data")
+        cue.push_u32_le(0)
+        cue.push_u32_le(0)
+        cue.push_u32_le(m.at.to_u32())
+    }
+    if count > 0 {
+        let body = std.bytes.Bytes.into_vec(move cue)
+        for (i, b) in [(0u64, count & 0xff), (1, (count >> 8) & 0xff)] { body[i] = b.to_u8() }
+        out.push(("cue ", move body))
+        let list = std.bytes.Bytes.new()
+        list.push_bytes(b"adtl")
+        for x in t.mark_texts {
+            let one = std.bytes.Bytes.new()
+            one.push_u32_le(x.id)
+            one.push_bytes(x.body)
+            push_chunk(mut list, x.kind, one.view_of())
+        }
+        if list.len() > 4 { out.push(("LIST", std.bytes.Bytes.into_vec(move list))) }
+    }
+    for (name, body) in t.xml { out.push((name.clone(), body.clone())) }
+    out
+}
+
+/// What holds for the frames `from` to `to` of the recording, as a file of its own: it begins later, and has only the marks within.
+pub fn Tags.take_piece(mut t: Tags, from: u64, to: u64) {
+    t.start_later(from)
+    let marks: Vec<Mark> = []
+    for m in t.marks {
+        if m.at >= from && m.at <= to { marks.push(Mark { id: m.id, at: m.at - from }); continue }
+        // A region can begin before the piece and reach into it.
+        if m.at < from && t.length_of(m.id) is .Some(n) && m.at + n > from { marks.push(Mark { id: m.id, at: 0 }) }
+    }
+    let texts: Vec<MarkText> = []
+    for x in t.mark_texts {
+        for m in t.marks {
+            if m.id != x.id { continue }
+            if !marks.contains(Mark { id: m.id, at: if m.at > from { m.at - from } else { 0 } }) { break }
+            let one = x.clone()
+            if x.kind == "ltxt" {
+                let end = std.num.min(m.at + taken(x.body), to)
+                set_taken(mut one.body, end - std.num.min(std.num.max(m.at, from), end))
+            }
+            texts.push(move one)
+            break
+        }
+    }
+    t.marks = move marks
+    t.mark_texts = move texts
+    t.change_ixml({ x =>
+        let moved = later(x, "TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI", "TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO", from)
+        // These count from the start as well, in ways that depend on their kind.
+        without(later(moved, "BWF_TIME_REFERENCE_HIGH", "BWF_TIME_REFERENCE_LOW", from), "SYNC_POINT_LIST")
+    })
+}
+
+/// Moves the marks along when the sound, which had `old` frames, has `new` ones after its speed was changed.
+pub fn Tags.stretch(mut t: Tags, old: u64, new: u64) {
+    if old == new || old == 0 { return }
+    let by = new.to_f64() / old.to_f64()
+    for m in mut t.marks { m.at = std.f64.round(m.at.to_f64() * by).to_u64() }
+    for x in mut t.mark_texts { if x.kind == "ltxt" { set_taken(mut x.body, std.f64.round(taken(x.body).to_f64() * by).to_u64()) } }
+    t.change_ixml({ x => without(x, "SYNC_POINT_LIST") })
+}
+
+/// Corrects what `iXML` says for a new file of 24 bits: that it is one, and what was done. The identity of the old file goes.
+pub fn Tags.renew_ixml(mut t: Tags) {
+    let history = t.get("CODING_HISTORY")
+    t.change_ixml({ x =>
+        let y = with(without(without(x, "FILE_UID"), "BWF_UMID"), "AUDIO_BIT_DEPTH", "24")
+        if history is .Some(h) { with(y, "BWF_CODING_HISTORY", h.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")) } else { y }
+    })
+}
+
+/// The frames that a region takes, if the mark is one.
+priv fn Tags.length_of(t: Tags, id: u32) -> Option<u64> {
+    for x in t.mark_texts { if x.id == id && x.kind == "ltxt" { return .Some(taken(x.body)) } }
+    .None
+}
+
+priv fn taken(body: [u8]) -> u64 { if body.len() < 4 { 0 } else { std.bytes.load_u32_le(body, 0).to_u64() } }
+
+priv fn set_taken(mut body: Vec<u8>, frames: u64) {
+    if body.len() < 4 { return }
+    let n = std.num.min(frames, 0xffff_ffff)
+    for i in 0..4u64 { body[i] = ((n >> (8 * i)) & 0xff).to_u8() }
+}
+
+/// Leaves it as it is when it isn't UTF-8.
+priv fn Tags.change_ixml(mut t: Tags, how: str -> str) {
+    for one in mut t.xml {
+        if one.0 != "iXML" { continue }
+        let text = std.bytes.to_str(one.1) catch { std.Malformed { .. } => continue }
+        one.1 = std.bytes.of_str(how(text))
+    }
+}
+
+/// Where the content of the first element with this name lies.
+priv fn element(x: str, name: str) -> Option<(u64, u64)> {
+    let from = (std.text.find(x, "<$name>") catch { std.NotFound { .. } => return .None }) + name.len() + 2
+    let to = std.text.find_from(x, "</$name>", from) catch { std.NotFound { .. } => return .None }
+    .Some((from, to))
+}
+
+/// Changes what an element holds, if it is there.
+priv fn with(x: str, name: str, value: str) -> str {
+    let (from, to) = element(x, name) ?? { return x.clone() }
+    "${x[0..from]}$value${x[to..x.len()]}"
+}
+
+priv fn without(x: str, name: str) -> str {
+    let (from, to) = element(x, name) ?? { return x.clone() }
+    "${x[0..from - name.len() - 2]}${x[to + name.len() + 3..x.len()]}"
+}
+
+/// Adds to a number of 64 bits in two elements.
+priv fn later(x: str, high: str, low: str, frames: u64) -> str {
+    let (a, b) = (number(x, high) ?? { return x.clone() }, number(x, low) ?? { return x.clone() })
+    let n = (a << 32) + b
+    if n > std.u64.MAX - frames { return x.clone() }
+    with(with(x, high, "${(n + frames) >> 32}"), low, "${(n + frames) & 0xffff_ffff}")
+}
+
+priv fn number(x: str, name: str) -> Option<u64> {
+    let (from, to) = element(x, name) ?? { return .None }
+    let n = std.num.parse_u64(x[from..to].trim()) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if n <= 0xffff_ffff { .Some(n) } else { .None }
+}

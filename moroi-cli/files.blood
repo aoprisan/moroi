@@ -33,11 +33,11 @@ pub fn is_recording(name: str) -> bool {
     is_small(name)
 }
 
-/// The tags of a result: those of the recording, and for a broadcast WAV file a line on what was done. `from` is the frame at
-/// which the restored part begins. The start still counts frames of the recording: `for_file` is for the file itself.
-pub fn result_tags(tags: moroi_codecs.Tags, sample_rate: u32, stereo: bool, to: Container, from: u64) -> moroi_codecs.Tags {
+/// The tags of a result: those of the recording, and for a broadcast WAV file a line on what was done. `part` is what
+/// was restored, unless it was all. The start still counts frames of the recording: `for_file` is for the file itself.
+pub fn result_tags(tags: moroi_codecs.Tags, sample_rate: u32, stereo: bool, to: Container, part: Option<moroi.Piece>) -> moroi_codecs.Tags {
     let t = tags.clone()
-    t.start_later(from)
+    if part is .Some(p) { t.take_piece(p.from, p.to) }
     let kind = if to is .Mp3 {
         let rate = mp3_rate(sample_rate)
         // As LAME gets samples of 24 bits, and joins the channels of stereo.
@@ -46,6 +46,7 @@ pub fn result_tags(tags: moroi_codecs.Tags, sample_rate: u32, stereo: bool, to: 
         "A=PCM,F=$sample_rate,W=24,M=${if stereo { "stereo" } else { "mono" }}"
     }
     t.add_history("$kind,T=moroi $VERSION")
+    t.renew_ixml()
     t
 }
 
@@ -57,17 +58,26 @@ pub fn for_file(tags: moroi_codecs.Tags, sample_rate: u32, to: Container) -> mor
     t
 }
 
-/// The tags of track `n` of a side with `tags`, from 1, that begins at the frame `from`. `first` is the number that the first one
+/// The tags of track `n` of a side with `tags`, from 1, that is the piece `p`. `first` is the number that the first one
 /// gets, or 0 for none.
-pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64, from: u64) -> moroi_codecs.Tags {
+pub fn track_tags(tags: moroi_codecs.Tags, n: u64, first: u64, p: moroi.Piece) -> moroi_codecs.Tags {
     let t = tags.clone()
-    t.start_later(from)
+    t.take_piece(p.from, p.to)
     // They are about the side as a whole.
     for name in ["TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "CUESHEET", "ISRC", "TITLESORT", "LYRICS"] { t.drop(name) }
     if tags.get("TITLE") is .Some(title) { t.set("TITLE", "$title ${two_digits(n)}") }
     if first > 0 { t.set("TRACKNUMBER", "${first + n - 1}") }
     t
 }
+
+/// The frames of `t` in the recording that it was cut from at `from_s` seconds, or `.None` when nothing was cut.
+pub fn place_of(t: Track, from_s: f64, part: Option<str>) -> Option<moroi.Piece> {
+    if part is .None { return .None }
+    let from = std.f64.round(from_s * t.sample_rate.to_f64()).to_u64()
+    .Some(moroi.Piece { from, to: from + t.frames() })
+}
+
+pub fn Track.frames(t: Track) -> u64 { t.samples.len() / (if t.stereo { 2 } else { 1 }) }
 
 /// Writes an encoded file with these tags. The file at `path` is replaced at once, when the new one is complete.
 pub fn write_tagged(path: str, file: Vec<u8>, tags: moroi_codecs.Tags) needs { std.sys.Fs, std.sys.Process } fails { Fault } {

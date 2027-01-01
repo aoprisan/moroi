@@ -22,11 +22,18 @@ pub struct Picture {
 pub struct Tags {
     pub texts: Vec<(str, str)>
     pub pictures: Vec<Picture>
+    /// The marks in a WAV file, what they are called, and its chunks of XML by their names. See `chunks.blood`.
+    pub marks: Vec<Mark>
+    pub mark_texts: Vec<MarkText>
+    pub xml: Vec<(str, Vec<u8>)>
 }
 
-pub fn Tags.new() -> Tags { Tags { texts: [], pictures: [] } }
+pub fn Tags.new() -> Tags { Tags { texts: [], pictures: [], marks: [], mark_texts: [], xml: [] } }
 
-pub fn Tags.is_empty(t: Tags) -> bool { t.texts.len() == 0 && t.pictures.len() == 0 }
+pub fn Tags.is_empty(t: Tags) -> bool { !t.has_music() && t.marks.len() == 0 && t.xml.len() == 0 }
+
+/// Whether there is anything that a music player would show.
+fn Tags.has_music(t: Tags) -> bool { t.texts.len() > 0 || t.pictures.len() > 0 }
 
 /// The first text of that name.
 pub fn Tags.get(t: Tags, name: str) -> Option<str> {
@@ -89,6 +96,11 @@ fn Tags.fill(mut t: Tags, more: Tags) {
     for one in t.texts { had.push(one.0.clone()) }
     for (k, v) in more.texts { if !had.contains(k) { t.add(k, v) } }
     if t.pictures.len() == 0 { for p in more.pictures { t.add_picture(p.clone()) } }
+    if t.marks.len() == 0 {
+        t.marks = more.marks.clone()
+        t.mark_texts = more.mark_texts.clone()
+    }
+    if t.xml.len() == 0 { t.xml = more.xml.clone() }
 }
 
 /// `3/12` is a number and how many there are.
@@ -124,18 +136,28 @@ priv fn lossy(bytes: [u8]) -> str {
 // FLAC
 
 priv fn flac_tags(data: [u8], mut t: Tags) {
+    let foreign = Tags.new()
+    let broadcast: Option<Span> = .None
     let at: u64 = 4
     while at + 4 <= data.len() {
         let kind = data[at] & 0x7f
         let last = data[at] >= 0x80
         let size = std.bytes.load_u32_be(data, at).to_u64() & 0xff_ffff
         at += 4
-        if size > data.len() - at { return }
+        if size > data.len() - at { break }
+        // The chunks of a WAV file, each with its name and size.
+        if kind == 2 && size >= 12 && std.slice.eq(data[at..at + 4], b"riff") && chunk_at(data, at + 4, at + size) is .Some(c) {
+            if c.0 == "bext" && broadcast is .None { broadcast = .Some(c.1) }
+            add_chunk(c.0, data[c.1.from..c.1.to], mut foreign)
+        }
         if kind == 4 { vorbis_comments(data[at..at + size], mut t) }
         if kind == 6 && flac_picture(data[at..at + size]) is .Some(p) { t.add_picture(p.clone()) }
         at += size
-        if last { return }
+        if last { break }
     }
+    // Comments are what programs change, so they count more.
+    if broadcast is .Some(b) { bext_tags(data[b.from..b.to], mut foreign) }
+    t.fill(foreign)
 }
 
 priv fn vorbis_comments(b: [u8], mut t: Tags) {
@@ -186,7 +208,7 @@ priv const INFO_NAMES: [(str, str); 10] = [
 ]
 
 /// The chunk at `at`: its name, where it lies, and where the next one starts.
-priv fn chunk_at(data: [u8], at: u64, end: u64) -> Option<(str, Span, u64)> {
+fn chunk_at(data: [u8], at: u64, end: u64) -> Option<(str, Span, u64)> {
     if at > end || end - at < 8 { return .None }
     let size = std.bytes.load_u32_le(data, at + 4).to_u64()
     let to = std.num.min(at + 8 + size, end)
@@ -202,6 +224,7 @@ priv fn wav_tags(data: [u8], mut t: Tags) {
         let body = data[inside.from..inside.to]
         if name == "id3 " || name == "ID3 " { id3_tags(body, mut t) }
         if name == "bext" && broadcast is .None { broadcast = .Some(inside) }
+        add_chunk(name, body, mut t)
         if name == "LIST" && body.len() >= 4 && std.slice.eq(body[0..4], b"INFO") {
             let k: u64 = 4
             while chunk_at(body, k, body.len()) is .Some(e) {

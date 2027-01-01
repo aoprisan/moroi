@@ -14,7 +14,7 @@ priv fn fx_same(a: Tags, b: Tags) -> bool {
     true
 }
 
-priv fn fx_flac() -> Vec<u8> {
+fn fx_flac() -> Vec<u8> {
     // The first block, an old comment, empty room, and what stands for the sound.
     let f: Vec<u8> = b"fLaC\x00\x00\x00\x22".to_vec()
     for i in 0..34u64 { f.push(i.to_u8()) }
@@ -24,10 +24,10 @@ priv fn fx_flac() -> Vec<u8> {
     f
 }
 
-priv fn fx_wave() -> Vec<u8> { b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x02\x03\x04".to_vec() }
+fn fx_wave() -> Vec<u8> { b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x02\x03\x04".to_vec() }
 
 /// An MP3 frame of 417 bytes, twice.
-priv fn fx_mp3() -> Vec<u8> {
+fn fx_mp3() -> Vec<u8> {
     let f: Vec<u8> = []
     for _ in 0..4u64 {
         f.push_bytes(b"\xff\xfb\x90\x00")
