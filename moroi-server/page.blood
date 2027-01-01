@@ -486,12 +486,16 @@ priv fn job_view(mut v: dreyri.View<Msg>, m: Page) {
     }
 }
 
-/// The way to the places worth hearing.
+/// The way to the places worth hearing, and a way to hear one over and over.
 priv fn visits(mut v: dreyri.View<Msg>, s: moroi_jobs.Shape) {
-    if s.spots.len() == 0 { return }
-    let times: Vec<str> = []
-    for t in s.spots { times.push("$t") }
     v.el("div", [("class", "visits")]) { mut v =>
+        // The browser knows how far this is, and the style shows the one that fits.
+        v.el("button", [("type", "button"), ("class", "plain"), ("data-dreyri-repeats", "versions")]) { mut v =>
+            for text in ["Repeat from here", "Repeat to here", "Stop repeating"] { v.leaf("span", [], text) }
+        }
+        if s.spots.len() == 0 { return }
+        let times: Vec<str> = []
+        for t in s.spots { times.push("$t") }
         v.leaf("button", [("type", "button"), ("class", "plain"), ("data-dreyri-moves", "versions"), ("data-dreyri-to", std.text.join(times, " "))], "Play the next big repair")
     }
 }
@@ -513,6 +517,7 @@ priv fn waves(mut v: dreyri.View<Msg>, s: moroi_jobs.Shape, m: Page) {
                 }
             }
             if !choosing {
+                v.leaf("span", [("class", "stretch"), ("data-dreyri-repeats", "versions")], "")
                 v.void("input", [("id", "where"), ("type", "range"), ("min", "0"), ("max", "${s.seconds}"), ("step", "any"), ("value", "0"), ("aria-label", "Place in the recording"), ("data-dreyri-moves", "versions")])
             }
         }
@@ -759,7 +764,10 @@ figure svg.gone { height: clamp(3rem, 8vw, 4.5rem); margin-top: .5rem; }
 #where::-webkit-slider-thumb { appearance: none; width: 3px; height: 100%; border: 0; border-radius: 0; background: #ffd76a; }
 #where::-moz-range-thumb { width: 3px; height: 100%; border: 0; border-radius: 0; background: #ffd76a; }
 #where:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
-.visits { margin-top: 1rem; }
+.stretch { display: none; position: absolute; inset: 0 auto 0 var(--from); width: max(2px, calc(var(--to) - var(--from))); background: #ffd76a59; }
+.stretch[data-dreyri-state] { display: block; }
+.visits { display: flex; flex-wrap: wrap; gap: .5rem .75rem; margin-top: 1rem; }
+.visits button:not([data-dreyri-state]) span:not(:nth-child(1)), .visits [data-dreyri-state=from] span:not(:nth-child(2)), .visits [data-dreyri-state=on] span:not(:nth-child(3)) { display: none; }
 .learn { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-top: .75rem; font-size: .9375rem; }
 .learn input { position: absolute; inset: 0 0 auto; width: 100%; height: clamp(8rem, 24vw, 14rem); margin: 0; opacity: 0; cursor: pointer; }
 figure:has(.learn input:focus-visible) svg { outline: 3px solid #fff; outline-offset: 3px; }
