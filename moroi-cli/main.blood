@@ -52,6 +52,8 @@ pub enum Command {
         titles: Option<str>,
         @cli.Command(help: "Restore only this part, to try the settings: seconds such as 60-90, or auto for 30 seconds from the middle", value_name: "FROM-TO|auto")
         part: Option<str>,
+        @cli.Command(help: "Leave out what comes before the first note and after the last, such as the needle that lands and the groove that runs out. What is left out still shows the noise")
+        trim: bool,
         @cli.Command(help: "Use the settings of an earlier restoration, from the .moroi.json file next to its result", value_name: "FILE")
         like: Option<str>,
         @cli.Command(help: "For a folder: flac, wav or mp3", default: "flac", value_name: "NAME")
@@ -191,11 +193,11 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, titles, part, like, format, subfolders } => {
+        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, titles, part, trim, like, format, subfolders } => {
             let recipe = Recipe {
                 preset: preset.clone(), clicks: clicks.clone(), curve: curve.clone(), undo_riaa, declip, dropouts: !keep_dropouts, denoise
                 noise_sample: noise_sample.clone(), reference, volume: volume.clone(), speed: speed.clone(), channels: channels.clone()
-                tracks: tracks.clone(), first_track, part: part.clone()
+                tracks: tracks.clone(), first_track, part: part.clone(), trim
             }
             if like is .Some(path) { recipe = recipe_like(path, recipe)? }
             if is_folder(input) { restore_folder(input, output, recipe, titles, format, subfolders)? } else {
@@ -230,9 +232,18 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
     let (first, known) = grade_ahead(input, before, settings)?
     let (repaired, did) = restore_track_knowing(input, move before, settings, move known, { _ => () })?
     tags.stretch(length, repaired.frames())
+    let stretch = repaired.frames().to_f64() / std.num.max(length, 1).to_f64()
+    // Only now, because the groove before the music shows the noise best. But before the level is set, so that the needle has no say in it.
+    let trimmed = ""
+    if recipe.trim && music_in(output, repaired)? is .Some(p) {
+        let all = repaired.frames()
+        tags.take_piece(p.from, p.to)
+        from_s += p.from.to_f64() / rate.to_f64() / stretch
+        trimmed = trim_text(p, all, rate)
+        repaired = cut(repaired, p)
+    }
     let (after, rise) = raise_track_from(input, move repaired, how)?
     let seen = look_at(output, after)?
-    let stretch = after.frames().to_f64() / std.num.max(length, 1).to_f64()
     let Cutting { pieces: found, titles } = if count is .Some(n) { tracks_with(output, after, n, recipe.titles, from_s, stretch)? } else { Cutting { pieces: [], titles: [] } }
     let tracks = track_places(found, after.sample_rate)
     if titles.len() == 1 && titles[0] != "" { tags.set("TITLE", titles[0]) }
@@ -247,7 +258,7 @@ priv fn restore_file(input: str, output: str, recipe: Recipe) needs { std.sys.En
         }
     }
     write_tagged(output, encode_from(move after, container, scratch_for(output))?, for_file(tags, rate, container))?
-    let summary = "${repairs_text(did, settings)}${rise_text(rise)}${untitled_text(found.len(), recipe.titles)}"
+    let summary = "${repairs_text(did, settings)}${rise_text(rise)}$trimmed${untitled_text(found.len(), recipe.titles)}"
     let notes = Notes {
         moroi: VERSION.clone(), input: file_name(input), sha256, settings: recipe.clone(), before: .Some(first.clone())
         after: .Some(seen.report.clone()), summary: summary.clone(), tracks: tracks.clone()
@@ -316,6 +327,20 @@ pub fn tracks_in(path: str, t: Track, count: Option<u64>) -> Vec<moroi.Piece> fa
         .Ok(all) => all
         .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
     }
+}
+
+/// From the first note of `t` to the last. `path` only names it in errors.
+priv fn music_in(path: str, t: Track) -> Option<moroi.Piece> fails { Fault } {
+    match (try moroi.find_music(t.samples, t.stereo, t.sample_rate)) {
+        .Ok(p) => p
+        .Err(e) => fail Fault { msg: "$path: ${e.message()}" }
+    }
+}
+
+/// What was left out of `all` frames around `p`.
+priv fn trim_text(p: moroi.Piece, all: u64, rate: u32) -> str {
+    let (before, after) = (p.from.to_f64() / rate.to_f64(), (all - p.to).to_f64() / rate.to_f64())
+    if p.from == 0 && p.to == all { ", left nothing out" } else { ", left out ${fixed(before, 1)} s before the music and ${fixed(after, 1)} s after it" }
 }
 
 /// The part `p` of `t`, which must lie inside.

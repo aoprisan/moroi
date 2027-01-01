@@ -189,6 +189,7 @@ moroi_cli.Recipe.reference: Option<f64> = .None
 moroi_cli.Recipe.speed: Option<str> = .None
 moroi_cli.Recipe.titles: Vec<str> = []
 moroi_cli.Recipe.tracks: Option<str> = .None
+moroi_cli.Recipe.trim: bool = false
 moroi_cli.Recipe.undo_riaa: bool = false
 moroi_cli.Recipe.volume: Option<str> = .None
 moroi_cli.Repairs.clicks: u64
@@ -284,6 +285,7 @@ option moroi restore --speed VALUE
 option moroi restore --subfolders
 option moroi restore --titles VALUE
 option moroi restore --tracks VALUE
+option moroi restore --trim
 option moroi restore --undo-riaa
 option moroi restore --volume VALUE
 option moroi split --first-track VALUE default 1
