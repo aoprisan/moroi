@@ -88,6 +88,7 @@ test "the options say what the settings say" {
 
 test "results in a folder never share a name" {
     assert result_names(["a.wav", "B.mp3", "b.wav", "c.d.flac"], "wav") == ["a.wav", "B.mp3.wav", "b.wav.wav", "c.d.wav"]
+    assert result_names(["1/a.wav", "1/A.mp3", "2/a.wav"], "flac") == ["1/a.wav.flac", "1/A.mp3.flac", "2/a.flac"]
 }
 
 test "a list of titles has one on each line" {

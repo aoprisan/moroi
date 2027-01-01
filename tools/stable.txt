@@ -278,6 +278,7 @@ option moroi restore --part VALUE
 option moroi restore --preset VALUE default vinyl
 option moroi restore --reference VALUE
 option moroi restore --speed VALUE
+option moroi restore --subfolders
 option moroi restore --titles VALUE
 option moroi restore --tracks VALUE
 option moroi restore --undo-riaa

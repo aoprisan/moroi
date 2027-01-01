@@ -56,6 +56,8 @@ pub enum Command {
         like: Option<str>,
         @cli.Command(help: "For a folder: flac, wav or mp3", default: "flac", value_name: "NAME")
         format: str,
+        @cli.Command(help: "For a folder: also restore what is in folders within it, into folders of the same names")
+        subfolders: bool,
     }
     /// Save each track of a record side as a file of its own
     Split {
@@ -182,14 +184,15 @@ priv fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             let text = if json { "${std.json.encode(report)}\n" } else { report_text(input, track, report) }
             say(text)?
         }
-        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, titles, part, like, format } => {
+        .Restore { input, output, preset, curve, clicks, declip, keep_dropouts, undo_riaa, denoise, noise_sample, reference, volume, speed, channels, tracks, first_track, titles, part, like, format, subfolders } => {
             let recipe = Recipe {
                 preset: preset.clone(), clicks: clicks.clone(), curve: curve.clone(), undo_riaa, declip, dropouts: !keep_dropouts, denoise
                 noise_sample: noise_sample.clone(), reference, volume: volume.clone(), speed: speed.clone(), channels: channels.clone()
                 tracks: tracks.clone(), first_track, part: part.clone()
             }
             if like is .Some(path) { recipe = recipe_like(path, recipe)? }
-            if is_folder(input) { restore_folder(input, output, recipe, titles, format)? } else {
+            if is_folder(input) { restore_folder(input, output, recipe, titles, format, subfolders)? } else {
+                if subfolders { fail Fault { msg: "$input: is not a folder, and --subfolders is for one" } }
                 recipe.titles = titles_for(input, titles)?
                 restore_file(input, output, recipe)?
             }
